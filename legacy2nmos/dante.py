@@ -319,6 +319,98 @@ def delete_tx_flow(device_ip: str, flow_id: int, txid: int = 0x91,
                            timeout=timeout))
 
 
+# -- device settings (conmon, UDP 8700): AES67 mode + reboot ------------------
+# Format as implemented by netaudio 0.2.5 (byte-exact test against its builder):
+#   ffff 0024 <seq:2> 0000 <controller-mac:6> 0000 "Audinate" <op:4> 0000 0064
+#   0001 <value:2>
+# AES67 mode: op 0734 1006, value 0001/0000. Reboot: op 073a 0090, value 0000.
+# A changed AES67 mode only takes effect after the device reboots.
+SETTINGS_PORT = 8700
+_SETTINGS_MAGIC = b"Audinate"
+
+
+def host_mac() -> bytes:
+    """MAC the controller identifies itself with in settings packets."""
+    try:
+        from netaudio.dante.services.cmc import _get_host_mac
+        mac = _get_host_mac()
+        if mac and len(mac) == 6:
+            return bytes(mac)
+    except Exception:  # noqa: BLE001 - netaudio missing/changed: fall back
+        pass
+    import uuid
+    return uuid.getnode().to_bytes(6, "big")
+
+
+# -- device name (ARC, UDP 4440): opcode 0x1001, proto 0x27ff ----------------
+#   27ff <len:2> <txid:2> 1001 0000 <ascii name> 00      (as built by netaudio)
+_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,29}[A-Za-z0-9])?$")
+
+
+def valid_device_name(name: str) -> bool:
+    """Dante device names: 1-31 chars, A-Z a-z 0-9 and '-', no leading or
+    trailing hyphen."""
+    return bool(_NAME_RE.match(name or ""))
+
+
+def build_set_name(name: str, txid: int = 0) -> bytes:
+    if not valid_device_name(name):
+        raise ValueError("invalid Dante device name (1-31 chars: A-Z a-z 0-9 -, "
+                         "no leading/trailing hyphen)")
+    body = name.encode("ascii") + b"\x00"
+    length = 10 + len(body)
+    return (b"\x27\xff" + length.to_bytes(2, "big") + txid.to_bytes(2, "big")
+            + b"\x10\x01\x00\x00" + body)
+
+
+def set_device_name(device_ip: str, name: str, timeout: float = 2.0) -> bool:
+    """Rename the device; True iff it acks (opcode echoed + 0x0001 status)."""
+    resp = send(device_ip, build_set_name(name, txid=0x77), timeout=timeout)
+    return bool(resp and resp[6:8] == b"\x10\x01" and resp[8:10] == b"\x00\x01")
+
+
+def _build_settings(seq: int, op: bytes, value: int, mac: bytes | None) -> bytes:
+    mac = mac or host_mac()
+    if len(mac) != 6:
+        raise ValueError("mac muss 6 Bytes sein")
+    p = (b"\xff\xff\x00\x24" + seq.to_bytes(2, "big") + b"\x00\x00" + mac
+         + b"\x00\x00" + _SETTINGS_MAGIC + op + b"\x00\x00\x00\x64\x00\x01"
+         + value.to_bytes(2, "big"))
+    assert len(p) == 36
+    return p
+
+
+def build_enable_aes67(enabled: bool, mac: bytes | None = None) -> bytes:
+    return _build_settings(0x22DC, bytes.fromhex("07341006"), 1 if enabled else 0, mac)
+
+
+def build_reboot(mac: bytes | None = None) -> bytes:
+    return _build_settings(0x0000, bytes.fromhex("073a0090"), 0, mac)
+
+
+def send_settings(device_ip: str, pkt: bytes, repeats: int = 3, delay: float = 0.1):
+    """Send a settings packet to UDP 8700. The device does not answer on this
+    socket (it reports changes as multicast notifications), so — like Dante
+    Controller / netaudio — the packet is simply sent a few times."""
+    import time
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for i in range(repeats):
+            s.sendto(pkt, (device_ip, SETTINGS_PORT))
+            if i < repeats - 1:
+                time.sleep(delay)
+    finally:
+        s.close()
+
+
+def set_aes67_mode(device_ip: str, enabled: bool):
+    send_settings(device_ip, build_enable_aes67(enabled))
+
+
+def reboot_device(device_ip: str):
+    send_settings(device_ip, build_reboot())
+
+
 def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
     """Sendet ein Kommando an das Geraet (UDP, Port 4440) und wartet auf Antwort."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

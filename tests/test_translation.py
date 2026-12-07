@@ -130,6 +130,26 @@ def test_clear_channel_matches_unsubscribe_capture():
     assert dante.build_clear_channel(1, 0x8a) == dante.build_bind(1, 0x8a)
 
 
+def test_settings_packets_match_netaudio_format():
+    # AES67 mode + reboot go to UDP 8700; bytes as built by netaudio 0.2.5.
+    mac = bytes.fromhex("3c07544d948c")
+    assert dante.build_enable_aes67(True, mac).hex() == \
+        "ffff002422dc00003c07544d948c0000417564696e617465073410060000006400010001"
+    assert dante.build_enable_aes67(False, mac).hex() == \
+        "ffff002422dc00003c07544d948c0000417564696e617465073410060000006400010000"
+    assert dante.build_reboot(mac).hex() == \
+        "ffff0024000000003c07544d948c0000417564696e617465073a00900000006400010000"
+
+
+def test_set_name_packet_and_validation():
+    assert dante.build_set_name("AVIO-USBC").hex() == \
+        "27ff00140000100100004156494f2d5553424300"
+    assert dante.build_set_name("Test-1").hex() == "27ff0011000010010000546573742d3100"
+    for bad in ("", "-abc", "abc-", "a b", "x" * 32, "näme"):
+        assert not dante.valid_device_name(bad)
+    assert dante.valid_device_name("A") and dante.valid_device_name("x" * 31)
+
+
 def test_flow_id_from_name():
     assert dante.flow_id_from_name("Neutrik2IN2OUT-2 : 16") == 16
     assert dante.flow_id_from_name("AVIO-USBC : 3") == 3

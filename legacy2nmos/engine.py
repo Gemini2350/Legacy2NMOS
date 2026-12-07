@@ -624,6 +624,52 @@ class Engine:
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return ok, ("device acknowledged" if ok else "no acknowledgement from device")
 
+    def _known_dante_ip(self, ip):
+        return any(d.ip == ip for d in self.receivers.devices)
+
+    def set_device_aes67(self, ip, enabled):
+        """Switch a Dante device's AES67 mode. Takes effect after a reboot."""
+        if not self._known_dante_ip(ip):
+            return False, "unknown Dante device"
+        from . import dante
+        try:
+            dante.set_aes67_mode(ip, bool(enabled))
+        except OSError as e:
+            return False, str(e)
+        self._log(f"AES67 mode {'ON' if enabled else 'OFF'} sent to {ip} "
+                  f"(effective after device reboot)")
+        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        return True, "sent — reboot the device to apply"
+
+    def reboot_device(self, ip):
+        if not self._known_dante_ip(ip):
+            return False, "unknown Dante device"
+        from . import dante
+        try:
+            dante.reboot_device(ip)
+        except OSError as e:
+            return False, str(e)
+        self._log(f"Reboot sent to Dante device {ip}")
+        return True, "reboot sent"
+
+    def rename_device(self, ip, name):
+        """Rename a Dante device (confirmed by the device's ARC ack)."""
+        if not self._known_dante_ip(ip):
+            return False, "unknown Dante device"
+        from . import dante
+        name = (name or "").strip()
+        if not dante.valid_device_name(name):
+            return False, ("invalid name: 1-31 characters, A-Z a-z 0-9 and '-', "
+                           "no leading or trailing hyphen")
+        try:
+            ok = dante.set_device_name(ip, name)
+        except OSError as e:
+            return False, str(e)
+        self._log(f"Rename Dante device {ip} -> {name} "
+                  f"({'device confirmed' if ok else 'NO ack'})")
+        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        return ok, ("device acknowledged" if ok else "no acknowledgement from device")
+
     def create_tx_flow(self, ip, channels, multicast, port=5004, name=""):
         """Create a multicast TX flow on a Dante device and register it as an
         NMOS sender directly from the device's ARC acknowledgement (no SAP).

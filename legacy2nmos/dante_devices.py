@@ -43,6 +43,9 @@ class DanteDevice:
     manual: bool = False      # added by IP (cross-subnet), not via mDNS
     reachable: bool = True    # answered the unicast control query
     locked: bool = False      # Dante device lock (blocks config changes)
+    # AES67 mode was changed but the device has not rebooted yet
+    # (configured state differs from the one currently running).
+    aes67_reboot: bool = False
 
 
 def _int(value):
@@ -89,6 +92,7 @@ def discover_aes67_devices():
             mcast_prefix=_read_prefix(str(ip)),
             rx_status=_rx_status(dev),
             locked=_locked(dev),
+            aes67_reboot=_aes67_reboot_pending(dev),
         ))
     out.sort(key=lambda d: (not d.aes67_enabled, d.name.lower()))
     return out
@@ -115,6 +119,12 @@ def query_manual_device(ip):
         name=ip, ip=ip, aes67_enabled=False,
         mcast_prefix=prefix or 0, manual=True, reachable=prefix is not None,
     )
+
+
+def _aes67_reboot_pending(dev):
+    cur = getattr(dev, "aes67_current", None)
+    conf = getattr(dev, "aes67_configured", None)
+    return cur is not None and conf is not None and bool(cur) != bool(conf)
 
 
 def _locked(dev):

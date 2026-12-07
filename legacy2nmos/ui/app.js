@@ -171,11 +171,20 @@ function deviceCard(d, senders, receivers) {
         ${d.manual ? badge("manual", "manual") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67") : badge("stale", "no AES67")}
         ${d.locked ? badge("pending", "🔒 locked") : ""}
+        ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
         <span class="device-meta note">${esc(d.model)} · ${rate}
           · ${d.tx_channels}tx/${d.rx_channels}rx</span>
       </div>
       <div class="device-actions">
+        ${!d.aes67_enabled ? `<button class="icon" data-aes67on="${esc(d.ip)}"
+          data-devname="${esc(d.name)}"
+          title="Enable AES67 mode on this device (needs a reboot)">Enable AES67</button>` : ""}
+        ${d.aes67_reboot ? `<button class="icon" data-reboot="${esc(d.ip)}"
+          data-devname="${esc(d.name)}"
+          title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
+        <button class="icon" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Rename this Dante device">rename</button>
         <button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device">+ Create TX</button>
         <button class="icon" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
@@ -691,6 +700,27 @@ async function handleAction(e) {
     openAddReceiver(d.mkrx, d.mkname);
   } else if (d.createtx) {
     openCreateTx(d.createtx, d.txname);
+  } else if (d.aes67on) {
+    if (!confirm(`Enable AES67 mode on ${d.devname || d.aes67on}?\n` +
+      `The device must be rebooted afterwards for it to take effect.`)) return;
+    if (!(await devicePost("/api/devices/aes67", { ip: d.aes67on, enabled: true }))) return;
+    if (confirm(`AES67 mode sent. Reboot ${d.devname || d.aes67on} now?\n` +
+      `Audio on this device is interrupted while it restarts.`)) {
+      await devicePost("/api/devices/reboot", { ip: d.aes67on });
+    }
+    refresh();
+  } else if (d.reboot) {
+    if (!confirm(`Reboot ${d.devname || d.reboot}?\n` +
+      `Audio on this device is interrupted while it restarts.`)) return;
+    await devicePost("/api/devices/reboot", { ip: d.reboot });
+    refresh();
+  } else if (d.devrename) {
+    const val = prompt(`New name for Dante device ${d.devrename}\n` +
+      `(1-31 characters: A-Z a-z 0-9 and "-"). Subscriptions that reference ` +
+      `the old name by name will lose their source.`, d.devname || "");
+    if (val === null || val.trim() === (d.devname || "")) return;
+    await devicePost("/api/devices/rename", { ip: d.devrename, name: val.trim() });
+    refresh();
   } else if (d.devdel) {
     if (!confirm(`Remove manually added device ${d.devdel}?`)) return;
     await fetch("/api/devices/manual/" + d.devdel, { method: "DELETE" });
@@ -713,6 +743,16 @@ async function handleAction(e) {
     if (!r.ok) alert(res.message || "Failed to set prefix.");
     refresh();
   }
+}
+
+async function devicePost(path, body) {
+  const r = await fetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok) alert(res.message || "Request failed.");
+  return r.ok;
 }
 
 $("device-list").addEventListener("click", handleAction);
