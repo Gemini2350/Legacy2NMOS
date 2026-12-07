@@ -1,9 +1,12 @@
 """Signal presence per Dante channel (what Dante Controller shows as the
 speaker icon), from the devices' metering stream.
 
-One UDP socket; every few seconds each device is asked to send its levels there
-(the request doubles as keep-alive, the device stops by itself when it is no
-longer asked). Only the latest levels per device are kept.
+Two sources, depending on the device family:
+- subscription (Neutrik NA2): every few seconds each device is asked to send
+  its levels to our socket; the request doubles as keep-alive.
+- heartbeat (AVIO): the device multicasts its levels by itself about once a
+  second; we only listen.
+Only the latest levels per device are kept.
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ FRESH = 3.0            # s after which levels count as unknown
 
 class Metering:
     def __init__(self, get_devices, log=lambda msg: None):
-        self._get_devices = get_devices      # -> iterable of (ip, name)
+        self._get_devices = get_devices      # -> iterable of (ip, name, tx, rx)
         self._log = log
         self._lock = threading.Lock()
         self._levels = {}                    # ip -> (timestamp, tx, rx)
@@ -40,7 +43,8 @@ class Metering:
             return
         self._running = True
         self._threads = [threading.Thread(target=self._receive, daemon=True, name="meter-rx"),
-                         threading.Thread(target=self._subscribe, daemon=True, name="meter-sub")]
+                         threading.Thread(target=self._subscribe, daemon=True, name="meter-sub"),
+                         threading.Thread(target=self._heartbeats, daemon=True, name="meter-hb")]
         for t in self._threads:
             t.start()
 
@@ -62,7 +66,7 @@ class Metering:
 
     def _request_all(self, enable=True):
         port = self._sock.getsockname()[1]
-        for ip, name in list(self._get_devices()):
+        for ip, name, *_ in list(self._get_devices()):
             try:
                 self._seq += 1
                 pkt = dante.build_metering(name, dante.local_ip_for(ip), port,
@@ -90,6 +94,54 @@ class Metering:
             if parsed:
                 with self._lock:
                     self._levels[ip] = (time.time(), parsed[0], parsed[1])
+
+    def _heartbeats(self):
+        """Listen to the devices' heartbeats for the levels AVIOs put in them."""
+        import struct
+        import ifaddr
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except (AttributeError, OSError):
+                pass
+            sock.bind(("0.0.0.0", dante.HEARTBEAT_PORT))
+            group = socket.inet_aton(dante.HEARTBEAT_GROUP)
+            addresses = [ip.ip for a in ifaddr.get_adapters() for ip in a.ips
+                         if isinstance(ip.ip, str) and not ip.ip.startswith("127.")]
+            joined = 0
+            for addr in addresses or [None]:
+                iface = socket.inet_aton(addr) if addr else struct.pack("=I", socket.INADDR_ANY)
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group + iface)
+                    joined += 1
+                except OSError:
+                    pass
+            if not joined:
+                raise OSError("could not join the heartbeat group")
+            sock.settimeout(0.5)
+        except OSError as e:
+            self._log(f"Dante heartbeat metering unavailable: {e}")
+            return
+        counts, counts_at = {}, 0.0
+        while self._running:
+            try:
+                data, (ip, _) = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if time.time() - counts_at > 5:        # channel counts per device
+                counts = {d[0]: (d[2], d[3]) for d in self._get_devices()}
+                counts_at = time.time()
+            if ip not in counts:
+                continue
+            parsed = dante.parse_heartbeat_levels(data, *counts[ip])
+            if parsed:
+                with self._lock:
+                    self._levels[ip] = (time.time(), parsed[0], parsed[1])
+        sock.close()
 
     # -- queries ---------------------------------------------------------
 
