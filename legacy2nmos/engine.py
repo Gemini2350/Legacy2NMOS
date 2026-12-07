@@ -84,6 +84,7 @@ class Engine:
         self._sender_names = {}     # sender id -> (timestamp, info or None)
         self._sender_lookups = set()
         self._auto_tx_failed = set()    # device keys whose default TX failed
+        self._aes67_pending = {}        # device ip -> when AES67 was switched on
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
         from .metering import Metering
@@ -209,6 +210,14 @@ class Engine:
             }
 
     def _with_sender_names(self, dante_state):
+        for d in dante_state["devices"]:
+            since = self._aes67_pending.get(d["ip"])
+            if since is None:
+                continue
+            if d["aes67_enabled"] or time.time() - since > 600:
+                self._aes67_pending.pop(d["ip"], None)     # applied, or given up
+            else:
+                d["aes67_reboot"] = True
         for r in dante_state["receivers"]:
             info = self._sender_info(r.get("sender_id")) or {}
             r["sender_name"] = info.get("label", "")
@@ -765,6 +774,12 @@ class Engine:
             return False, str(e)
         self._log(f"AES67 mode {'ON' if enabled else 'OFF'} sent to {ip} "
                   f"(effective after device reboot)")
+        # The device's own "reboot pending" state only reaches us by multicast.
+        # Remember it ourselves so it also shows for devices in other subnets.
+        if enabled:
+            self._aes67_pending[ip] = time.time()
+        else:
+            self._aes67_pending.pop(ip, None)
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return True, "sent — reboot the device to apply"
 

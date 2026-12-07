@@ -261,6 +261,20 @@ class ReceiverManager:
             self.devices_updated = time.time()
         self._update_stream_health()
 
+    def refresh_device(self, ip):
+        """Re-query a single device right now. Returns False if it is unknown."""
+        from .dante_devices import requery
+        with self.lock:
+            current = next((d for d in self.devices if d.ip == ip), None)
+        if current is None:
+            return False
+        fresh = requery(current)
+        with self.lock:
+            self.devices = [fresh if d.ip == ip else d for d in self.devices]
+            self.devices_updated = time.time()
+        self._update_stream_health()
+        return True
+
     def add_manual_device(self, ip):
         from .dante_devices import query_manual_device
         dev = query_manual_device(ip)
