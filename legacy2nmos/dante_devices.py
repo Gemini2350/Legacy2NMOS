@@ -48,6 +48,9 @@ class DanteDevice:
     # AES67 mode was changed but the device has not rebooted yet
     # (configured state differs from the one currently running).
     aes67_reboot: bool = False
+    # The device reports an AES67 mode at all (on or off). False = it cannot
+    # do AES67 (e.g. QSC Core) or did not answer.
+    aes67_supported: bool = False
 
 
 def _model(model):
@@ -122,6 +125,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         locked=bool(info["locked"]),
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
+        aes67_supported=info["aes67"] is not None or configured is not None,
     )
 
 

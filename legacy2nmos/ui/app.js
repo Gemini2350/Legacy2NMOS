@@ -169,7 +169,8 @@ function deviceCard(d, senders, receivers) {
         <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <span class="mono device-ip">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
-        ${d.aes67_enabled ? badge("reg", "AES67") : badge("stale", "no AES67")}
+        ${d.aes67_enabled ? badge("reg", "AES67")
+          : d.aes67_supported ? badge("pending", "AES67 off") : badge("idle", "no AES67")}
         ${d.locked ? badge("pending", "🔒 locked") : ""}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
@@ -177,7 +178,7 @@ function deviceCard(d, senders, receivers) {
           · ${d.tx_channels}tx/${d.rx_channels}rx</span>
       </div>
       <div class="device-actions">
-        ${!d.aes67_enabled ? `<button class="icon" data-aes67on="${esc(d.ip)}"
+        ${!d.aes67_enabled && d.aes67_supported ? `<button class="icon" data-aes67on="${esc(d.ip)}"
           data-devname="${esc(d.name)}"
           title="Enable AES67 mode on this device (needs a reboot)">Enable AES67</button>` : ""}
         ${d.aes67_reboot ? `<button class="icon" data-reboot="${esc(d.ip)}"
