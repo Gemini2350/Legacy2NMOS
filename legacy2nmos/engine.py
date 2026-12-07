@@ -1185,13 +1185,6 @@ class Engine:
                 return False, "cannot tell which TX channels the flow carries"
             if len(channels) > 2:
                 return False, "flows with more than 2 channels cannot be re-created yet"
-            # Moving means delete and create again. Check BEFORE deleting that
-            # the gateway can create this flow on this device at all — a mono
-            # flow someone made in Dante Controller on a device that only
-            # takes the classic command would otherwise be lost.
-            if channels != [1, 2] and dante.takes_aes67_flow_commands(ip) is False:
-                return False, ("this flow cannot be given a new address: "
-                               + dante.CREATE_REFUSED["classic-stereo-only"])
             # While set, a SAP deletion of the old flow must not drop the stream.
             stream["moving"] = True
             if not dante.delete_tx_flow(ip, flow_id):

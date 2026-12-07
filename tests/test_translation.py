@@ -1,4 +1,5 @@
 """Offline-Tests: SDP-Parsing und Dante-Uebersetzung gegen Capture-Werte."""
+import pytest
 from legacy2nmos import dante
 from legacy2nmos.dante_sdp import SdpParams, parse_aes67_sdp
 from legacy2nmos.translate import ReceiverMap, translate
@@ -100,10 +101,10 @@ def test_create_tx_flow_rejects_too_many_channels():
 def test_create_tx_flow_classic_matches_capture():
     # Byte-exact 0x2201 (proto 0x2801) create from a real Neutrik capture:
     # 2-channel flow, multicast 239.68.90.190:5004, txid 0x4f.
-    assert dante.build_create_tx_flow_classic("239.68.90.190", 5004, 0x4f).hex() == \
+    assert dante.build_create_tx_flow_classic([1, 2], "239.68.90.190", 5004, 16, 0x4f).hex() == \
         "28010044004f2201000001010010000000100006000000000000000000010002003c" \
         "0001000200280a000000000000000030000000000000000300000802138cef445abe"
-    pkt = dante.build_create_tx_flow_classic("239.68.1.2", 5004)
+    pkt = dante.build_create_tx_flow_classic([1, 2], "239.68.1.2", 5004)
     assert pkt[64:68] == bytes([239, 68, 1, 2]) and pkt[62:64] == b"\x13\x8c"
 
 
@@ -184,32 +185,48 @@ def test_aes67_prefix_parse():
 
 
 
-def test_classic_flow_create_is_refused_where_its_packet_does_not_fit(monkeypatch):
-    """The classic create packet is known for exactly one case: stereo 1+2 in
-    flow slot 16 (Neutrik). Sending it for a mono flow created a stereo flow,
-    sending it twice replaced the first flow."""
+def test_classic_flow_create_mono_and_second_flow(monkeypatch):
+    """Byte-exact with Dante Controller on a Neutrik NA2 (1ch2ch.pcapng): a mono
+    flow of channel 1 with id 16, then a mono flow of channel 2 with id 15."""
+    mono1 = bytes.fromhex("2801004404602201000001010010820400100006000000000000000000010001"
+                          "003c0001002880210a000000000000000030000000000000000300000802138c"
+                          "ef45649d")
+    mono2 = bytes.fromhex("28010044046722010000010100100000000f0006000000000000000000010001"
+                          "003c0002002880210a000000000000000030000000000000000300000802138c"
+                          "ef459e22")
+    ours1 = dante.build_create_tx_flow_classic([1], "239.69.100.157", 5004, 16, 0x0460)
+    # @14 is a leftover of the controller's buffer in this capture (0000 in the others)
+    assert ours1 == mono1[:14] + b"\x00\x00" + mono1[16:]
+    assert dante.build_create_tx_flow_classic([2], "239.69.158.34", 5004, 15, 0x0467) == mono2
+    with pytest.raises(ValueError):
+        dante.build_create_tx_flow_classic([1, 2, 3], "239.69.1.1")
+
+    # the gateway picks the id like the controller: highest free one from 16 down
+    flows = {}
+    monkeypatch.setattr(dante, "list_flows", lambda ip, max_slots=32, timeout=0.5: flows)
+    assert dante.free_classic_flow_id("10.0.0.2") == 16
+    flows.update({16: "v=0"})
+    assert dante.free_classic_flow_id("10.0.0.2") == 15
+    flows.update({i: "v=0" for i in range(1, 16)})
+    assert dante.free_classic_flow_id("10.0.0.2") is None
+
     sent = []
 
     def fake_send(ip, pkt, timeout=2.0):
-        sent.append(pkt[6:8].hex())
+        sent.append(pkt)
         if pkt[6:8].hex() == "2601":
             return bytes.fromhex("2809000a01252601" "0030")          # Neutrik: no AES67 command
-        if pkt[6:8].hex() == "2201":
-            return bytes.fromhex("28010010008a22010001000100000010")
-        return None
+        return bytes.fromhex("2801001004672201000100010000000f")
     monkeypatch.setattr(dante, "send", fake_send)
-    slot16 = [None]
-    monkeypatch.setattr(dante, "query_flow_sdp", lambda ip, slot, timeout=1.0: slot16[0])
-    assert dante.create_tx_flow("10.0.0.2", [1], "239.69.1.1") == (False, "classic-stereo-only")
-    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (False, "classic-stereo-only")
-    assert dante.create_tx_flow("10.0.0.2", [2, 1], "239.69.1.1") == (False, "classic-stereo-only")
-    assert "2201" not in sent                                        # nothing wrong was sent
-    assert dante.create_tx_flow("10.0.0.2", [1, 2], "239.69.1.1") == (True, "classic")
-    slot16[0] = "v=0"                                                # the device has that flow now
-    sent.clear()
-    assert dante.create_tx_flow("10.0.0.2", [1, 2], "239.69.2.2") == (False, "classic-one-flow")
-    assert "2201" not in sent
-    assert set(dante.CREATE_REFUSED) == {"classic-stereo-only", "classic-one-flow"}
+    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (False, "classic-no-slot")
+    assert [p[6:8].hex() for p in sent] == ["2601"]                  # no slot: nothing sent
+    flows.clear()
+    flows[16] = "v=0"                                                # one flow exists
+    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (True, "classic")
+    create = sent[-1]
+    assert create[6:8].hex() == "2201" and create[16:18].hex() == "000f"       # id 15
+    assert create[30:32].hex() == "0001" and create[34:36].hex() == "0002"     # mono, channel 2
+    assert set(dante.CREATE_REFUSED) == {"classic-no-slot"}
 
 
 def test_aes67_flow_command_probe(monkeypatch):

@@ -217,31 +217,63 @@ def build_create_tx_flow(channels, multicast_ip: str, rtp_port: int = 5004,
 
 
 # The AES67-flow create (0x2601 / proto 0x2809) is used by Brooklyn/AVIO-based
-# devices. Others (e.g. Neutrik) use the classic flow create (0x2201 / proto
-# 0x2801). Both echo their opcode on success. This 0x2201 template is byte-exact
-# for ONE case, taken from a real capture: a 2-channel flow of channels 1+2
-# with flow id 16 (0x0010 at @12 / @16 — with this opcode the controller picks
-# the id, the device answers `… 2201 0001 0001 0000 0010`). Only txid, port and
-# the multicast are patched. A mono flow or a second flow needs a packet we
-# have no sample of yet; sending this one anyway would create a stereo flow in
-# slot 16 and replace the flow that is there (seen on a Neutrik NA2,
-# 2026-12-07) — so those cases are refused instead.
-CLASSIC_FLOW_ID = 16
+# devices. Others (e.g. Neutrik NA2) use the classic flow create (0x2201 / proto
+# 0x2801). Both echo their opcode on success.
+#
+# Classic create, 68 bytes, from three Dante Controller captures on a Neutrik
+# NA2 (stereo 1+2; 1ch2ch.pcapng 2026-12-07: mono ch1, then mono ch2):
+#   @12 0010            offset of the flow record
+#   @16 flow id         the CONTROLLER picks it: 16 for the first flow, 15 for
+#                       the next (counting down); the device answers
+#                       `… 2201 0001 0001 0000 <id>`
+#   @30 channel count   1 or 2
+#   @32 003c            offset of the address block (@60)
+#   @34 channel ids     one u16 each, then the u16 0x0028 (offset of the block
+#                       at @40); a mono flow has one id, 0x0028 at @36 and a
+#                       filler word at @38
+#   @62 port, @64 multicast address
+# The filler at @38 was 0x8021 in both mono captures and @14 was 0x8204 once —
+# leftovers of the controller's buffer. @14 is sent as zero (as in two of the
+# three captures), the filler as captured.
 TPL_2201_2CH = bytes.fromhex(
     "280100440000220100000101001000000010000600000000000000000001000200"
     "3c0001000200280a000000000000000030000000000000000300000802138cef440000"
 )
 assert len(TPL_2201_2CH) == 68
+CLASSIC_FIRST_FLOW_ID = 16
 
 
-def build_create_tx_flow_classic(multicast_ip: str, rtp_port: int = 5004,
+def build_create_tx_flow_classic(channels, multicast_ip: str, rtp_port: int = 5004,
+                                 flow_id: int = CLASSIC_FIRST_FLOW_ID,
                                  txid: int = 0x2d) -> bytes:
-    """0x2201 classic multicast TX flow (2 channels), proto 0x2801."""
+    """0x2201 classic multicast TX flow of 1 or 2 channels, proto 0x2801."""
+    chans = [int(c) for c in channels]
+    if not chans or len(chans) > 2:
+        raise ValueError("nur 1 oder 2 Kanaele werden unterstuetzt")
     p = bytearray(TPL_2201_2CH)
     p[O_TXID:O_TXID + 2] = txid.to_bytes(2, "big")
+    p[16:18] = flow_id.to_bytes(2, "big")
+    p[30:32] = len(chans).to_bytes(2, "big")
+    p[34:36] = chans[0].to_bytes(2, "big")
+    if len(chans) == 2:
+        p[36:38] = chans[1].to_bytes(2, "big")
+        p[38:40] = b"\x00\x28"
+    else:
+        p[36:38] = b"\x00\x28"
+        p[38:40] = b"\x80\x21"
     p[62:64] = rtp_port.to_bytes(2, "big")
     p[64:68] = socket.inet_aton(multicast_ip)
     return bytes(p)
+
+
+def free_classic_flow_id(device_ip: str, timeout: float = 0.5):
+    """The flow id for the next classic flow, picked the way Dante Controller
+    does: the highest id from 16 down that the device does not use. None when
+    the device cannot be asked or all are taken."""
+    flows = list_flows(device_ip, max_slots=CLASSIC_FIRST_FLOW_ID, timeout=timeout)
+    if flows is None:
+        return None
+    return next((i for i in range(CLASSIC_FIRST_FLOW_ID, 0, -1) if i not in flows), None)
 
 
 def _create_ok(resp, opcode: str) -> bool:
@@ -258,15 +290,13 @@ def create_tx_flow(device_ip: str, channels, multicast_ip: str,
     pkt = build_create_tx_flow(channels, multicast_ip, rtp_port)
     if _create_ok(send(device_ip, pkt, timeout=timeout), "2601"):
         return True, "aes67"
-    # Fall back to the classic flow create (e.g. Neutrik devices) — for the one
-    # case its packet is known for, see TPL_2201_2CH. On failure the second
-    # value says why.
-    if [int(c) for c in channels] != [1, 2]:
-        return False, "classic-stereo-only"
-    if query_flow_sdp(device_ip, CLASSIC_FLOW_ID, timeout=timeout) is not None:
-        return False, "classic-one-flow"
-    resp = send(device_ip, build_create_tx_flow_classic(multicast_ip, rtp_port),
-                timeout=timeout)
+    # Fall back to the classic flow create (e.g. Neutrik devices). There the
+    # controller picks the flow id.
+    flow_id = free_classic_flow_id(device_ip)
+    if flow_id is None:
+        return False, "classic-no-slot"
+    resp = send(device_ip, build_create_tx_flow_classic(channels, multicast_ip, rtp_port,
+                                                        flow_id), timeout=timeout)
     if _create_ok(resp, "2201"):
         return True, "classic"
     return False, None
@@ -286,12 +316,8 @@ def takes_aes67_flow_commands(device_ip: str, timeout: float = 1.0):
 
 
 CREATE_REFUSED = {
-    "classic-stereo-only": ("this device does not take the AES67 flow command; for its "
-                            "classic one the gateway only knows a stereo flow of channels "
-                            "1+2 — a mono flow is not possible on it yet"),
-    "classic-one-flow": ("this device already has a multicast flow, and the gateway can "
-                         "only create one on it (a second one would replace it) — "
-                         "remove the existing flow first"),
+    "classic-no-slot": ("the device has no free flow slot (or could not be asked "
+                        "which flows it has)"),
 }
 
 
