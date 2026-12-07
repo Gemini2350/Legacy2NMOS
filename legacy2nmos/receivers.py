@@ -223,7 +223,8 @@ class ReceiverManager:
 
     def refresh_devices(self):
         try:
-            from .dante_devices import discover_aes67_devices, query_manual_device
+            from .dante_devices import (discover_aes67_devices, query_manual_device,
+                                        query_announced_device)
             devices = discover_aes67_devices()
         except Exception as e:
             self.log(f"Dante device scan failed: {e}")
@@ -236,6 +237,25 @@ class ReceiverManager:
                     devices.append(query_manual_device(ip))
                 except Exception as e:  # noqa: BLE001
                     self.log(f"Manual device {ip} query failed: {e}")
+        # Devices that announced themselves by unicast (they look for a Domain
+        # Manager under our address) — this is how other subnets are covered.
+        from . import dante
+        found = {d.ip for d in devices}
+        names = {d.name for d in devices}
+        for ip in dante.announced_devices():
+            if ip in found:
+                continue
+            try:
+                dev = query_announced_device(ip)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"Announced device {ip} query failed: {e}")
+                continue
+            # A multi-homed device announces from an address mDNS did not pick.
+            if dev is None or dev.name in names:
+                continue
+            devices.append(dev)
+            found.add(ip)
+            names.add(dev.name)
         with self.lock:
             self.devices = devices
             self.devices_updated = time.time()

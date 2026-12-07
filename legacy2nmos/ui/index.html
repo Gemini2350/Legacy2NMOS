@@ -260,6 +260,11 @@
       Dante <small>(scan Dante devices, receivers, Create TX + Dante tab)</small>
     </label>
     <label class="checkline">
+      <input type="checkbox" id="cfg-dns-discovery">
+      Cross-subnet discovery <small>(Dante devices report in on UDP 8000 — needs the DNS record
+        <code>default._dante-ddm-d._udp.&lt;domain&gt; SRV 0 0 8000 &lt;this host&gt;</code>)</small>
+    </label>
+    <label class="checkline">
       <input type="checkbox" id="cfg-auto-rx">
       Default receiver <small>(a 2-channel NMOS receiver for every AES67 Dante device)</small>
     </label>

@@ -169,6 +169,7 @@ function deviceCard(d, senders, receivers) {
         <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <span class="mono device-ip">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
+        ${d.via_dns ? badge("sap", "via DNS") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported ? badge("pending", "AES67 off") : badge("idle", "no AES67")}
         ${d.locked ? badge("pending", "🔒 locked") : ""}
@@ -604,6 +605,7 @@ $("btn-settings").onclick = async () => {
   $("cfg-sap-enabled").checked = cfg.sap_enabled !== false;
   $("cfg-dante-enabled").checked = cfg.dante_enabled !== false;
   $("cfg-auto-rx").checked = cfg.auto_rx !== false;
+  $("cfg-dns-discovery").checked = cfg.dns_discovery !== false;
   $("cfg-auto-tx").checked = cfg.auto_tx !== false;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
@@ -621,6 +623,7 @@ $("btn-settings-save").onclick = async () => {
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
     auto_rx: $("cfg-auto-rx").checked,
+    dns_discovery: $("cfg-dns-discovery").checked,
     auto_tx: $("cfg-auto-tx").checked,
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,

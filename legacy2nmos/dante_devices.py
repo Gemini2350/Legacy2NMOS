@@ -64,6 +64,7 @@ class DanteDevice:
     # stay silent on the probe.
     aes67_supported: bool = False
     host: str = ""            # mDNS host name (stable id); empty for manual devices
+    via_dns: bool = False     # found because it announced itself (DNS discovery)
 
 
 def _model(model):
@@ -201,6 +202,22 @@ def discover_aes67_devices():
             out.append(d)
     out.sort(key=lambda d: (not d.aes67_enabled, d.name.lower()))
     return out
+
+
+def query_announced_device(ip):
+    """A device that announced itself by unicast (see dante.note_announcement).
+    Returns None if it does not answer the control query."""
+    from . import dante
+    dante.probe_aes67(ip)
+    try:
+        info = dante.query_device(ip, timeout=1.0)
+    except OSError:
+        info = None
+    if info is None:
+        return None
+    device = _device(ip, info, manual=True)
+    device.manual, device.via_dns = False, True
+    return device
 
 
 def query_manual_device(ip):
