@@ -26,8 +26,10 @@ HELLO_QSC = bytes.fromhex(
 @pytest.fixture(autouse=True)
 def clean():
     dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
     yield
     dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
 
 
 def test_announcement_is_recognised_once():
@@ -42,10 +44,26 @@ def test_announcement_is_recognised_once():
     assert "10.0.0.9" not in dante.announced_devices()
 
 
-def test_announcements_expire():
-    dante.ANNOUNCED["10.0.0.1"] = time.time() - dante.ANNOUNCE_MAX_AGE - 1
-    assert dante.announced_devices() == []
+def test_announcement_finds_a_device_answers_keep_it():
+    """Devices announce themselves only for a few minutes: a silent one is
+    still asked (for a day), and one that answers is not 'new' again."""
+    old = time.time() - dante.ANNOUNCE_MAX_AGE - 1
+    dante.ANNOUNCED["10.0.0.1"] = old
+    assert dante.announced_devices() == ["10.0.0.1"]             # still asked
+    assert dante.announcing_now("10.0.0.1") is False
     assert dante.note_announcement("10.0.0.1", HELLO_AVIO) is True           # new again
+    assert dante.announcing_now("10.0.0.1") is True
+    # it keeps answering -> a later announcement is nothing new
+    dante.ANNOUNCED["10.0.0.1"] = old
+    dante.note_alive("10.0.0.1")
+    assert dante.note_announcement("10.0.0.1", HELLO_AVIO) is False
+    # neither announced nor answered for a day -> forgotten
+    gone = time.time() - dante.ANNOUNCE_KEEP - 1
+    dante.ANNOUNCED["10.0.0.1"] = dante.ANSWERED["10.0.0.1"] = gone
+    assert dante.announced_devices() == [] and not dante.ANNOUNCED and not dante.ANSWERED
+    # known from before a restart: asked again, but not "announcing now"
+    dante.remember_announced(["10.0.0.2"])
+    assert dante.announced_devices() == ["10.0.0.2"] and not dante.announcing_now("10.0.0.2")
 
 
 def _dev(ip, name, **kw):
@@ -65,11 +83,42 @@ def test_announced_devices_join_the_scan(tmp_path, monkeypatch):
                 "192.168.11.237": _dev(ip, "Core", via_dns=True),     # 2nd NIC of 'Core'
                 "192.168.50.9": None}[ip]                              # no answer
     monkeypatch.setattr(dante_devices, "query_announced_device", announced)
+    port = {"192.168.50.9": "refused"}
+    monkeypatch.setattr(dante, "control_port_state",
+                        lambda ip, **k: port.get(ip, "open"))
     for ip in ("192.168.50.7", "192.168.11.237", "192.168.50.9", "192.168.99.93"):
         dante.ANNOUNCED[ip] = time.time()
     rm.refresh_devices()
     assert [(d.name, d.ip, d.via_dns) for d in rm.devices] ==         [("Core", "192.168.99.93", False), ("Remote AVIO", "192.168.50.7", True)]
     assert "192.168.99.93" not in asked          # already found by mDNS
+    # the one that announces itself but cannot be asked is named, with the reason
+    assert rm.unanswered == {"192.168.50.9": "refused"}
+    assert rm.as_api()["unanswered"] == [{"ip": "192.168.50.9", "reason": "refused"}]
+
+    # The announcements stop after a few minutes (device behaviour): the
+    # device stays as long as it answers ...
+    for ip in list(dante.ANNOUNCED):
+        dante.ANNOUNCED[ip] = time.time() - dante.ANNOUNCE_MAX_AGE - 1
+    asked.clear()
+    rm.refresh_devices()
+    assert ("Remote AVIO", "192.168.50.7") in [(d.name, d.ip) for d in rm.devices]
+    assert "192.168.50.9" not in asked and rm.unanswered == {}   # silent one: short check only
+    # ... is remembered over a restart ...
+    assert "192.168.50.7" in rm.config["dns_devices"]
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+    rm2 = ReceiverManager(config_mod.Config.load(), lambda m: None)
+    rm2.refresh_devices()
+    assert ("Remote AVIO", "192.168.50.7") in [(d.name, d.ip) for d in rm2.devices]
+    # ... and leaves the list when it stops answering
+    port["192.168.50.7"] = "silent"
+    rm2.refresh_devices()
+    assert "192.168.50.7" not in [d.ip for d in rm2.devices]
+    # with the feature switched off nothing is asked
+    rm2.config["dns_discovery"] = False
+    asked.clear()
+    rm2.refresh_devices()
+    assert asked == []
 
 
 def test_refresh_single_device_keeps_how_it_was_found(tmp_path, monkeypatch):
