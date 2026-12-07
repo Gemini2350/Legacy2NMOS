@@ -20,6 +20,7 @@ Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
 import asyncio
 import json
 import threading
+import time
 
 # --- class ids ---------------------------------------------------------------
 CID_BLOCK = [1, 1]
@@ -41,6 +42,8 @@ OK = 200
 INACTIVE, HEALTHY, PARTIALLY_HEALTHY, UNHEALTHY = 0, 1, 2, 3
 LINK_ALL_UP, LINK_SOME_DOWN, LINK_ALL_DOWN = 1, 2, 3
 SYNC_NOT_USED = 0
+DEFAULT_REPORTING_DELAY = 3      # s, BCP-008-01
+MAX_REPORTING_DELAY = 60
 
 DOMAIN_PROPS = {
     # domain: (status, message, counter)
@@ -165,9 +168,14 @@ class Monitor:
             (1, 8): None,
             (2, 1): True,                      # NcWorker.enabled
             (3, 1): INACTIVE, (3, 2): "",      # overallStatus / message
+            (3, 3): DEFAULT_REPORTING_DELAY,   # statusReportingDelay (s)
             (4, 10): None,                     # synchronizationSourceId
-            (4, 14): False,                    # autoResetCountersAndMessages
+            (4, 14): True,                     # autoResetCountersAndMessages
         }
+        self._activation = 0       # last_activation of the connection we report on
+        self._settle_until = 0     # end of the reporting delay after an activation
+        self._better_since = {}    # domain -> (healthier value, since when)
+        self.next_check = None     # when update() has to run again by itself
         for status_id, msg_id, counter_id in DOMAIN_PROPS.values():
             self.props[status_id] = INACTIVE
             self.props[msg_id] = ""
@@ -175,29 +183,75 @@ class Monitor:
         self.props[DOMAIN_PROPS["link"][0]] = LINK_ALL_UP
         self.props[DOMAIN_PROPS["sync"][0]] = SYNC_NOT_USED
 
-    def update(self, rx_state):
-        """Recompute statuses; returns notifications (domains first, overall last)."""
+    def update(self, rx_state, now=None):
+        """Recompute statuses; returns notifications (domains first, overall last).
+
+        Follows BCP-008-01 "Receiver status reporting delay":
+        - a new activation puts the statuses that have an Inactive option
+          straight to Healthy, and non-Healthy states are only reported once
+          statusReportingDelay has passed — a fresh connection is not red while
+          the device is still locking on to the stream;
+        - after that, a less healthy state is reported at once, a healthier one
+          only when it has held for statusReportingDelay;
+        - deactivation goes to Inactive at once.
+        Sets next_check when a pending transition needs another look."""
+        now = time.time() if now is None else now
+        delay = self.props[(3, 3)]
+        active = rx_state["summary"]["active"]
         changes = []
-        domains = _monitor_status(rx_state)
-        for domain, (value, msg) in domains.items():
+        if not active:
+            self._activation, self._settle_until, self._better_since = 0, 0, {}
+        elif rx_state.get("last_activation", 0) != self._activation:
+            self._activation = rx_state.get("last_activation", 0)
+            self._settle_until = max(now, self._activation) + delay
+            self._better_since = {}
+            if self.props[(4, 14)]:
+                changes += self.reset_counters()
+        settling = active and now < self._settle_until
+        next_check = self._settle_until if settling else None
+
+        reported = {}
+        for domain, (value, msg) in _monitor_status(rx_state).items():
             status_id, msg_id, counter_id = DOMAIN_PROPS[domain]
             old = self.props[status_id]
+            if settling:
+                # connection / stream offer Inactive: Healthy right away. Link
+                # and sync: only their non-Healthy states are held back.
+                if value > HEALTHY or (domain in ("connection", "stream")
+                                       and value != HEALTHY):
+                    value, msg = HEALTHY, ""
+            elif active and old and value and value < old:
+                # healthier than what is reported: only once it has held
+                target, since = self._better_since.get(domain, (None, now))
+                if target != value:
+                    since = now
+                    self._better_since[domain] = (value, since)
+                if now - since < delay:
+                    due = since + delay
+                    next_check = due if next_check is None else min(next_check, due)
+                    value, msg = old, self.props[msg_id]
+                else:
+                    self._better_since.pop(domain, None)
+            else:
+                self._better_since.pop(domain, None)
             if value != old:
                 self.props[status_id] = value
                 changes.append((status_id, value))
-                healthy_values = (INACTIVE, HEALTHY, SYNC_NOT_USED) \
-                    if domain != "link" else (LINK_ALL_UP,)
-                if value not in healthy_values:
+                # counted: a transition to a less healthy state, not one from
+                # or to Inactive / NotUsed
+                if old and value > old:
                     self.props[counter_id] += 1
                     changes.append((counter_id, self.props[counter_id]))
             if msg != self.props[msg_id]:
                 self.props[msg_id] = msg
                 changes.append((msg_id, msg))
+            reported[domain] = (value, msg)
+        self.next_check = next_check
         source = _sync_source(rx_state)
         if source != self.props[(4, 10)]:
             self.props[(4, 10)] = source
             changes.append(((4, 10), source))
-        value, msg = _overall(domains)
+        value, msg = _overall(reported)
         if msg != self.props[(3, 2)]:
             self.props[(3, 2)] = msg
             changes.append(((3, 2), msg))
@@ -248,6 +302,19 @@ class Is12Server:
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True, name="is12")
         self._thread.start()
+        threading.Thread(target=self._tick, daemon=True, name="is12-delay").start()
+
+    def _tick(self):
+        """Run the transitions the status reporting delay holds back: the end
+        of the settling time after an activation, a recovery that has held."""
+        while True:
+            time.sleep(0.25)
+            now = time.time()
+            with self.lock:
+                due = [nmos_id for nmos_id, mon in self.monitors.items()
+                       if mon.next_check is not None and now >= mon.next_check]
+            for nmos_id in due:
+                self.receiver_status_changed(nmos_id)
 
     def _run(self):
         import websockets
@@ -385,9 +452,26 @@ class Is12Server:
                 return result(502, error="property not implemented")
             return result(OK, value)
 
-        # NcObject 1m2 Set — only userLabel is writable
+        # NcObject 1m2 Set — userLabel, statusReportingDelay and
+        # autoResetCountersAndMessages are writable
         if (level, index) == (1, 2):
             pid = args.get("id") or {}
+            key = (pid.get("level"), pid.get("index"))
+            if key in ((3, 3), (4, 14)):
+                value = args.get("value")
+                if key == (3, 3) and not (isinstance(value, int) and not isinstance(value, bool)
+                                          and 0 <= value <= MAX_REPORTING_DELAY):
+                    return result(400, error=f"statusReportingDelay: 0..{MAX_REPORTING_DELAY} s")
+                if key == (4, 14) and not isinstance(value, bool):
+                    return result(400, error="autoResetCountersAndMessages: true or false")
+                with self.lock:
+                    mon = next((m for m in self.monitors.values() if m.oid == oid), None)
+                    if mon:
+                        mon.props[key] = value
+                if not mon:
+                    return result(404, error="unknown oid")
+                self._notify(oid, key, value)
+                return result(OK)
             if (pid.get("level"), pid.get("index")) == (1, 6):
                 with self.lock:
                     for mon in self.monitors.values():

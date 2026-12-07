@@ -166,44 +166,132 @@ def test_clock_reaches_devices_receivers_and_monitors(tmp_path, monkeypatch):
     assert told == [rx.nmos_id] * 2 and registry == []          # the registry is left alone
     assert rm.as_api()["devices"][0]["clock_sync"] == "locked"
 
-    # BCP-008: grey while the receiver is inactive, then the clock counts
+    # BCP-008: grey while the receiver is inactive, then the clock counts.
+    # (Time is passed in: a healthier state is only reported once it has held
+    # for the status reporting delay, see test_status_reporting_delay.)
+    clock = [1000.0]
+
+    def later(seconds=10):
+        clock[0] += seconds
+        return mon.update(state, now=clock[0])
     state = rm.state[rx.nmos_id]
     mon = is12.Monitor(10, rx.nmos_id, "RX")
-    mon.update(state)
+    later()
     assert mon.props[(4, 7)] == is12.SYNC_NOT_USED and mon.props[(4, 10)] is None
     state["summary"]["active"] = True
     state["last_ack"] = True
     state["stream_health"] = "connected"
-    mon.update(state)
+    later()
     assert mon.props[(4, 7)] == is12.HEALTHY and mon.props[(4, 8)] == "PTP locked (Follower)"
     assert mon.props[(4, 10)] == "20-b0-f7-ff-fe-04-66-bf"
     assert mon.props[(3, 1)] == is12.HEALTHY
-    # the device loses its clock: sync and overall go red, counted once
+    # the device loses its clock: sync and overall go red at once, counted once
     dante.note_clock("10.0.0.5", LISTENING)
     rm.update_clock()
-    changes = dict(mon.update(state))
+    changes = dict(later(0.1))
     assert mon.props[(4, 7)] == is12.UNHEALTHY and mon.props[(4, 9)] == 1
     assert mon.props[(4, 10)] is None and mon.props[(3, 1)] == is12.UNHEALTHY
     assert "PTP not locked" in changes[(3, 2)]
-    # a subscribed receiver without packets says what that means
+    # the clock is back and the stream has no packets: the message says so
     state["stream_health"] = "no_audio"
     dante.note_clock("10.0.0.5", LOCKED_AVIO)
     rm.update_clock()
-    mon.update(state)
-    assert mon.props[(4, 11)] == is12.UNHEALTHY
+    later(0.1)
+    later()                                # the clock recovery has held
+    assert mon.props[(4, 7)] == is12.HEALTHY and mon.props[(4, 11)] == is12.UNHEALTHY
     assert mon.props[(4, 12)] == ("Dante RTP flow monitor reports no audio — "
                                   "no RTP packets are arriving at the device")
     assert mon.props[(3, 2)] == mon.props[(4, 12)]
     state["stream_health"] = "connected"
+    later(0.1)
+    later()
+    assert mon.props[(3, 1)] == is12.HEALTHY
     # leader: healthy, source "internal"; no report at all: not used, not a fault
     dante.note_clock("10.0.0.5", LEADER)
     rm.update_clock()
-    mon.update(state)
+    later()
     assert mon.props[(4, 7)] == is12.HEALTHY and mon.props[(4, 10)] == "internal"
     dante.CLOCK_STATUS.clear()
     rm.update_clock()
-    mon.update(state)
+    later()
     assert mon.props[(4, 7)] == is12.SYNC_NOT_USED and mon.props[(3, 1)] == is12.HEALTHY
+
+
+def _rx_state(active=True, health="connected", activation=0.0, ack=True):
+    return {"summary": {"active": active, "source": "", "sender_id": None},
+            "last_ack": ack, "last_activation": activation, "stream_health": health,
+            "clock": {"sync": "", "role": "", "gm": ""}}
+
+
+def test_status_reporting_delay():
+    """BCP-008-01 "Receiver status reporting delay" (3 s by default)."""
+    STREAM, STREAM_MSG, STREAM_COUNT = (4, 11), (4, 12), (4, 13)
+    mon = is12.Monitor(10, "r1", "RX")
+    assert mon.props[(3, 3)] == 3 and mon.props[(4, 14)] is True
+    mon.update(_rx_state(active=False), now=100.0)
+    assert mon.props[(3, 1)] == is12.INACTIVE and mon.next_check is None
+
+    # A new connection, and the device has no packets yet: not red. Connection
+    # and stream go straight to Healthy ...
+    fresh = _rx_state(health="no_audio", activation=100.0)
+    changes = mon.update(fresh, now=100.0)
+    assert mon.props[STREAM] == is12.HEALTHY and mon.props[(4, 4)] == is12.HEALTHY
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_MSG] == ""
+    assert changes[-1] == ((3, 1), is12.HEALTHY)          # overall status last
+    assert mon.next_check == 103.0
+    mon.update(fresh, now=102.9)
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_COUNT] == 0
+    # ... and the real state is reported when the delay has passed
+    mon.update(fresh, now=103.0)
+    assert mon.props[STREAM] == is12.UNHEALTHY and mon.props[(3, 1)] == is12.UNHEALTHY
+    assert "no RTP packets" in mon.props[(3, 2)] and mon.props[STREAM_COUNT] == 1
+    assert mon.next_check is None
+
+    # Packets arrive: green only after it has held for the delay
+    good = _rx_state(health="connected", activation=100.0)
+    mon.update(good, now=110.0)
+    assert mon.props[STREAM] == is12.UNHEALTHY and mon.next_check == 113.0
+    assert "no RTP packets" in mon.props[STREAM_MSG]      # still the reported state
+    mon.update(fresh, now=111.0)                          # ... it did not hold
+    mon.update(good, now=112.0)
+    mon.update(good, now=114.0)
+    assert mon.props[STREAM] == is12.UNHEALTHY and mon.next_check == 115.0
+    mon.update(good, now=115.0)
+    assert mon.props[STREAM] == is12.HEALTHY and mon.props[(3, 1)] == is12.HEALTHY
+    assert mon.props[STREAM_COUNT] == 1                   # recovering is not counted
+
+    # Getting worse is reported at once
+    mon.update(fresh, now=120.0)
+    assert mon.props[STREAM] == is12.UNHEALTHY and mon.props[STREAM_COUNT] == 2
+
+    # Switching to another sender while it is red: Healthy again at once, the
+    # counters and messages start from zero
+    again = _rx_state(health="no_audio", activation=130.0)
+    mon.update(again, now=130.0)
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_COUNT] == 0
+    mon.update(_rx_state(health="connected", activation=130.0), now=131.0)
+    mon.update(_rx_state(health="connected", activation=130.0), now=133.0)
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_COUNT] == 0   # never was red
+
+    # Disconnecting goes to Inactive at once, also in the middle of the delay
+    mon.update(_rx_state(health="no_audio", activation=140.0), now=140.0)
+    mon.update(_rx_state(active=False), now=140.5)
+    assert mon.props[(3, 1)] == is12.INACTIVE and mon.props[STREAM] == is12.INACTIVE
+    assert mon.next_check is None
+
+    # With the delay set to 0 everything is reported as it is
+    mon.props[(3, 3)] = 0
+    mon.update(_rx_state(health="no_audio", activation=150.0), now=150.0)
+    assert mon.props[(3, 1)] == is12.UNHEALTHY
+    assert mon.props[STREAM_COUNT] == 0                   # from Inactive: not counted
+    mon.update(_rx_state(health="connected", activation=150.0), now=150.1)
+    assert mon.props[(3, 1)] == is12.HEALTHY
+    mon.update(_rx_state(health="no_audio", activation=150.0), now=150.2)
+    assert mon.props[STREAM_COUNT] == 1
+    # autoResetCountersAndMessages off: a new connection keeps the counters
+    mon.props[(4, 14)] = False
+    mon.update(_rx_state(health="connected", activation=160.0), now=160.0)
+    assert mon.props[STREAM_COUNT] == 1
 
 
 def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
@@ -265,3 +353,41 @@ def test_dante_keyword_is_dropped_from_served_sdp():
     assert without_dante_keyword("a=keywds:studio, main\r\n") == "a=keywds:studio, main\r\n"
     plain = sdp.replace("a=keywds:Dante\r\n", "")
     assert without_dante_keyword(plain) == plain
+
+
+def test_held_back_status_is_reported_by_itself(tmp_path, monkeypatch):
+    """Nothing else happens after a new connection — the server's own ticker
+    has to report the real state when the delay is over. Also: the delay and
+    the auto reset can be set over IS-12."""
+    import threading
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    engine = Engine(config_mod.Config({"auto_registrar": False}))
+    rx = engine.receivers.add("RX", "10.0.0.5", 1, 2)
+    server = is12.Is12Server(engine, engine.config)
+    mon = server.monitors[rx.nmos_id]
+
+    def cmd(index, prop, value):
+        return server._handle_command({"handle": 1, "oid": mon.oid,
+                                       "methodId": {"level": 1, "index": index},
+                                       "arguments": {"id": {"level": prop[0], "index": prop[1]},
+                                                     "value": value}})["result"]
+    assert cmd(1, (3, 3), None) == {"status": 200, "value": 3}
+    assert cmd(2, (3, 3), 1)["status"] == 200 and mon.props[(3, 3)] == 1
+    assert cmd(2, (3, 3), -1)["status"] == 400 and cmd(2, (3, 3), "soon")["status"] == 400
+    assert cmd(2, (4, 14), False)["status"] == 200 and mon.props[(4, 14)] is False
+    assert cmd(2, (4, 14), 1)["status"] == 400
+    assert cmd(2, (3, 1), 1)["status"] == 405                 # statuses stay read-only
+
+    state = engine.receivers.state[rx.nmos_id]
+    state["summary"]["active"] = True
+    state["last_ack"] = True
+    state["last_activation"] = time.time()
+    state["stream_health"] = "no_audio"
+    server.receiver_status_changed(rx.nmos_id)
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.next_check is not None
+    threading.Thread(target=server._tick, daemon=True).start()
+    end = time.time() + 3
+    while mon.props[(3, 1)] != is12.UNHEALTHY and time.time() < end:
+        time.sleep(0.05)
+    assert mon.props[(3, 1)] == is12.UNHEALTHY and mon.next_check is None
