@@ -88,6 +88,8 @@ class Engine:
         self._sender_lookups = set()
         self._auto_tx_failed = set()    # device keys whose default TX failed
         self._aes67_pending = {}        # device ip -> when AES67 was switched on
+        self._auto_aes67_tried = set()  # device keys AES67 was auto-enabled for
+        self._auto_aes67_reboot = {}    # device ip -> when its reboot became due
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
         from .metering import Metering
@@ -808,7 +810,7 @@ class Engine:
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 
-    def set_device_aes67(self, ip, enabled):
+    def set_device_aes67(self, ip, enabled, refresh=True):
         """Switch a Dante device's AES67 mode. Takes effect after a reboot."""
         if not self._known_dante_ip(ip):
             return False, "unknown Dante device"
@@ -825,7 +827,8 @@ class Engine:
             self._aes67_pending[ip] = time.time()
         else:
             self._aes67_pending.pop(ip, None)
-        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        if refresh:
+            threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return True, "sent — reboot the device to apply"
 
     def reboot_device(self, ip):
@@ -1522,20 +1525,34 @@ class Engine:
     def _apply_dante_defaults(self):
         """Create the default 2-channel receiver / TX flow for AES67 devices
         that do not have one yet (once per device, see dante_defaults.plan)."""
-        if not (self.config["auto_rx"] or self.config["auto_tx"]):
+        if not (self.config["auto_rx"] or self.config["auto_tx"]
+                or self.config["auto_aes67"] or self._auto_aes67_reboot):
             return
         from . import dante, dante_defaults
         with self.lock:
             devices = list(self.receivers.devices)
             receiver_ips = {r.dante_device_ip for r in self.receivers.receivers.values()}
             sender_ips = {s["src_ip"] for s in self.streams.values()}
+        self._finish_auto_aes67(devices)
         actions = dante_defaults.plan(
             devices, receiver_ips, sender_ips,
             set(self.config["auto_done_rx"]), set(self.config["auto_done_tx"]),
-            self.config["auto_rx"], self.config["auto_tx"])
+            self.config["auto_rx"], self.config["auto_tx"],
+            self.config["auto_aes67"], self._auto_aes67_tried)
         changed = False
         for action in actions:
             kind, key = action[0], action[1]
+            if kind == "aes67":
+                d = action[2]
+                self._auto_aes67_tried.add(key)       # one attempt per run
+                ok, msg = self.set_device_aes67(d.ip, True, refresh=False)
+                if ok:
+                    self._auto_aes67_reboot[d.ip] = time.time()
+                    self._log(f"AES67 switched on automatically for {d.name} ({d.ip}) "
+                              f"— it is rebooted once it confirms the setting")
+                else:
+                    self._log(f"Automatic AES67 for {d.name} ({d.ip}) failed: {msg}")
+                continue
             if kind == "rx":
                 _, _, d, n = action
                 label = f"{d.name} RX 1-{n}" if n > 1 else f"{d.name} RX 1"
@@ -1565,6 +1582,27 @@ class Engine:
                 changed = True
         if changed:
             self.config.save()
+
+    AUTO_AES67_CONFIRM = 90         # s to wait for the device to confirm the setting
+
+    def _finish_auto_aes67(self, devices):
+        """Second half of the automatic AES67 switch: the mode only takes
+        effect after a reboot, and the device is rebooted when it reports the
+        setting as stored ("reboot required") — not blindly."""
+        by_ip = {d.ip: d for d in devices}
+        for ip, since in list(self._auto_aes67_reboot.items()):
+            d = by_ip.get(ip)
+            if d is not None and d.aes67_reboot:
+                del self._auto_aes67_reboot[ip]
+                ok, msg = self.reboot_device(ip)
+                self._log(f"{d.name} ({ip}) confirmed AES67 — "
+                          + ("rebooting it to apply" if ok else f"reboot failed: {msg}"))
+            elif d is not None and d.aes67_enabled:
+                del self._auto_aes67_reboot[ip]           # already running
+            elif time.time() - since > self.AUTO_AES67_CONFIRM:
+                del self._auto_aes67_reboot[ip]
+                self._log(f"Dante device {ip} did not confirm the AES67 setting — "
+                          f"not rebooted. Use Enable AES67 / Reboot on its card")
 
     def _dante_notify_loop(self):
         """Listen for Dante conmon notifications (224.0.0.231:8702). Devices

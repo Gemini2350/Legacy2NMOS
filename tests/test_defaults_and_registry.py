@@ -324,3 +324,67 @@ def test_two_restarts_do_not_interleave(engine, monkeypatch):
     for t in threads:
         t.join(3)
     assert order == ["stop", "start", "stop", "start"]
+
+
+# ---- "Enable AES67 automatically"
+
+def test_plan_enables_aes67_only_where_the_mode_exists():
+    off = dev("10.0.0.1", "Off", aes67_enabled=False, aes67_supported=True)
+    none = dev("10.0.0.2", "None", aes67_enabled=False, aes67_supported=False)
+    unknown = dev("10.0.0.3", "Unknown", aes67_enabled=False, aes67_supported=None)
+    locked = dev("10.0.0.4", "Locked", aes67_enabled=False, aes67_supported=True, locked=True)
+    gone = dev("10.0.0.5", "Gone", aes67_enabled=False, aes67_supported=True, reachable=False)
+    on = dev("10.0.0.6", "On", aes67_supported=True)
+    devices = [off, none, unknown, locked, gone, on]
+    # switched off in the settings (the default): nothing
+    assert [a for a in dante_defaults.plan(devices, set(), set(), set(), set())
+            if a[0] == "aes67"] == []
+    acts = dante_defaults.plan(devices, set(), set(), set(), set(), auto_aes67=True)
+    assert [a for a in acts if a[0] == "aes67"] == [("aes67", "Off-aabbcc", off)]
+    # a device still off gets no receiver / flow yet; the one that is on does
+    assert {a[1] for a in acts if a[0] in ("rx", "tx")} == {"On-aabbcc"}
+    # one attempt per run of the gateway
+    again = dante_defaults.plan(devices, set(), set(), set(), set(), auto_aes67=True,
+                                tried_aes67={"Off-aabbcc"})
+    assert [a for a in again if a[0] == "aes67"] == []
+
+
+def test_auto_aes67_reboots_only_after_the_device_confirmed(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent = []
+    monkeypatch.setattr(dante, "set_aes67_mode", lambda ip, on: sent.append(("aes67", ip, on)))
+    monkeypatch.setattr(dante, "reboot_device", lambda ip: sent.append(("reboot", ip)))
+    engine.config["auto_rx"] = engine.config["auto_tx"] = False
+    engine.config["auto_aes67"] = True
+    d = dev("10.0.0.1", "AVIO", aes67_enabled=False, aes67_supported=True)
+    engine.receivers.devices = [d]
+
+    engine._apply_dante_defaults()
+    assert sent == [("aes67", "10.0.0.1", True)]             # switched on, no reboot yet
+    engine._apply_dante_defaults()
+    engine._apply_dante_defaults()
+    assert sent == [("aes67", "10.0.0.1", True)]             # not sent again, still waiting
+    # the device reports the setting as stored: now it is rebooted, once
+    d.aes67_enabled, d.aes67_reboot = True, True
+    engine._apply_dante_defaults()
+    engine._apply_dante_defaults()
+    assert sent == [("aes67", "10.0.0.1", True), ("reboot", "10.0.0.1")]
+    assert engine._auto_aes67_reboot == {}
+    # back after the reboot with AES67 running: nothing more happens
+    d.aes67_reboot = False
+    engine._apply_dante_defaults()
+    assert len(sent) == 2
+    # the user switches AES67 off again by hand: left alone until the gateway restarts
+    d.aes67_enabled = False
+    engine._apply_dante_defaults()
+    assert len(sent) == 2
+
+    # a device that never confirms is not rebooted
+    other = dev("10.0.0.2", "Mute", aes67_enabled=False, aes67_supported=True)
+    engine.receivers.devices = [other]
+    engine._apply_dante_defaults()
+    assert sent[-1] == ("aes67", "10.0.0.2", True)
+    engine._auto_aes67_reboot["10.0.0.2"] -= engine.AUTO_AES67_CONFIRM + 1
+    engine._apply_dante_defaults()
+    assert ("reboot", "10.0.0.2") not in sent and engine._auto_aes67_reboot == {}
+    assert any("did not confirm" in line for line in engine.log)

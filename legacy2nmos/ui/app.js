@@ -690,6 +690,7 @@ $("btn-settings").onclick = async () => {
   $("cfg-auto-rx").checked = cfg.auto_rx !== false;
   $("cfg-dns-discovery").checked = cfg.dns_discovery !== false;
   $("cfg-auto-tx").checked = cfg.auto_tx !== false;
+  $("cfg-auto-aes67").checked = cfg.auto_aes67 === true;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
@@ -708,6 +709,7 @@ $("btn-settings-save").onclick = async () => {
     auto_rx: $("cfg-auto-rx").checked,
     dns_discovery: $("cfg-dns-discovery").checked,
     auto_tx: $("cfg-auto-tx").checked,
+    auto_aes67: $("cfg-auto-aes67").checked,
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),
