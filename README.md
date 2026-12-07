@@ -68,7 +68,7 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   (WebSocket control endpoint `urn:x-nmos:control:ncp/v1.0`, port 8086). Connection
   status is fed from the Dante command ACKs, so NMOS controllers can see whether a
   patch actually reached the device.
-- Dante device inventory in the UI (requires the optional `netaudio` package)
+- Dante device inventory in the UI (own mDNS discovery + direct device queries; no Dante library needed)
 
 ## Run from source
 
