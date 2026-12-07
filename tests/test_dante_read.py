@@ -36,7 +36,7 @@ INFO_AVIO = H(    # 0x1100 / proto 0x2809: AES67 on, prefix 69
     "198301007083020074830600780310001003110010030300028021007c000000f08060008c0022"
     "00010063000300000064000000650222138c0212003083210090000f4240000f4240000f424000"
     "a7875f000f424000000000000000000000000000000000ef450000001e8480")
-INFO_AES67_OFF = H(   # AVIO analog out, AES67 supported but switched off
+INFO_AES67_OFF = H(   # AVIO analog out 455630: mode value 1, has NO AES67 mode
     "28090094000011000001171702010001820400688205006c021000100211001000008218000082"
     "198301007083020074830600780310001003110010030300048021007c00f000008060008c0022"
     "000100630001006400010065006102221 38c0212003083210090000f4240000f4240000f424001"
@@ -137,12 +137,17 @@ def test_device_from_query_result():
     assert d.rx_flow == {1: 256, 2: 257}
     assert d.model == "455630" and d.reachable and not d.aes67_reboot
     assert d.aes67_supported
-    # supported but switched off -> offer "Enable AES67"
+    # Not enabled and silent on the AES67 probe (AVIO analog out reports mode
+    # value 1, QSC Core none) -> no AES67 feature, nothing to enable.
+    for mode in (False, None):
+        dev = _device("10.0.0.9", dict(info, aes67=mode))
+        assert not dev.aes67_supported and not dev.aes67_enabled
+    # Answered the probe with "off" (neither running nor configured) -> the
+    # device has the feature and can be switched on.
+    dante.AES67_STATE["10.0.0.9"] = 0x00
     off = _device("10.0.0.9", dict(info, aes67=False))
-    assert off.aes67_supported and not off.aes67_enabled
-    # device reports no AES67 mode at all (e.g. QSC Core) -> nothing to enable
-    none = _device("10.0.0.9", dict(info, aes67=None))
-    assert not none.aes67_supported and not none.aes67_enabled
+    assert off.aes67_supported and not off.aes67_enabled and not off.aes67_reboot
+    dante.AES67_STATE.clear()
     # configured on the device but not running yet -> reboot required
     dante.AES67_STATE["10.0.0.9"] = 0x02
     info["aes67"] = False
