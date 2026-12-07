@@ -491,8 +491,9 @@ def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
 #   0x1100 device settings resp: byte 10 = number of (code:2, value:2) pairs
 #                               from byte 12; code 0x8020 points at the u32
 #                               sample rate
-#   0x1100 / proto 0x2809  same pair list; code 0x0063 = AES67 mode:
-#                               3 = enabled, 1 = supported but off
+#   0x1100 / proto 0x2809  same pair list; code 0x0063 = 3 with AES67
+#                               enabled (1 is also sent by devices that have
+#                               no AES67 mode, so it proves nothing)
 # ---------------------------------------------------------------------------
 RX_PAGE_SIZE = 16
 SUBSCRIPTION_STATUS_LABELS = {0: "none", 9: "connected (unicast)",
@@ -580,8 +581,10 @@ def parse_sample_rate(resp):
 
 
 def parse_aes67_mode(resp):
-    """AES67 mode from the 0x1100 / proto 0x2809 info response:
-    True = enabled, False = supported but switched off, None = not reported."""
+    """AES67 mode from the 0x1100 / proto 0x2809 info response: True = enabled.
+    False / None do NOT tell whether the device supports AES67 at all — an AVIO
+    analog out without any AES67 mode reports the same value 1 a switched-off
+    device would. Support is judged by the conmon probe (see aes67_state)."""
     for code, value in _info_pairs(resp):
         if code == 0x0063:
             return {3: True, 1: False}.get(value)

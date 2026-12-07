@@ -51,8 +51,9 @@ class DanteDevice:
     # AES67 mode was changed but the device has not rebooted yet
     # (configured state differs from the one currently running).
     aes67_reboot: bool = False
-    # The device reports an AES67 mode at all (on or off). False = it cannot
-    # do AES67 (e.g. QSC Core) or did not answer.
+    # The device has an AES67 mode: it is on, or it answered the AES67 state
+    # probe. Devices without the feature (QSC Core, AVIO analog out 455630)
+    # stay silent on the probe.
     aes67_supported: bool = False
 
 
@@ -96,7 +97,7 @@ def browse(seconds: float = BROWSE_SECONDS):
         def remove_service(self, zc, type_, name):
             pass
 
-    zc = Zeroconf()
+    zc = _zeroconf(Zeroconf)
     try:
         browser = ServiceBrowser(zc, SERVICE_ARC, _Listener())
         time.sleep(seconds)
@@ -104,6 +105,25 @@ def browse(seconds: float = BROWSE_SECONDS):
     finally:
         zc.close()
     return list(found.values())
+
+
+def _zeroconf(Zeroconf):
+    """Open mDNS on the real network interfaces only. The default (all
+    interfaces) also binds 127.0.0.1:5353 and fails outright when another
+    program owns that (seen with a Lima VM: 'Address already in use'). If 5353
+    cannot be shared at all, fall back to unicast-response queries from an
+    ephemeral port."""
+    import ifaddr
+    from zeroconf import IPVersion
+    addresses = [ip.ip for adapter in ifaddr.get_adapters() for ip in adapter.ips
+                 if isinstance(ip.ip, str) and not ip.ip.startswith(("127.", "169.254."))]
+    kwargs = {"ip_version": IPVersion.V4Only}
+    if addresses:
+        kwargs["interfaces"] = addresses
+    try:
+        return Zeroconf(**kwargs)
+    except OSError:
+        return Zeroconf(unicast=True, **kwargs)
 
 
 def _device(ip, info, model="", manual=False, fallback_name=""):
@@ -129,7 +149,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         locked=bool(info["locked"]),
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
-        aes67_supported=info["aes67"] is not None or configured is not None,
+        aes67_supported=info["aes67"] is True or configured is not None,
     )
 
 
