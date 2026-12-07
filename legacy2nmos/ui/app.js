@@ -629,8 +629,13 @@ let txDeviceIp = "";
 function openCreateTx(ip, name) {
   txDeviceIp = ip;
   $("tx-devname").textContent = `${name} (${ip})`;
-  $("tx-ch1").value = 1;
-  $("tx-ch2").value = 2;
+  // one tick box per TX channel of the device, named like on the device
+  const info = (window._lastDevices || []).find((x) => x.ip === ip) || {};
+  const count = info.tx_channels || 2;
+  const names = info.tx_names || {};
+  $("tx-channels").innerHTML = Array.from({ length: count }, (_, i) => i + 1).map((ch) =>
+    `<label class="checkline"><input type="checkbox" value="${ch}" ${ch <= 2 ? "checked" : ""}>
+       ${ch}${names[ch] ? " · " + esc(names[ch]) : ""}</label>`).join("");
   $("tx-port").value = 5004;
   $("tx-name").value = "";
   // an address no known stream uses yet (two flows cannot share one)
@@ -641,10 +646,12 @@ function openCreateTx(ip, name) {
 }
 
 $("btn-tx-confirm").onclick = async () => {
-  const ch1 = parseInt($("tx-ch1").value, 10);
-  const ch2 = parseInt($("tx-ch2").value, 10);
-  const channels = [ch1];
-  if (ch2 > 0) channels.push(ch2);
+  const channels = [...$("tx-channels").querySelectorAll("input:checked")]
+    .map((box) => parseInt(box.value, 10));
+  if (!channels.length) {
+    $("tx-error").textContent = "Select at least one TX channel.";
+    return;
+  }
   const body = {
     ip: txDeviceIp,
     channels,

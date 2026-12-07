@@ -190,28 +190,43 @@ TPL_2601_2CH = bytes.fromhex(
 assert len(TPL_2601_1CH) == 112 and len(TPL_2601_2CH) == 116
 
 
-def build_create_tx_flow(channels, multicast_ip: str, rtp_port: int = 5004,
-                         txid: int = 0x0125) -> bytes:
-    """0x2601: legt einen AES67-Multicast-TX-Flow an (1 oder 2 Quellkanaele).
+MAX_FLOW_CHANNELS = 8       # Dante's limit per flow
 
-    multicast_ip muss im AES67-Bereich des Geraets liegen (239.<prefix>.x.x).
-    """
+
+def build_create_tx_flow(channels, multicast_ip: str, rtp_port: int = 5004,
+                         txid: int = 0x0125, flow_id: int = 2) -> bytes:
+    """0x2601: create an AES67 multicast TX flow of 1..8 source channels.
+
+    @28 is the flow id, and the CONTROLLER picks it (as with the classic
+    command). Every capture has 2 there because each created the device's
+    first flow; sent again, it replaces the flow that has id 2. Checked on a
+    Glensound Divine 2026-12-07: with id 1 a second flow is created next to
+    the first. See free_aes67_flow_id.
+
+    Four Dante Controller captures (1 and 2 channels on an AVIO, 3 and 4 on a
+    Glensound Divine, 3ch4ch.pcapng 2026-12-07) differ only in what follows
+    from the channel count n:
+      @21 0x29+n · @65 0x13+n · @85 0x09+n · @92 0x03+n · @93 0x05+n
+      @94 n, then the n channel ids, `0000 0200 0030`, padding to a multiple
+      of 4, and the address block `0802 <port> <multicast>`
+      @88 offset of the address block · @2 total length
+    Byte-exact for n = 1..4; 5..8 follow the same rule and are untested (no
+    device with that many TX channels was at hand)."""
     chans = [int(c) for c in channels]
-    if not chans or len(chans) > 2:
-        raise ValueError("nur 1 oder 2 Kanaele werden unterstuetzt")
+    if not 1 <= len(chans) <= MAX_FLOW_CHANNELS:
+        raise ValueError(f"1 bis {MAX_FLOW_CHANNELS} Kanaele werden unterstuetzt")
     if any(not 1 <= c <= 0xFFFF for c in chans):
         raise ValueError("Kanalnummern muessen 1..65535 sein")
-    if len(chans) == 1:
-        p = bytearray(TPL_2601_1CH)
-        p[96:98] = chans[0].to_bytes(2, "big")
-        p[106:108] = rtp_port.to_bytes(2, "big")
-        p[108:112] = socket.inet_aton(multicast_ip)
-    else:
-        p = bytearray(TPL_2601_2CH)
-        p[96:98] = chans[0].to_bytes(2, "big")
-        p[98:100] = chans[1].to_bytes(2, "big")
-        p[110:112] = rtp_port.to_bytes(2, "big")
-        p[112:116] = socket.inet_aton(multicast_ip)
+    n = len(chans)
+    p = bytearray(TPL_2601_1CH[:94])
+    p[21], p[65], p[85], p[92], p[93] = 0x29 + n, 0x13 + n, 0x09 + n, 0x03 + n, 0x05 + n
+    p[28:30] = flow_id.to_bytes(2, "big")
+    p += n.to_bytes(2, "big") + b"".join(c.to_bytes(2, "big") for c in chans)
+    p += bytes.fromhex("000002000030")
+    p += b"\x00" * (-len(p) % 4)
+    p[88:90] = len(p).to_bytes(2, "big")
+    p += b"\x08\x02" + rtp_port.to_bytes(2, "big") + socket.inet_aton(multicast_ip)
+    p[2:4] = len(p).to_bytes(2, "big")
     p[O_TXID:O_TXID + 2] = txid.to_bytes(2, "big")
     return bytes(p)
 
@@ -266,16 +281,6 @@ def build_create_tx_flow_classic(channels, multicast_ip: str, rtp_port: int = 50
     return bytes(p)
 
 
-def free_classic_flow_id(device_ip: str, timeout: float = 0.5):
-    """The flow id for the next classic flow, picked the way Dante Controller
-    does: the highest id from 16 down that the device does not use. None when
-    the device cannot be asked or all are taken."""
-    flows = list_flows(device_ip, max_slots=CLASSIC_FIRST_FLOW_ID, timeout=timeout)
-    if flows is None:
-        return None
-    return next((i for i in range(CLASSIC_FIRST_FLOW_ID, 0, -1) if i not in flows), None)
-
-
 def _create_ok(resp, opcode: str) -> bool:
     """A create succeeded if the device echoes the opcode with a full response.
     An unsupported opcode gets a 10-byte error stub (header + 2-byte error code),
@@ -285,16 +290,26 @@ def _create_ok(resp, opcode: str) -> bool:
 
 def create_tx_flow(device_ip: str, channels, multicast_ip: str,
                    rtp_port: int = 5004, timeout: float = 2.0):
-    """Create a multicast TX flow. Tries the AES67 variant (0x2601), then the
-    classic variant (0x2201) for devices that speak it. Returns (ok, variant)."""
-    pkt = build_create_tx_flow(channels, multicast_ip, rtp_port)
-    if _create_ok(send(device_ip, pkt, timeout=timeout), "2601"):
-        return True, "aes67"
-    # Fall back to the classic flow create (e.g. Neutrik devices). There the
-    # controller picks the flow id.
-    flow_id = free_classic_flow_id(device_ip)
+    """Create a multicast TX flow next to the ones the device already has.
+    With either command the controller picks the flow id; the gateway takes
+    the highest free one, as Dante Controller does. Devices that take the
+    AES67 flow commands get 0x2601, the others (Neutrik NA2) the classic
+    0x2201. Returns (ok, variant) — on failure the second value says why
+    (see CREATE_REFUSED) or is None."""
+    capacity = aes67_flow_capacity(device_ip)
+    if capacity:
+        flow_id = _free_flow_id(device_ip, capacity)
+        if flow_id is None:
+            return False, "no-slot"
+        pkt = build_create_tx_flow(channels, multicast_ip, rtp_port, flow_id=flow_id)
+        if _create_ok(send(device_ip, pkt, timeout=timeout), "2601"):
+            return True, "aes67"
+        return False, None
+    if len(list(channels)) > 2:
+        return False, "classic-channels"
+    flow_id = _free_flow_id(device_ip, CLASSIC_FIRST_FLOW_ID)
     if flow_id is None:
-        return False, "classic-no-slot"
+        return False, "no-slot"
     resp = send(device_ip, build_create_tx_flow_classic(channels, multicast_ip, rtp_port,
                                                         flow_id), timeout=timeout)
     if _create_ok(resp, "2201"):
@@ -302,22 +317,45 @@ def create_tx_flow(device_ip: str, channels, multicast_ip: str,
     return False, None
 
 
-def takes_aes67_flow_commands(device_ip: str, timeout: float = 1.0):
-    """Does the device speak the AES67 flow commands (0x26xx)? Asked with the
-    read-only flow query 0x2600: an AVIO answers it (status 0001), a Neutrik
-    NA2 answers with the error stub 0x0030 (measured 2026-12-07). True / False,
-    or None when the device does not answer at all."""
-    pkt = bytes.fromhex("28090022" "0095" "2600" "0000" + "00" * 6
-                        + "0001000100020002" + "00" * 10)
-    resp = _send_to(device_ip, ARC_PORT, pkt, timeout)
-    if not resp or resp[6:8] != b"\x26\x00" or len(resp) < 10:
+def _free_flow_id(device_ip: str, highest: int, timeout: float = 0.5):
+    """The id for the next flow, picked the way Dante Controller does: the
+    highest one from `highest` down that the device does not use. None when
+    the device cannot be asked or all are taken."""
+    flows = list_flows(device_ip, max_slots=highest, timeout=timeout)
+    if flows is None:
         return None
-    return resp[8:10] == b"\x00\x01"
+    return next((i for i in range(highest, 0, -1) if i not in flows), None)
+
+
+def free_classic_flow_id(device_ip: str, timeout: float = 0.5):
+    return _free_flow_id(device_ip, CLASSIC_FIRST_FLOW_ID, timeout)
+
+
+def free_aes67_flow_id(device_ip: str, timeout: float = 0.5):
+    capacity = aes67_flow_capacity(device_ip)
+    return _free_flow_id(device_ip, capacity, timeout) if capacity else None
+
+
+def aes67_flow_capacity(device_ip: str, timeout: float = 1.0):
+    """How many multicast TX flows a device that takes the AES67 flow commands
+    has room for; None for a device that does not take them (Neutrik NA2:
+    error stub 0x0030) or does not answer. From the read-only flow query
+    0x2600: byte 16 of the answer was 2 on a Glensound Divine with no, one and
+    two flows (byte 17 counted them) and 2 on an AVIO USB-C."""
+    pkt = bytes.fromhex("28090022" "0095" "2600" "0000" + "00" * 6
+                        + "0001000100010000" + "00" * 10)
+    resp = _send_to(device_ip, ARC_PORT, pkt, timeout)
+    if (not resp or resp[6:8] != b"\x26\x00" or len(resp) < 17
+            or resp[8:10] != b"\x00\x01"):
+        return None
+    return resp[16] or None
 
 
 CREATE_REFUSED = {
-    "classic-no-slot": ("the device has no free flow slot (or could not be asked "
-                        "which flows it has)"),
+    "classic-channels": ("this device does not take the AES67 flow command, and with its "
+                         "classic one the gateway can create flows of 1 or 2 channels only"),
+    "no-slot": ("the device has no room for another multicast flow (or could not be asked "
+                "which flows it has) — remove a flow first"),
 }
 
 
@@ -961,6 +999,8 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
         "mcast_prefix": parse_aes67_prefix(info) if info else None,
         # TX flows as the device itself reports them (None = it cannot be asked)
         "flows": list_flows(device_ip, timeout=min(timeout, 0.5)) if tx_count else {},
+        # TX channel names ("Left", "MIC / LINE Input 1") for the Create TX dialog
+        "tx_names": parse_tx_channels(ask(build_tx_channels_query())) if tx_count else {},
     }
 
 

@@ -522,3 +522,37 @@ Flow ersetzte den ersten.
 Live nachgeprueft am Neutrik NA2: Mono Kanal 2 (ID 16) und Mono Kanal 1 (ID 15)
 nebeneinander angelegt, per `0x2204` mit den richtigen Kanaelen zurueckgelesen,
 wieder geloescht.
+
+## AES67-Flow-Befehl 0x2601: 1 bis 8 Kanaele und die Flow-ID (3ch4ch.pcapng, 2026-12-07)
+
+Vier Mitschnitte von Dante Controller — 1 und 2 Kanaele (AVIO), 3 und 4 Kanaele
+(Glensound Divine) — unterscheiden sich nur in dem, was aus der Kanalzahl n folgt:
+
+| Offset | Inhalt |
+|---|---|
+| @2 | Gesamtlaenge |
+| @21 / @65 / @85 | `0x29+n` / `0x13+n` / `0x09+n` |
+| @88 | Offset des Adressblocks (= Laenge − 8) |
+| @92 / @93 | `0x03+n` / `0x05+n` |
+| @94 | n, danach n Kanal-IDs (u16), `0000 0200 0030`, Auffuellen auf Vielfaches von 4 |
+| danach | Adressblock `0802 <port> <multicast>` |
+
+Byte-genau fuer n = 1..4 (`dante.build_create_tx_flow`); 5..8 folgen derselben
+Regel und sind nicht an einem Geraet geprueft. Bytes @12:14 waren in der einen
+Sitzung `0000`, in der anderen `0001`, unabhaengig von n.
+
+**@28 ist die Flow-ID, und der Controller vergibt sie** — wie beim klassischen
+Befehl. In allen Mitschnitten steht dort 2, weil jeweils der erste Flow des
+Geraets angelegt wurde. Das Gateway hat die 2 immer mitgeschickt: Jeder neue
+Flow hat den vorhandenen ersetzt (am Glensound nachgestellt, unabhaengig davon,
+ob sich die Kanaele ueberschneiden). Mit ID 1 entsteht ein zweiter Flow daneben.
+
+**Wie viele Flows passen:** Antwort auf die Leseabfrage `0x2600`, Byte 16 —
+2 beim Glensound Divine (ohne, mit einem und mit zwei Flows; Byte 17 zaehlt sie)
+und 2 beim AVIO USB-C. Der Neutrik NA2 beantwortet `0x2600` mit dem
+Fehlerstummel `0030` und bekommt den klassischen Befehl. Das Gateway nimmt die
+hoechste freie ID innerhalb dieser Zahl (`dante.aes67_flow_capacity`,
+`_free_flow_id`) und lehnt ab, wenn kein Platz ist.
+
+Live geprueft am Glensound: 3-Kanal-Flow (Kanaele 1, 2, 4; ID 2) und Mono-Flow
+(Kanal 3; ID 1) nebeneinander, ein dritter wird abgelehnt.

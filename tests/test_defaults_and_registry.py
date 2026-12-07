@@ -659,3 +659,27 @@ def test_node_api_lists_the_dante_devices_without_a_registry(engine):
     assert [(d["label"], d["receivers"]) for d in res["devices"]] == \
         [("SAP Senders", []), ("AVIO", [rx.nmos_id])]
     assert res["receivers"][0]["device_id"] == d1 == res["devices"][1]["id"]
+
+
+def test_flows_of_more_than_two_channels(engine, monkeypatch):
+    from legacy2nmos import dante
+    created = []
+    monkeypatch.setattr(dante, "create_tx_flow",
+                        lambda ip, ch, mc, port: created.append(list(ch)) or (True, "aes67"))
+    glensound = dev("192.168.97.114", "Glensound", tx_channels=4, mcast_prefix=66)
+    engine.receivers.devices = [glensound]
+    ok, msg = engine.create_tx_flow(glensound.ip, [1, 2, 4], "239.66.1.1")
+    assert ok, msg
+    ok, msg = engine.create_tx_flow(glensound.ip, [1, 2, 3, 4], "239.66.1.2")
+    assert ok, msg
+    assert created == [[1, 2, 4], [1, 2, 3, 4]]
+    assert sorted(s["format"] for s in engine.streams.values()) == \
+        ["L24 / 48 kHz / 3ch", "L24 / 48 kHz / 4ch"]
+    # a channel the device does not have, the same one twice, too many
+    ok, msg = engine.create_tx_flow(glensound.ip, [1, 5], "239.66.1.3")
+    assert not ok and "has 4 TX channels" in msg
+    ok, msg = engine.create_tx_flow(glensound.ip, [3, 1, 3], "239.66.1.3")
+    assert not ok and "channel 3 is selected twice" in msg
+    ok, msg = engine.create_tx_flow(glensound.ip, list(range(1, 10)), "239.66.1.3")
+    assert not ok and "1 to 8 channels" in msg
+    assert len(created) == 2

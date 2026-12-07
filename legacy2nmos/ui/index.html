@@ -221,13 +221,9 @@
     <p class="hint">Creates an AES67 multicast flow on <b id="tx-devname"></b> that
     transmits the selected TX channels and registers it as an NMOS sender. Any
     multicast address works — the device's AES67 prefix only governs what it receives.</p>
+    <div class="field-title">TX channels <small>(one for a mono flow, up to 8 per flow)</small></div>
+    <div id="tx-channels" class="channel-picks"></div>
     <div class="grid2">
-      <label>TX channel 1
-        <input type="number" id="tx-ch1" value="1" min="1">
-      </label>
-      <label>TX channel 2 <small>(optional, 0 = mono)</small>
-        <input type="number" id="tx-ch2" value="2" min="0">
-      </label>
       <label>Multicast address
         <input type="text" id="tx-mcast" placeholder="239.69.1.1">
       </label>

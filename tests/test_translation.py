@@ -95,7 +95,7 @@ def test_create_tx_flow_patches_channels_and_mcast():
 def test_create_tx_flow_rejects_too_many_channels():
     import pytest
     with pytest.raises(ValueError):
-        dante.build_create_tx_flow([1, 2, 3], "239.69.1.1")
+        dante.build_create_tx_flow(list(range(1, 10)), "239.69.1.1")      # 9: more than a flow takes
 
 
 def test_create_tx_flow_classic_matches_capture():
@@ -214,25 +214,85 @@ def test_classic_flow_create_mono_and_second_flow(monkeypatch):
 
     def fake_send(ip, pkt, timeout=2.0):
         sent.append(pkt)
-        if pkt[6:8].hex() == "2601":
-            return bytes.fromhex("2809000a01252601" "0030")          # Neutrik: no AES67 command
         return bytes.fromhex("2801001004672201000100010000000f")
     monkeypatch.setattr(dante, "send", fake_send)
-    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (False, "classic-no-slot")
-    assert [p[6:8].hex() for p in sent] == ["2601"]                  # no slot: nothing sent
+    # a Neutrik answers the AES67 flow query with an error stub: classic command
+    monkeypatch.setattr(dante, "_send_to", lambda ip, port, pkt, timeout:
+                        bytes.fromhex("2809000a00952600" "0030"))
+    assert dante.aes67_flow_capacity("10.0.0.2") is None
+    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (False, "no-slot")
+    assert sent == []                                                # no slot: nothing sent
     flows.clear()
     flows[16] = "v=0"                                                # one flow exists
     assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (True, "classic")
     create = sent[-1]
     assert create[6:8].hex() == "2201" and create[16:18].hex() == "000f"       # id 15
     assert create[30:32].hex() == "0001" and create[34:36].hex() == "0002"     # mono, channel 2
-    assert set(dante.CREATE_REFUSED) == {"classic-no-slot"}
+    assert dante.create_tx_flow("10.0.0.2", [1, 2, 3], "239.69.1.1") == (False, "classic-channels")
+    assert set(dante.CREATE_REFUSED) == {"no-slot", "classic-channels"}
 
 
-def test_aes67_flow_command_probe(monkeypatch):
-    answers = {"avio": bytes.fromhex("2809001600952600" "0001" + "00" * 12),
-               "neutrik": bytes.fromhex("2809000a00952600" "0030"), "off": None}
-    monkeypatch.setattr(dante, "_send_to", lambda ip, port, pkt, timeout: answers[ip])
-    assert dante.takes_aes67_flow_commands("avio") is True
-    assert dante.takes_aes67_flow_commands("neutrik") is False
-    assert dante.takes_aes67_flow_commands("off") is None
+def test_aes67_flow_gets_a_free_flow_id(monkeypatch):
+    """The AES67 create carries the flow id as well (@28). All captures have 2
+    there — the device's first flow each time — and sending 2 again replaced
+    the existing flow (seen on a Glensound Divine and an AVIO). The gateway
+    takes the highest free id within the capacity the device reports."""
+    # answers of a Glensound Divine to the flow query: no flow / two flows
+    empty = bytes.fromhex("28090016009626000001000000000000020000000000")
+    monkeypatch.setattr(dante, "_send_to", lambda ip, port, pkt, timeout: empty)
+    assert dante.aes67_flow_capacity("10.0.0.3") == 2
+    flows = {}
+    monkeypatch.setattr(dante, "list_flows", lambda ip, max_slots=32, timeout=0.5: flows)
+    sent = []
+    monkeypatch.setattr(dante, "send", lambda ip, pkt, timeout=2.0: sent.append(pkt)
+                        or bytes.fromhex("2809009405462601" "0001" + "00" * 138))
+    assert dante.free_aes67_flow_id("10.0.0.3") == 2
+    assert dante.create_tx_flow("10.0.0.3", [1, 2], "239.69.1.1") == (True, "aes67")
+    assert sent[-1][6:8].hex() == "2601" and sent[-1][28:30].hex() == "0002"
+    flows[2] = "v=0"                                   # the first flow is there
+    assert dante.create_tx_flow("10.0.0.3", [3, 4], "239.69.1.2") == (True, "aes67")
+    assert sent[-1][28:30].hex() == "0001"             # next to it, not in its place
+    flows[1] = "v=0"
+    before = len(sent)
+    assert dante.create_tx_flow("10.0.0.3", [1], "239.69.1.3") == (False, "no-slot")
+    assert len(sent) == before                         # full: nothing sent
+    # more than two channels are fine with this command
+    flows.clear()
+    assert dante.create_tx_flow("10.0.0.3", [1, 2, 3, 4], "239.69.1.4") == (True, "aes67")
+    assert sent[-1][94:96].hex() == "0004"
+    # no answer to the query at all: unknown device, nothing to go by
+    monkeypatch.setattr(dante, "_send_to", lambda ip, port, pkt, timeout: None)
+    assert dante.aes67_flow_capacity("10.0.0.9") is None
+
+
+def test_aes67_flow_create_one_to_four_channels_matches_captures():
+    """0x2601 as Dante Controller sends it: 1 and 2 channels (AVIO), 3 and 4
+    (Glensound Divine, 3ch4ch.pcapng). Bytes @12:14 differ between the two
+    sessions (0000 / 0001) independently of the channel count."""
+    three = bytes.fromhex(
+        "28090074053c2601000000000001000001010014162c00000000000300020000000000060000"
+        "00000000000000000000000000000000000000000000000000000a1600000000000000030000"
+        "0000000000000000040c0100006c0000060800030001000200030000020000300802138cef42"
+        "3344")
+    four = bytes.fromhex(
+        "2809007805462601000000000001000001010014162d00000000000300020000000000060000"
+        "00000000000000000000000000000000000000000000000000000a1700000000000000030000"
+        "0000000000000000040d01000070000007090004000100020003000400000200003000000802"
+        "138cef427366")
+    for capture, channels, mcast in ((three, [1, 2, 3], "239.66.51.68"),
+                                     (four, [1, 2, 3, 4], "239.66.115.102")):
+        ours = bytearray(dante.build_create_tx_flow(channels, mcast, 5004,
+                                                    int.from_bytes(capture[4:6], "big")))
+        ours[12:14] = capture[12:14]
+        assert bytes(ours) == capture
+    assert dante.build_create_tx_flow([1], "239.69.236.153", 5004, 0x0125) == dante.TPL_2601_1CH
+    assert dante.build_create_tx_flow([1, 2], "239.69.236.153", 5004, 0x0137) == dante.TPL_2601_2CH
+    # channels need not be consecutive; up to 8 per flow
+    pick = dante.build_create_tx_flow([1, 4], "239.69.1.1")
+    assert pick[94:100].hex() == "000200010004"
+    eight = dante.build_create_tx_flow(range(1, 9), "239.69.1.1")
+    assert len(eight) == 128 and eight[2:4] == (128).to_bytes(2, "big") and eight[94:96].hex() == "0008"
+    with pytest.raises(ValueError):
+        dante.build_create_tx_flow(range(1, 10), "239.69.1.1")
+    with pytest.raises(ValueError):
+        dante.build_create_tx_flow([], "239.69.1.1")
