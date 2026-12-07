@@ -1022,19 +1022,20 @@ def note_announcement(source_ip: str, data: bytes) -> bool:
 # A device announces itself only for a few minutes after it resolved the DNS
 # record (measured 2026-12-07: about five and a half minutes, then silence), so
 # an announcement is how a device is FOUND, not a sign of life. From then on it
-# is kept for as long as it answers the control query.
-ANNOUNCE_MAX_AGE = 300        # s: within this a device counts as announcing now
-ANNOUNCE_KEEP = 24 * 3600     # s: a device that reported in or answered is still asked
+# is kept for as long as it answers the control query. Nothing is stored: after
+# a restart of the gateway a device is known again when it next announces itself.
+ANNOUNCE_MAX_AGE = 300        # s: a device counts as there this long after it was
+                              # last heard (announcement or answer)
 ANSWERED: dict = {}           # device ip -> last time it answered the control query
 
 
 def announced_devices():
     """Addresses to ask: devices that announced themselves or answered within
-    ANNOUNCE_KEEP. Older ones are forgotten (they announce again when they boot)."""
+    ANNOUNCE_MAX_AGE. Others are forgotten."""
     import time
     now = time.time()
     for table in (ANNOUNCED, ANSWERED):
-        for ip in [ip for ip, ts in table.items() if now - ts > ANNOUNCE_KEEP]:
+        for ip in [ip for ip, ts in table.items() if now - ts > ANNOUNCE_MAX_AGE]:
             del table[ip]
     return sorted(set(ANNOUNCED) | set(ANSWERED))
 
@@ -1048,11 +1049,3 @@ def note_alive(ip):
     """The device answered the control query: keep asking it."""
     import time
     ANSWERED[ip] = time.time()
-
-
-def remember_announced(ips):
-    """Devices known from before a restart: ask them again right away instead
-    of waiting for their next announcement."""
-    import time
-    for ip in ips:
-        ANSWERED.setdefault(ip, time.time())

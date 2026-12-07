@@ -45,25 +45,22 @@ def test_announcement_is_recognised_once():
 
 
 def test_announcement_finds_a_device_answers_keep_it():
-    """Devices announce themselves only for a few minutes: a silent one is
-    still asked (for a day), and one that answers is not 'new' again."""
+    """Devices announce themselves only for a few minutes: one that keeps
+    answering stays, one that is neither heard nor answering is forgotten."""
     old = time.time() - dante.ANNOUNCE_MAX_AGE - 1
     dante.ANNOUNCED["10.0.0.1"] = old
-    assert dante.announced_devices() == ["10.0.0.1"]             # still asked
-    assert dante.announcing_now("10.0.0.1") is False
+    assert dante.announced_devices() == []                       # forgotten
     assert dante.note_announcement("10.0.0.1", HELLO_AVIO) is True           # new again
     assert dante.announcing_now("10.0.0.1") is True
-    # it keeps answering -> a later announcement is nothing new
+    # the announcements stop, but it keeps answering: still asked, and a later
+    # announcement is nothing new
     dante.ANNOUNCED["10.0.0.1"] = old
     dante.note_alive("10.0.0.1")
+    assert dante.announced_devices() == ["10.0.0.1"] and not dante.announcing_now("10.0.0.1")
     assert dante.note_announcement("10.0.0.1", HELLO_AVIO) is False
-    # neither announced nor answered for a day -> forgotten
-    gone = time.time() - dante.ANNOUNCE_KEEP - 1
-    dante.ANNOUNCED["10.0.0.1"] = dante.ANSWERED["10.0.0.1"] = gone
+    # it stops answering as well -> forgotten after the same five minutes
+    dante.ANNOUNCED["10.0.0.1"] = dante.ANSWERED["10.0.0.1"] = old
     assert dante.announced_devices() == [] and not dante.ANNOUNCED and not dante.ANSWERED
-    # known from before a restart: asked again, but not "announcing now"
-    dante.remember_announced(["10.0.0.2"])
-    assert dante.announced_devices() == ["10.0.0.2"] and not dante.announcing_now("10.0.0.2")
 
 
 def _dev(ip, name, **kw):
@@ -97,23 +94,30 @@ def test_announced_devices_join_the_scan(tmp_path, monkeypatch):
 
     # The announcements stop after a few minutes (device behaviour): the
     # device stays as long as it answers ...
+    old = time.time() - dante.ANNOUNCE_MAX_AGE - 1
     for ip in list(dante.ANNOUNCED):
-        dante.ANNOUNCED[ip] = time.time() - dante.ANNOUNCE_MAX_AGE - 1
+        dante.ANNOUNCED[ip] = old
     asked.clear()
     rm.refresh_devices()
     assert ("Remote AVIO", "192.168.50.7") in [(d.name, d.ip) for d in rm.devices]
-    assert "192.168.50.9" not in asked and rm.unanswered == {}   # silent one: short check only
-    # ... is remembered over a restart ...
-    assert "192.168.50.7" in rm.config["dns_devices"]
+    assert "192.168.50.9" not in asked and rm.unanswered == {}   # never answered: forgotten
+    # ... and leaves the list five minutes after its last answer
+    for ip in list(dante.ANSWERED):
+        dante.ANSWERED[ip] = old
+    rm.refresh_devices()
+    assert "192.168.50.7" not in [d.ip for d in rm.devices]
+    # Nothing is stored: a new gateway process starts without remote devices
+    # and learns them from their next announcement.
+    assert "dns_devices" not in rm.config.data
     dante.ANNOUNCED.clear()
     dante.ANSWERED.clear()
     rm2 = ReceiverManager(config_mod.Config.load(), lambda m: None)
+    asked.clear()
+    rm2.refresh_devices()
+    assert asked == [] and [d.name for d in rm2.devices] == ["Core"]
+    dante.note_announcement("192.168.50.7", HELLO_AVIO)
     rm2.refresh_devices()
     assert ("Remote AVIO", "192.168.50.7") in [(d.name, d.ip) for d in rm2.devices]
-    # ... and leaves the list when it stops answering
-    port["192.168.50.7"] = "silent"
-    rm2.refresh_devices()
-    assert "192.168.50.7" not in [d.ip for d in rm2.devices]
     # with the feature switched off nothing is asked
     rm2.config["dns_discovery"] = False
     asked.clear()
