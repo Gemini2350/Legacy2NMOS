@@ -316,22 +316,97 @@ def query_flow_sdp(device_ip: str, slot: int, timeout: float = 1.0):
     return resp[i:].split(b"\x00", 1)[0].decode("ascii", "replace")
 
 
-def find_flow_id(device_ip: str, multicast_ip: str, max_slots: int = 16,
-                 timeout: float = 1.0):
-    """Ask the device (not SAP) which flow id carries a multicast, by walking its
-    flow slots and matching the SDP's c= line. Returns the flow id or None."""
-    want = f"IN IP4 {multicast_ip}"
+FLOW_SLOTS = 32
+
+
+def list_flows(device_ip: str, max_slots: int = FLOW_SLOTS, timeout: float = 0.5):
+    """SDPs of the device's multicast TX flows, by flow slot. The slot is the
+    flow id; devices number them differently (AVIO starts at 2, Neutrik at 16),
+    so every slot is asked — an empty one answers at once."""
+    out = {}
     for slot in range(1, max_slots + 1):
         sdp = query_flow_sdp(device_ip, slot, timeout=timeout)
-        if not sdp:
+        if sdp:
+            out[slot] = sdp
+    return out
+
+
+def find_flow(device_ip: str, multicast_ip: str, max_slots: int = FLOW_SLOTS,
+              timeout: float = 1.0):
+    """Ask the device (not SAP) which flow carries a multicast. Returns
+    (flow_id, sdp) or (None, None)."""
+    want = f"IN IP4 {multicast_ip}/"
+    for slot in range(1, max_slots + 1):
+        sdp = query_flow_sdp(device_ip, slot, timeout=timeout)
+        if not sdp or want not in sdp + "/":
             continue
-        if want in sdp:
-            for line in sdp.splitlines():
-                if line.startswith("s="):
-                    fid = flow_id_from_name(line[2:])
-                    if fid is not None:
-                        return fid
-    return None
+        for line in sdp.splitlines():
+            if line.startswith("s="):
+                fid = flow_id_from_name(line[2:])
+                if fid is not None:
+                    return fid, sdp
+    return None, None
+
+
+def find_flow_id(device_ip: str, multicast_ip: str, max_slots: int = FLOW_SLOTS,
+                 timeout: float = 1.0):
+    return find_flow(device_ip, multicast_ip, max_slots, timeout)[0]
+
+
+def flow_channel_names(sdp: str):
+    """Channel names of a flow from its SDP: 'i=2 channels: 01, 02'."""
+    for line in (sdp or "").splitlines():
+        m = re.match(r"i=\d+ channels?:\s*(.+)$", line.strip())
+        if m:
+            return [n.strip() for n in m.group(1).split(",") if n.strip()]
+    return []
+
+
+# TX channel list: 0x2000 = names (8-byte records: number, flags, format
+# offset, name offset), 0x2010 = user labels (6-byte records: number, number,
+# label offset). Byte 11 = records in this answer, 32 channels per page.
+TX_PAGE_SIZE = 32
+
+
+def build_tx_channels_query(page: int = 0, labels: bool = False, txid: int = 0) -> bytes:
+    start = page * TX_PAGE_SIZE + 1
+    return (b"\x27\xff\x00\x10" + txid.to_bytes(2, "big")
+            + (b"\x20\x10" if labels else b"\x20\x00") + b"\x00\x00"
+            + b"\x00\x01" + start.to_bytes(2, "big") + b"\x00\x00")
+
+
+def parse_tx_channels(resp, labels: bool = False):
+    """-> {channel number: name (or label)}"""
+    opcode, size, name_at = (0x2010, 6, 4) if labels else (0x2000, 8, 6)
+    if not _arc_ok(resp, opcode) or len(resp) < 12:
+        return {}
+    out = {}
+    for i in range(resp[11]):
+        rec = 12 + i * size
+        if rec + size > len(resp):
+            break
+        number = int.from_bytes(resp[rec:rec + 2], "big")
+        name = _cstr(resp, int.from_bytes(resp[rec + name_at:rec + name_at + 2], "big"))
+        if number and name:
+            out[number] = name
+    return out
+
+
+def tx_channel_numbers(device_ip: str, names, port: int = ARC_PORT, timeout: float = 1.0):
+    """Map TX channel names (as a flow's SDP lists them — device names or user
+    labels) to channel numbers. Returns None if any name is unknown."""
+    by_name = {}
+    for labels in (False, True):
+        for page in range(8):
+            got = parse_tx_channels(
+                _send_to(device_ip, port, build_tx_channels_query(page, labels, 0x58 + page),
+                         timeout), labels)
+            for number, name in got.items():
+                by_name.setdefault(name, number)
+            if len(got) < TX_PAGE_SIZE:
+                break
+    numbers = [by_name.get(n) for n in names]
+    return numbers if names and all(numbers) else None
 
 
 def delete_tx_flow(device_ip: str, flow_id: int, txid: int = 0x91,

@@ -248,3 +248,35 @@ Opcode-Echo kommt auch bei abgelehnten Befehlen.
 RX-Statuswort (Record +12): `0x0101` mit vorhandenem Flow, `0x0100` nach Loeschen
 des Flows — bei gleichbleibendem Subscription-Status 14. Bedeutung fuer die
 Ampel noch nicht gegen Dante Controller abgeglichen.
+
+## RX-Status: 14 ist nicht "no audio" (2026-12-07, gegen Dante Controller geprueft)
+
+Subscription-Status 14 = "manuell konfiguriert", der Normalzustand jedes per
+Adresse gemappten AES67-Flows auf AVIO / Neutrik. Ob Audio ankommt, steht im
+RX-Statuswort (Record +12): Bit 0 gesetzt (`0x0101`) = Flow wird empfangen
+(Dante Controller: gruen), geloescht (`0x0100`) = kein Audio. Genelec meldet bei
+Audio stattdessen Status 10. Auswertung: `dante_devices.stream_health(status, rx)`.
+
+## TX-Kanalliste und Multicast-Aenderung per IS-05
+
+- `0x2000` (Namen): Records a 8 Byte ab Byte 12 — Nummer, Flags, Format-Offset,
+  Namens-Offset. `0x2010` (Labels): Records a 6 Byte — Nummer, Nummer,
+  Label-Offset. Byte 11 = Anzahl Records, 32 Kanaele je Seite
+  (`27ff 0010 <txid> 2000|2010 0000 0001 <start> 0000`).
+- Flow-Slots: der Slot von `0x2204` ist die Flow-ID. AVIO vergibt ab 2, Neutrik
+  ab 16 — also alle 32 Slots abfragen (leere antworten sofort).
+- Einen "Flow aendern"-Befehl kennen wir nicht. Ein IS-05-PATCH auf
+  `senders/<id>/staged` mit neuer `destination_ip` loescht den Flow (`0x2202`) und
+  legt ihn mit denselben Kanaelen neu an; der NMOS-Sender behaelt seine ID. Die
+  Kanaele stammen aus der eigenen Aufzeichnung oder aus der `i=`-Zeile der
+  Geraete-SDP (Namen -> Nummern ueber die TX-Kanalliste). Liegt die neue Adresse
+  ausserhalb von 239.<Prefix>, wird der geraeteweite Prefix umgestellt — das
+  betrifft auch, was das Geraet empfangen kann.
+
+## Metering (Signalanzeige) — nur Format bekannt, nicht implementiert
+
+Dante Controller bekommt alle 100 ms ein Paket an seine IP, Port 8751:
+`ffff 0022 <seq> 0000 <geraete-mac> 0000 "Audinate" 0300 <tx:2> <rx:2>` + je ein
+Pegelbyte pro TX- und RX-Kanal (`0xfe` = Stille). Start per Steuerport 8800
+(`1200 … 3010`, enthaelt IP/Port des Controllers). Ein Start ohne vorherige
+Controller-Anmeldung wird bestaetigt, liefert aber keine Pegel.
