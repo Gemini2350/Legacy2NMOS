@@ -59,6 +59,13 @@ QSC = H(
     "0000000400030003000000010202010000000000000900000003000700b80004006074fffeee"
     "26f6001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
 
+MANAGED = H(    # same message inside a Dante Domain Manager session, domain set to 102
+    "ffff00dc05840000001dc1fffe52591b417564696e6174650738002000000000000100060000"
+    "00ff00000000001dc152591b0000001dc152591b0000001dc152591b00000001003400030000"
+    "0294000000030d4000661806000000000000000000000000000000000008000100600c000000"
+    "000c009800200003000000681000000100010102010000000002000300070001000202020200"
+    "0000000200030003000000030202010000000002000200070003000700b80004001dc1fffe52"
+    "591b001dc1fffe52591b001dc1fffe52591b000100000001000000010000")
 
 @pytest.fixture(autouse=True)
 def clean():
@@ -224,3 +231,27 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         ch.stop()
         control.close()
         settings.close()
+
+
+def test_ptp_domain_number():
+    """The domain number a Domain Manager sets shows up in the clock status
+    (decrypted capture of 2026-12-07: 100, 101, 102, 103, 104 in turn)."""
+    assert dante.parse_clock_status(MANAGED)["domain"] == 102
+    assert dante.clock_sync(dante.parse_clock_status(MANAGED)) == "unlocked"   # listening
+    for unmanaged in (LOCKED_AVIO, LOCKED_NEUTRIK, QSC, LEADER):
+        assert dante.parse_clock_status(unmanaged)["domain"] == 0
+
+
+def test_dante_keyword_is_dropped_from_served_sdp():
+    from legacy2nmos.sdp import without_dante_keyword
+    # as a Neutrik NA2 reports its flow
+    sdp = ("v=0\r\no=- 12797698104 12797698108 IN IP4 192.168.97.148\r\ns=Loop-In : 16\r\n"
+           "c=IN IP4 239.64.60.7/32\r\nt=0 0\r\na=keywds:Dante\r\na=recvonly\r\n"
+           "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+    out = without_dante_keyword(sdp)
+    assert "keywds" not in out and out == sdp.replace("a=keywds:Dante\r\n", "")
+    # other keywords stay, an SDP without the mark is untouched
+    assert without_dante_keyword("a=keywds:studio Dante main\n") == "a=keywds:studio main\n"
+    assert without_dante_keyword("a=keywds:studio, main\r\n") == "a=keywds:studio, main\r\n"
+    plain = sdp.replace("a=keywds:Dante\r\n", "")
+    assert without_dante_keyword(plain) == plain

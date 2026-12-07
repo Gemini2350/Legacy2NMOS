@@ -76,6 +76,7 @@ class DanteDevice:
     clock_role: str = ""      # PTP port state as a word ("Follower", "Leader", ...)
     clock_gm: str = ""        # grandmaster identity (EUI-64)
     clock_parent: str = ""    # the clock this device follows
+    clock_domain: int | None = None   # PTP domain number
 
 
 def _model(model):

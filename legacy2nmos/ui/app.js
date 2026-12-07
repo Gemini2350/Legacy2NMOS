@@ -511,7 +511,8 @@ function clockBadge(d) {
   if (!kind) return "";
   const tip = [d.clock_role,
     d.clock_parent && d.clock_sync !== "leader" ? "follows " + d.clock_parent : "",
-    d.clock_gm ? "grandmaster " + d.clock_gm : ""].filter(Boolean).join(" · ");
+    d.clock_gm ? "grandmaster " + d.clock_gm : "",
+    d.clock_domain != null ? "domain " + d.clock_domain : ""].filter(Boolean).join(" · ");
   return `<span title="${esc(tip)}">${badge(kind[0], kind[1])}</span>`;
 }
 

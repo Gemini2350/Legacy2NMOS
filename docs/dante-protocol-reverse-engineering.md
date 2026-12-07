@@ -424,3 +424,52 @@ Korrektur: TX-Flows sind NICHT an den AES67-Prefix gebunden — ein Neutrik send
 bei Prefix 66 auf 239.64.60.7 und kuendigt das per SAP an. Der Prefix regelt nur,
 was ein Geraet EMPFANGEN kann. Beim Verschieben eines Flows per IS-05 wird der
 Prefix deshalb nicht mehr angefasst.
+
+## Was im Dante Domain Manager gesprochen wird (entschluesselter Mitschnitt, 2026-12-07)
+
+Mitschnitt AVIO Bluetooth <-> Domain Manager (UDP 8000), entschluesselt. Der
+Tunnel verpackt dieselben Protokolle, die ein Geraet ohne Domain offen spricht:
+
+```
+1001 <len> 00000008 0018 0001 1000 <03|02>08  0840|0841 … <len> <klasse> 0004 …
+```
+
+| Klasse | Inhalt |
+|---|---|
+| `2003`, `2014` | Conmon-Nachrichten, byte-gleich mit den offenen (`ffff <len> <seq> 0000 <8 B> "Audinate" 07xx <typ>`); statt MAC+0000 steht die EUI-64 im Kopf, die Offsets bleiben. Gesehen: `0020` Clock-Status, `0026`, `0106`, `010c`, `0105`, `0104` |
+| `2004` | ARC, gleiche Opcodes wie auf UDP 4440, Protokoll-ID `280c` (Anfrage) / `2809`, `2801` (Antwort). Gesehen: `1000`, `1100`, `3200`, `3400`, `2600`, `3600` |
+| `2006` | Clock-Konfiguration (kein ARC, kein Conmon), siehe unten |
+| `1a03` | Clock-/Port-Datensatz vom Geraet |
+
+**PTP-Domain setzen** (Klasse `2006`, Domain Manager -> Geraet), fuenfmal mit
+100, 101, 102, 103, 104:
+
+```
+0004 0028 <seq> 0000 0b89 0000 … 000c 00ff … 0007 0000 0007 0034 0008 0002 ..10 001f 80 80 <domain> fd 0000
+```
+
+(`80 80` vermutlich Priority1/Priority2 = 128.) Das Geraet bestaetigt und meldet
+die Domain danach im normalen Clock-Status, Byte 0x55 — auf Geraeten ohne
+Domain steht dort 0. Lesen koennen wir sie also schon (`parse_clock_status`
+-> `domain`). Zum Setzen ist kein offenes Gegenstueck der Klasse `2006`
+bekannt; nicht getestet.
+
+**Neue ARC-Leseabfragen, offen per Unicast nachgeprueft** (UDP 4440, Protokoll
+`2809`, Anfragekoerper wie im Tunnel):
+
+| Opcode | AVIO USB-C | Neutrik NA2 |
+|---|---|---|
+| `2600` (vermutlich AES67-TX-Flows) | Antwort, Status 0001 | Fehler 0030 |
+| `3600` (vermutlich AES67-RX-Flows) | Antwort, Status 0001 | Fehler 0030 |
+| `3400` (RX-Kanaldetails: Abtastrate, Kodierung, Label "01"/"Left") | Antwort, Status 0001 | Fehler 0030 |
+
+Mit Protokoll `27ff` lehnt auch das AVIO `3400` ab. Die Abfragen werden noch
+nicht verwendet.
+
+## `a=keywds:Dante` im SDP
+
+Ein Dante-Geraet schreibt `a=keywds:Dante` in das SDP seiner AES67-Flows
+(Neutrik NA2, per `0x2204` gelesen). Dante-Geraete nehmen ein SDP mit diesem
+Merkmal nicht an. Das Gateway laesst die Zeile deshalb in jedem SDP weg, das es
+ausliefert (IS-05-Transportfile, Manifest, SDP-Ansicht) — `sdp.without_dante_keyword`.
+Intern bleibt das SDP so, wie das Geraet es meldet.
