@@ -283,9 +283,10 @@ class ReceiverManager:
                     health = "unknown"
                     codes = []
                 else:
-                    codes = [dev.rx_status.get(rx.dante_base_channel + i)
-                             for i in range(rx.channels)]
-                    healths = {stream_health(c) for c in codes}
+                    channels = [rx.dante_base_channel + i for i in range(rx.channels)]
+                    codes = [dev.rx_status.get(ch) for ch in channels]
+                    healths = {stream_health(dev.rx_status.get(ch), dev.rx_flow.get(ch))
+                               for ch in channels}
                     # Worst colour wins: red (no audio) > yellow (warning) >
                     # green (connected) > grey (none / no stream). A channel with
                     # no code (None -> 'none') counts as grey, not a failure.
