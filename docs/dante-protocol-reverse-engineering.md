@@ -195,3 +195,37 @@ identisch zum Subscribe-Bind. Danach faellt die Subscription-Status-Query
 Kanal; im Subscribe weist die nachfolgende Map die Quelle zu. Geraete-ACK:
 `2809 0014 <txid> 3410 0001 …`. Builder: `dante.build_clear_channel` (==
 `build_bind`), `clear_subscription`; verdrahtet in `ReceiverManager._deactivate`.
+
+
+## Lesepfad ohne netaudio — eigene Abfragen (2026-12-07)
+
+netaudio ist ab 0.6 keine Bibliothek mehr (nativer Daemon mit eigenem Webdienst),
+deshalb fragt das Gateway die Geraete selbst ab. Layouts an AVIO USB-C, AVIO
+Analog-Out, AVIO Bluetooth, Neutrik NA2 und QSC Core abgeleitet und gegen den
+Parser von netaudio 0.2.5 verglichen (identische Ergebnisse, auch mit aktiver
+Subscription = Statuscode 14).
+
+Discovery: mDNS `_netaudio-arc._udp.local.` -> Hostname, Adressen, ARC-Port,
+TXT `model` / `mf`.
+
+ARC (proto `0x27ff`, Antwort-Status `0001` @8:10):
+
+| Opcode | Inhalt |
+|---|---|
+| `0x1002` | Geraetename, NUL-terminiert ab Byte 10 |
+| `0x1000` | TX-Anzahl u16 @12, RX-Anzahl u16 @14, Lock u16 @34 (!=0 = gesperrt) |
+| `0x3000` | RX-Kanaele, Request `27ff 0010 <txid> 3000 0000 0001 <start> 0000` (start = Seite*16+1). Records a 20 Byte ab Byte 12: +0 Nummer, +4 Offset Formatblock (= Ende der Records), +6 Offset TX-Kanalname, +8 Offset TX-Geraetename, +10 Offset RX-Name, +12 RX-Status, +14 Subscription-Status |
+| `0x1100` | Byte 10 = Anzahl (Code:2, Wert:2)-Paare ab Byte 12; Code `0x8020` zeigt auf die Samplerate (u32) |
+| `0x1100` proto `0x2809` | gleiche Paarliste; Code `0x0063` = AES67-Modus (3 = an, 1 = unterstuetzt aber aus), Prefix wie oben |
+
+Lock-Bit und Paging (>16 RX-Kanaele) sind nur gegen den netaudio-Parser
+verifiziert, nicht an einem gesperrten bzw. grossen Geraet.
+
+Conmon (`224.0.0.231:8702`, nach "Audinate": Klasse:2, Typ:2):
+
+- Typ `0x0100..0x01fd` = Konfigurationsaenderung -> Rescan. Beobachtet: `0102`/`0105`
+  RX-Subscription, `0104`/`010c`/`010d` TX-Flow.
+- Typ `0x1007` = AES67-Zustand, Byte 0x21: Bit 0 laeuft, Bit 1 konfiguriert. Wird
+  per Probe (Settings-Paket op `073a 1006`, Sequenz `0x1007`, UDP 8700) angefragt;
+  Geraete mit ausgeschaltetem AES67 antworten nicht.
+- Typen `0011`, `0020`, `0040`, `0060`, `00c0`, `01fe` sind Status/Metering — kein Rescan.

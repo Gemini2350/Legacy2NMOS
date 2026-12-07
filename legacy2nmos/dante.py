@@ -329,17 +329,42 @@ SETTINGS_PORT = 8700
 _SETTINGS_MAGIC = b"Audinate"
 
 
-def host_mac() -> bytes:
-    """MAC the controller identifies itself with in settings packets."""
-    try:
-        from netaudio.dante.services.cmc import _get_host_mac
-        mac = _get_host_mac()
-        if mac and len(mac) == 6:
-            return bytes(mac)
-    except Exception:  # noqa: BLE001 - netaudio missing/changed: fall back
-        pass
+def host_mac(device_ip: str | None = None) -> bytes:
+    """MAC the controller identifies itself with in settings packets: the MAC of
+    the local interface that routes to the device (falls back to any host MAC)."""
+    mac = _iface_mac_for(device_ip or "224.0.0.231")
+    if mac:
+        return mac
     import uuid
     return uuid.getnode().to_bytes(6, "big")
+
+
+def _iface_mac_for(target_ip: str) -> bytes | None:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((target_ip, 1))
+            local_ip = s.getsockname()[0]
+        finally:
+            s.close()
+        import ifaddr
+        name = next((a.name for a in ifaddr.get_adapters()
+                     for ip in a.ips if ip.ip == local_ip), None)
+        if not name:
+            return None
+        try:                                    # Linux
+            with open(f"/sys/class/net/{name}/address") as f:
+                text = f.read().strip()
+        except OSError:                         # macOS / BSD
+            import subprocess
+            out = subprocess.run(["ifconfig", name], capture_output=True,
+                                 text=True, timeout=2).stdout
+            m = re.search(r"ether\s+([0-9a-fA-F:]{17})", out)
+            text = m.group(1) if m else ""
+        mac = bytes.fromhex(text.replace(":", ""))
+        return mac if len(mac) == 6 and any(mac) else None
+    except Exception:  # noqa: BLE001 - best effort, caller falls back
+        return None
 
 
 # -- device name (ARC, UDP 4440): opcode 0x1001, proto 0x27ff ----------------
@@ -404,11 +429,11 @@ def send_settings(device_ip: str, pkt: bytes, repeats: int = 3, delay: float = 0
 
 
 def set_aes67_mode(device_ip: str, enabled: bool):
-    send_settings(device_ip, build_enable_aes67(enabled))
+    send_settings(device_ip, build_enable_aes67(enabled, host_mac(device_ip)))
 
 
 def reboot_device(device_ip: str):
-    send_settings(device_ip, build_reboot())
+    send_settings(device_ip, build_reboot(host_mac(device_ip)))
 
 
 def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
@@ -420,6 +445,207 @@ def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
         s.sendto(pkt, (device_ip, ARC_PORT))
         return s.recvfrom(2048)[0]
     except socket.timeout:
+        return None
+    finally:
+        s.close()
+
+
+# ---------------------------------------------------------------------------
+# Read path: device queries (ARC, proto 0x27ff) — replaces the netaudio library.
+# Layouts derived on real devices (AVIO USB-C, AVIO analog out, Neutrik NA2,
+# QSC Core) and cross-checked against netaudio 0.2.5's parser, 2026-12-07.
+#
+#   0x1002 device name    resp: name as NUL-terminated ASCII from byte 10
+#   0x1000 channel count  resp: tx count u16 @12, rx count u16 @14,
+#                               lock state u16 @34 (non-zero = locked)
+#   0x3000 rx channels    req:  27ff 0010 <txid> 3000 0000 0001 <start> 0000
+#                               start = page*16 + 1, 16 channels per page
+#                         resp: 20-byte records from byte 12:
+#                               +0 channel number, +4 offset of the format
+#                               block (= end of the records), +6 offset of the
+#                               tx channel name, +8 offset of the tx device
+#                               name, +10 offset of the rx channel name,
+#                               +12 rx status, +14 subscription status
+#   0x1100 device settings resp: byte 10 = number of (code:2, value:2) pairs
+#                               from byte 12; code 0x8020 points at the u32
+#                               sample rate
+#   0x1100 / proto 0x2809  same pair list; code 0x0063 = AES67 mode:
+#                               3 = enabled, 1 = supported but off
+# ---------------------------------------------------------------------------
+RX_PAGE_SIZE = 16
+SUBSCRIPTION_STATUS_LABELS = {0: "none", 9: "connected (unicast)",
+                              10: "connected", 14: "no audio"}
+
+
+def build_arc_query(opcode: int, txid: int = 0) -> bytes:
+    return (b"\x27\xff\x00\x0a" + txid.to_bytes(2, "big")
+            + opcode.to_bytes(2, "big") + b"\x00\x00")
+
+
+def build_rx_channels_query(page: int = 0, txid: int = 0) -> bytes:
+    start = page * RX_PAGE_SIZE + 1
+    return (b"\x27\xff\x00\x10" + txid.to_bytes(2, "big") + b"\x30\x00\x00\x00"
+            + b"\x00\x01" + start.to_bytes(2, "big") + b"\x00\x00")
+
+
+def _arc_ok(resp, opcode: int, proto: bytes = b"\x27\xff") -> bool:
+    return bool(resp and len(resp) >= 10 and resp[0:2] == proto
+                and resp[6:8] == opcode.to_bytes(2, "big")
+                and resp[8:10] == b"\x00\x01")
+
+
+def _cstr(data: bytes, offset: int):
+    if not 0 < offset < len(data):
+        return None
+    end = data.find(b"\x00", offset)
+    raw = data[offset:end if end >= 0 else len(data)]
+    return raw.decode("utf-8", "replace") or None
+
+
+def parse_device_name(resp):
+    return _cstr(resp, 10) if _arc_ok(resp, 0x1002) else None
+
+
+def parse_channel_count(resp):
+    """-> (tx_count, rx_count, locked) or None."""
+    if not _arc_ok(resp, 0x1000) or len(resp) < 16:
+        return None
+    tx = int.from_bytes(resp[12:14], "big")
+    rx = int.from_bytes(resp[14:16], "big")
+    locked = len(resp) >= 36 and resp[34:36] != b"\x00\x00"
+    return tx, rx, locked
+
+
+def parse_rx_channels(resp):
+    """-> list of {number, name, tx_channel, tx_device, rx_status, status}."""
+    if not _arc_ok(resp, 0x3000) or len(resp) < 32:
+        return []
+    u16 = lambda o: int.from_bytes(resp[o:o + 2], "big")   # noqa: E731
+    end = u16(12 + 4)                    # format block follows the records
+    if end < 32 or end > len(resp):
+        return []
+    out = []
+    for rec in range(12, end - 19, 20):
+        number = u16(rec)
+        if not number:
+            continue
+        out.append({
+            "number": number,
+            "name": _cstr(resp, u16(rec + 10)),
+            "tx_channel": _cstr(resp, u16(rec + 6)),
+            "tx_device": _cstr(resp, u16(rec + 8)),
+            "rx_status": u16(rec + 12),
+            "status": u16(rec + 14),
+        })
+    return out
+
+
+def _info_pairs(resp):
+    """(code, value) pairs of a 0x1100 response."""
+    if not resp or len(resp) < 12 or resp[6:8] != b"\x11\x00":
+        return []
+    count = resp[10]
+    return [(int.from_bytes(resp[o:o + 2], "big"), int.from_bytes(resp[o + 2:o + 4], "big"))
+            for o in range(12, min(12 + 4 * count, len(resp) - 3), 4)]
+
+
+def parse_sample_rate(resp):
+    for code, value in _info_pairs(resp):
+        if code == 0x8020 and value + 4 <= len(resp):
+            rate = int.from_bytes(resp[value:value + 4], "big")
+            return rate or None
+    return None
+
+
+def parse_aes67_mode(resp):
+    """AES67 mode from the 0x1100 / proto 0x2809 info response:
+    True = enabled, False = supported but switched off, None = not reported."""
+    for code, value in _info_pairs(resp):
+        if code == 0x0063:
+            return {3: True, 1: False}.get(value)
+    return None
+
+
+# -- AES67 running state (conmon) --------------------------------------------
+# Probe: settings packet op 073a 1006 with sequence 0x1007 to UDP 8700. The
+# device answers on the notification group (224.0.0.231:8702) with message type
+# 0x1007; byte 0x21 is a bit field: bit 0 = running now, bit 1 = configured.
+# The two differ after the mode was switched and before the device rebooted.
+AES67_STATE: dict = {}      # device ip -> state byte, fed by the notify listener
+
+
+def build_probe_aes67(mac: bytes | None = None) -> bytes:
+    p = _build_settings(0x1007, bytes.fromhex("073a1006"), 0, mac)
+    return p[:-4] + b"\x00\x00\x00\x00"
+
+
+def note_conmon(source_ip: str, data: bytes):
+    """Feed a packet from the notification group; returns True when it was an
+    AES67 state message (and updates AES67_STATE), else False."""
+    i = data.find(b"Audinate")
+    if i < 0 or data[i + 10:i + 12] != b"\x10\x07" or len(data) <= 0x21:
+        return False
+    AES67_STATE[source_ip] = data[0x21]
+    return True
+
+
+def aes67_state(device_ip: str):
+    """-> (running, configured) from the last conmon answer, or (None, None)."""
+    b = AES67_STATE.get(device_ip)
+    if b is None:
+        return None, None
+    return bool(b & 1), bool(b & 2)
+
+
+def probe_aes67(device_ip: str):
+    """Ask the device to announce its AES67 state (answer arrives via multicast)."""
+    try:
+        send_settings(device_ip, build_probe_aes67(host_mac(device_ip)), repeats=1)
+    except OSError:
+        pass
+
+
+def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
+    """Read everything the gateway shows about a Dante device straight from the
+    device. Returns None when it does not answer the name query."""
+    def ask(pkt):
+        for _ in range(2):                       # one retry, UDP is lossy
+            resp = _send_to(device_ip, port, pkt, timeout)
+            if resp:
+                return resp
+        return None
+
+    name = parse_device_name(ask(build_arc_query(0x1002, 0x51)))
+    if name is None:
+        return None
+    counts = parse_channel_count(ask(build_arc_query(0x1000, 0x52))) or (0, 0, False)
+    tx_count, rx_count, locked = counts
+    rx = []
+    for page in range((max(rx_count, 1) + RX_PAGE_SIZE - 1) // RX_PAGE_SIZE):
+        records = parse_rx_channels(ask(build_rx_channels_query(page, 0x53 + page)))
+        rx.extend(records)
+        if len(records) < RX_PAGE_SIZE:
+            break
+    info = ask(TPL_1100_INFO_QUERY)
+    return {
+        "name": name,
+        "tx_count": tx_count,
+        "rx_count": rx_count,
+        "locked": locked,
+        "rx": rx,
+        "sample_rate": parse_sample_rate(ask(build_arc_query(0x1100, 0x54))) or 0,
+        "aes67": parse_aes67_mode(info),
+        "mcast_prefix": parse_aes67_prefix(info) if info else None,
+    }
+
+
+def _send_to(device_ip: str, port: int, pkt: bytes, timeout: float):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(pkt, (device_ip, port))
+        return s.recvfrom(4096)[0]
+    except (socket.timeout, OSError):
         return None
     finally:
         s.close()

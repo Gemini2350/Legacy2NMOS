@@ -16,7 +16,8 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
 - `legacy2nmos/is12.py` — IS-12/BCP-008-01: NcReceiverMonitor je Receiver (ws :8086)
 - `legacy2nmos/httpd.py` — Node-API, IS-05 (Sender + Receiver), UI, JSON-API
 - `legacy2nmos/discovery.py` — Registry via Unicast-DNS-SD (Default an)
-- `legacy2nmos/dante_devices.py` — AES67-Geräte-Scan (netaudio, optional)
+- `legacy2nmos/dante_devices.py` — Geräte-Scan: mDNS (zeroconf) + eigene ARC-Abfragen
+  (`dante.query_device`); netaudio wird NICHT mehr verwendet
 - `tests/test_translation.py` — Offline-Tests gegen die Capture-Werte (CI-Gate)
 
 ## Das reverse-engineerte Dante-Protokoll (Kern-Wissen)
@@ -41,7 +42,7 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Ziel-Kanäle >2 ist `@52:54` extrapoliert (`1<<(2*ch-1)`) und UNVERIFIZIERT — bei
   4-/8-Kanal-Empfängern Capture nachliefern.
 - **BCP-008 streamStatus** kommt aus dem Dante-RTP-Flow-Monitor (Subscription-
-  Status-Code je RX-Kanal, via netaudio gepollt). Kalibriert an echten Geräten:
+  Status-Code je RX-Kanal, direkt per ARC 0x3000 gepollt). Kalibriert an echten Geräten:
   **10 = Audio (grün), 14 = kein Audio (rot), 0 = keine Subscription**.
   connectionStatus kommt weiter aus den ACKs.
 - **sender_id-Feedback**: Bei IS-05-Aktivierung wird `subscription.sender_id/active`
@@ -53,7 +54,7 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
    weiter offen; wir senden ihn wie in der funktionierenden ch1-Sequenz. `@20:22`
    (Zielkanal) bleibt Hypothese.
 2. **Live-Test** nur gegen ein TESTGERÄT (AES67 an, 48 kHz, PTP gelockt).
-3. **Sync-Domain (PTP)** noch NotUsed — PTP-Lock über netaudio ergänzen.
+3. **Sync-Domain (PTP)** noch NotUsed — PTP-Status per Conmon (Typ 0x0020) ergänzen.
 4. **`@52:54` für Ziel-Kanäle >2** verifizieren (Capture mit 4/8 Kanälen).
 5. Unklare Felder: `0x3201 @16` (`4202`) und `@76` (`0x1E240`) — bleiben Template.
 

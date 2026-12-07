@@ -313,13 +313,13 @@ class ReceiverManager:
 
     def scan_available(self):
         try:
-            import netaudio  # noqa: F401
+            import zeroconf  # noqa: F401
             return True
         except ImportError:
             if not self._netaudio_missing_logged:
                 self._netaudio_missing_logged = True
-                self.log("netaudio not installed - Dante device scan disabled "
-                         "(pip install netaudio)")
+                self.log("zeroconf not installed - Dante mDNS discovery disabled "
+                         "(pip install zeroconf); add devices by IP instead")
             return False
 
     # ------------------------------------------------------------- UI data

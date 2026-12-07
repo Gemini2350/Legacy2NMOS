@@ -1,20 +1,22 @@
-"""Discovery of AES67-capable Dante devices (read path).
+"""Discovery of Dante devices (read path) — no third-party Dante library.
 
-Uses netaudio's high-level ``discover()`` helper — the same code path as the
-``netaudio device list`` CLI — which browses via mDNS and then queries each
-device over the Dante control protocol (UDP 4440) to fill in name, channel
-counts and AES67 status. No packet capture / raw sockets and thus no elevated
-privileges are needed, only UDP + mDNS reachability (host networking in Docker).
+1. mDNS: browse ``_netaudio-arc._udp.local.`` (python-zeroconf) for each
+   device's host name, addresses, control port and model.
+2. Ask every device directly over the Dante control protocol (ARC, UDP) for its
+   name, channel counts, lock state, per-channel subscription status, sample
+   rate and AES67 mode — see ``dante.query_device``.
 
-Without netaudio installed an empty list is returned and the gateway works
-purely config-based (receivers added by IP in the UI).
+Devices mDNS cannot see (another subnet) are added by IP and queried the same
+way. Only UDP + mDNS reachability is needed (host networking in Docker).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 
-
-from dataclasses import field
+SERVICE_ARC = "_netaudio-arc._udp.local."
+BROWSE_SECONDS = 2.5
 
 
 # Observed Dante subscription status codes (calibrated against real devices):
@@ -48,110 +50,130 @@ class DanteDevice:
     aes67_reboot: bool = False
 
 
-def _int(value):
+def _model(model):
+    # The model often arrives as a raw padded hex id like "_0000000000004420".
+    model = model or ""
+    return model.lstrip("_").lstrip("0") or model
+
+
+def browse(seconds: float = BROWSE_SECONDS):
+    """mDNS-browse for Dante devices. Returns one dict per device:
+    {host, addresses, port, model, manufacturer}. Raises ImportError when
+    python-zeroconf is not installed."""
+    import socket
+    from zeroconf import ServiceBrowser, Zeroconf
+
+    found = {}
+
+    class _Listener:
+        def add_service(self, zc, type_, name):
+            info = zc.get_service_info(type_, name, timeout=1500)
+            if not info or not info.addresses:
+                return
+            props = {}
+            for key, value in (info.properties or {}).items():
+                try:
+                    props[key.decode()] = value.decode() if value else ""
+                except (UnicodeDecodeError, AttributeError):
+                    pass
+            found[info.server or name] = {
+                "host": (info.server or name).split(".")[0],
+                "addresses": [socket.inet_ntoa(a) for a in info.addresses
+                              if len(a) == 4],
+                "port": info.port or 4440,
+                "model": props.get("model", ""),
+                "manufacturer": props.get("mf", ""),
+            }
+
+        update_service = add_service
+
+        def remove_service(self, zc, type_, name):
+            pass
+
+    zc = Zeroconf()
     try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
+        browser = ServiceBrowser(zc, SERVICE_ARC, _Listener())
+        time.sleep(seconds)
+        browser.cancel()
+    finally:
+        zc.close()
+    return list(found.values())
 
 
-def _model(dev):
-    m = getattr(dev, "model", "") or getattr(dev, "model_id", "") or ""
-    # model_id often arrives as a raw padded hex id like "_0000000000004420".
-    stripped = m.lstrip("_").lstrip("0")
-    return stripped or m
+def _device(ip, info, model="", manual=False, fallback_name=""):
+    """Build a DanteDevice from a ``dante.query_device`` result (or None)."""
+    from . import dante
+    if info is None:
+        return DanteDevice(name=fallback_name or ip, ip=ip, aes67_enabled=False,
+                           model=_model(model), manual=manual, reachable=False)
+    running, configured = dante.aes67_state(ip)
+    return DanteDevice(
+        name=info["name"] or fallback_name or ip,
+        ip=ip,
+        aes67_enabled=bool(info["aes67"]) or bool(configured),
+        rx_channels=info["rx_count"],
+        tx_channels=info["tx_count"],
+        sample_rate=info["sample_rate"],
+        model=_model(model),
+        mcast_prefix=info["mcast_prefix"] or 0,
+        rx_status={r["number"]: r["status"] for r in info["rx"]},
+        manual=manual,
+        reachable=True,
+        locked=bool(info["locked"]),
+        aes67_reboot=(running is not None and configured is not None
+                      and running != configured),
+    )
+
+
+def _from_service(service):
+    from . import dante
+    for ip in service["addresses"]:
+        dante.probe_aes67(ip)           # answer lands in dante.AES67_STATE
+        try:
+            info = dante.query_device(ip, service["port"])
+        except OSError:
+            info = None
+        if info is not None:
+            return _device(ip, info, service["model"], fallback_name=service["host"])
+    if not service["addresses"]:
+        return None
+    return _device(service["addresses"][0], None, service["model"],
+                   fallback_name=service["host"])
 
 
 def discover_aes67_devices():
     """Return all Dante devices on the network with their AES67 status."""
     try:
-        from netaudio._common import discover
+        services = browse()
     except ImportError:
-        print("[dante] netaudio not installed -- working config-based only.")
+        print("[dante] zeroconf not installed -- working config-based only.")
         return []
-
-    try:
-        devices = discover()
-    except Exception as e:  # noqa: BLE001 - surface any netaudio runtime error
+    except Exception as e:  # noqa: BLE001 - mDNS socket errors etc.
         print(f"[dante] device discovery failed: {e}")
         return []
-
-    out = []
-    for dev in devices.values():
-        ip = getattr(dev, "ipv4", None)
-        if ip is None:
-            continue
-        out.append(DanteDevice(
-            name=getattr(dev, "name", "") or "",
-            ip=str(ip),
-            aes67_enabled=bool(getattr(dev, "aes67_configured", False)),
-            rx_channels=_int(getattr(dev, "rx_count", 0)),
-            tx_channels=_int(getattr(dev, "tx_count", 0)),
-            sample_rate=_int(getattr(dev, "sample_rate", 0)),
-            model=_model(dev),
-            mcast_prefix=_read_prefix(str(ip)),
-            rx_status=_rx_status(dev),
-            locked=_locked(dev),
-            aes67_reboot=_aes67_reboot_pending(dev),
-        ))
+    if not services:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(services))) as pool:
+        devices = [d for d in pool.map(_from_service, services) if d]
+    seen, out = set(), []
+    for d in devices:
+        if d.ip not in seen:
+            seen.add(d.ip)
+            out.append(d)
     out.sort(key=lambda d: (not d.aes67_enabled, d.name.lower()))
     return out
-
-
-def _read_prefix(ip):
-    """Best-effort read of the AES67 multicast prefix (0 if unavailable)."""
-    try:
-        from . import dante
-        return dante.read_aes67_prefix(ip, timeout=1.0) or 0
-    except Exception:
-        return 0
 
 
 def query_manual_device(ip):
     """Query a device directly by IP (unicast, cross-subnet). Returns a
     DanteDevice; reachable=False if it did not answer the control query."""
     from . import dante
+    dante.probe_aes67(ip)
     try:
-        prefix = dante.read_aes67_prefix(ip, timeout=1.5)
+        info = dante.query_device(ip, timeout=1.5)
     except OSError:
-        prefix = None
-    return DanteDevice(
-        name=ip, ip=ip, aes67_enabled=False,
-        mcast_prefix=prefix or 0, manual=True, reachable=prefix is not None,
-    )
-
-
-def _aes67_reboot_pending(dev):
-    cur = getattr(dev, "aes67_current", None)
-    conf = getattr(dev, "aes67_configured", None)
-    return cur is not None and conf is not None and bool(cur) != bool(conf)
-
-
-def _locked(dev):
-    """Dante device lock state (True = locked against config changes)."""
-    v = getattr(dev, "is_locked", None)
-    try:
-        v = v() if callable(v) else v
-    except Exception:
-        return False
-    return bool(v)
-
-
-def _rx_status(dev):
-    """Map rx channel number -> subscription status_code (RTP flow monitor)."""
-    status = {}
-    for sub in getattr(dev, "subscriptions", None) or []:
-        name = getattr(sub, "rx_channel_name", None)
-        code = getattr(sub, "status_code", None)
-        if name is None or code is None:
-            continue
-        try:
-            ch = int(str(name).lstrip("0") or "0")
-        except ValueError:
-            continue
-        if ch:
-            status[ch] = int(code)
-    return status
+        info = None
+    return _device(ip, info, manual=True)
 
 
 def stream_health(status_code):

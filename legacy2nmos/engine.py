@@ -1103,9 +1103,9 @@ class Engine:
         """Listen for Dante conmon notifications (224.0.0.231:8702). Devices
         multicast one whenever their configuration changes — e.g. someone edits
         a flow, subscription or name in Dante Controller — so we rescan right
-        away. Some devices also chatter periodically on this group (clock /
-        status); a (source, message-type) that keeps repeating is treated as
-        periodic and ignored."""
+        away. The group also carries status answers and metering, which are
+        told apart by message type."""
+        from . import dante
         group, port = "224.0.0.231", 8702
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -1140,7 +1140,6 @@ class Engine:
             return
         self._log(f"Listening for Dante change notifications on {group}:{port}")
 
-        seen = {}            # (source ip, message type) -> recent timestamps
         while self.running:
             try:
                 data, (src, _) = sock.recvfrom(4096)
@@ -1151,14 +1150,26 @@ class Engine:
             i = data.find(b"Audinate")
             if i < 0:
                 continue
-            key = (src, data[i + 8:i + 12])
-            now = time.time()
-            times = [x for x in seen.get(key, []) if now - x < 15] + [now]
-            seen[key] = times
-            if len(times) >= 4:
-                continue     # repeats every few seconds -> periodic, not a change
+            # AES67 state messages: mostly answers to the probe every scan
+            # sends, so they only count as a change when the state differs
+            # from what we last saw (otherwise scan -> probe -> answer ->
+            # scan would loop).
+            previous = dante.AES67_STATE.get(src)
+            if dante.note_conmon(src, data):
+                if dante.AES67_STATE.get(src) != previous and not self._rescan.is_set():
+                    self._rescan.set()
+                continue
+            # Configuration changes are announced as message types 0x0100..
+            # 0x01fd (seen on AVIO and Neutrik: 0102/0105 = RX subscription,
+            # 0104/010c/010d = TX flow). Everything else on this group is status
+            # traffic — clock/model/AES67 answers to whichever controller asked,
+            # metering (0x01fe) — and says nothing about a change.
+            msg_type = int.from_bytes(data[i + 10:i + 12], "big")
+            if not 0x0100 <= msg_type <= 0x01FD:
+                continue
             if not self._rescan.is_set():
-                self._log(f"Dante device {src} reported a change — rescanning")
+                self._log(f"Dante device {src} reported a change "
+                          f"(0x{msg_type:04x}) — rescanning")
                 self._rescan.set()
         sock.close()
 
