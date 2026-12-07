@@ -141,7 +141,11 @@ def test_device_from_query_result():
     # value 1, QSC Core none) -> no AES67 feature, nothing to enable.
     for mode in (False, None):
         dev = _device("10.0.0.9", dict(info, aes67=mode))
-        assert not dev.aes67_supported and not dev.aes67_enabled
+        assert dev.aes67_supported is False and not dev.aes67_enabled
+        # ... but from another subnet the probe answer cannot arrive at all:
+        # support is unknown there, not "no"
+        remote = _device("10.0.0.9", dict(info, aes67=mode), manual=True)
+        assert remote.aes67_supported is None and not remote.aes67_enabled
     # Answered the probe with "off" (neither running nor configured) -> the
     # device has the feature and can be switched on.
     dante.AES67_STATE["10.0.0.9"] = 0x00

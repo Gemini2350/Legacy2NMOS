@@ -59,10 +59,13 @@ class DanteDevice:
     # AES67 mode was changed but the device has not rebooted yet
     # (configured state differs from the one currently running).
     aes67_reboot: bool = False
-    # The device has an AES67 mode: it is on, or it answered the AES67 state
-    # probe. Devices without the feature (QSC Core, AVIO analog out 455630)
-    # stay silent on the probe.
-    aes67_supported: bool = False
+    # Does the device have an AES67 mode?
+    #   True  = it is on, or the device answered the AES67 state probe
+    #   False = in our subnet and silent on the probe (QSC Core, AVIO analog
+    #           out 455630) -> no such feature
+    #   None  = cannot be told: the probe answer is multicast and does not reach
+    #           us from another subnet (devices added by IP / found via DNS)
+    aes67_supported: bool | None = False
     host: str = ""            # mDNS host name (stable id); empty for manual devices
     via_dns: bool = False     # found because it announced itself (DNS discovery)
 
@@ -160,7 +163,8 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         locked=bool(info["locked"]),
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
-        aes67_supported=info["aes67"] is True or configured is not None,
+        aes67_supported=(True if info["aes67"] is True or configured is not None
+                         else None if manual else False),
         host="" if manual else fallback_name,
     )
 
@@ -218,6 +222,23 @@ def query_announced_device(ip):
     device = _device(ip, info, manual=True)
     device.manual, device.via_dns = False, True
     return device
+
+
+def requery(device):
+    """Ask one device again (the per-device Refresh). Keeps how it was found."""
+    from . import dante
+    dante.probe_aes67(device.ip)
+    try:
+        info = dante.query_device(device.ip, timeout=1.0)
+    except OSError:
+        info = None
+    remote = device.manual or device.via_dns
+    fresh = _device(device.ip, info, device.model, manual=remote,
+                    fallback_name=device.host or device.name)
+    fresh.manual, fresh.via_dns, fresh.host = device.manual, device.via_dns, device.host
+    if info is None:
+        fresh.name = device.name
+    return fresh
 
 
 def query_manual_device(ip):

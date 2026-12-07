@@ -70,3 +70,42 @@ def test_announced_devices_join_the_scan(tmp_path, monkeypatch):
     rm.refresh_devices()
     assert [(d.name, d.ip, d.via_dns) for d in rm.devices] ==         [("Core", "192.168.99.93", False), ("Remote AVIO", "192.168.50.7", True)]
     assert "192.168.99.93" not in asked          # already found by mDNS
+
+
+def test_refresh_single_device_keeps_how_it_was_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), lambda m: None)
+    rm.devices = [_dev("192.168.50.7", "Remote AVIO", via_dns=True, model="DIOUSBC"),
+                  _dev("192.168.97.148", "Neutrik", host="NA2-DPRO-0ca5c7")]
+    answers = {"192.168.50.7": {"name": "Renamed", "tx_count": 2, "rx_count": 2,
+                                "locked": False, "sample_rate": 48000, "aes67": False,
+                                "mcast_prefix": 69,
+                                "rx": [{"number": 1, "status": 14, "rx_status": 257}]}}
+    monkeypatch.setattr(dante, "query_device", lambda ip, **k: answers.get(ip))
+    monkeypatch.setattr(dante, "probe_aes67", lambda ip: None)
+    assert rm.refresh_device("192.168.50.7") is True
+    d = rm.devices[0]
+    assert (d.name, d.via_dns, d.manual, d.model) == ("Renamed", True, False, "DIOUSBC")
+    assert d.rx_status == {1: 14} and d.aes67_supported is None       # other subnet
+    assert rm.devices[1].name == "Neutrik"                             # untouched
+    # a device that stops answering stays listed, marked unreachable
+    answers.clear()
+    assert rm.refresh_device("192.168.50.7") is True
+    assert rm.devices[0].name == "Renamed" and rm.devices[0].reachable is False
+    assert rm.refresh_device("10.9.9.9") is False
+
+
+def test_pending_reboot_is_tracked_for_remote_devices(tmp_path, monkeypatch):
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(config_mod.Config({"auto_registrar": False}))
+    e.receivers.devices = [_dev("192.168.50.7", "Remote", via_dns=True)]
+    e.receivers.devices[0].aes67_enabled = False
+    monkeypatch.setattr(dante, "set_aes67_mode", lambda ip, on: None)
+    monkeypatch.setattr(e.receivers, "refresh_devices", lambda: None)
+    assert e.state()["dante"]["devices"][0]["aes67_reboot"] is False
+    assert e.set_device_aes67("192.168.50.7", True)[0]
+    assert e.state()["dante"]["devices"][0]["aes67_reboot"] is True
+    e.receivers.devices[0].aes67_enabled = True          # after the reboot
+    assert e.state()["dante"]["devices"][0]["aes67_reboot"] is False
+    assert "192.168.50.7" not in e._aes67_pending

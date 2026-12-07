@@ -171,7 +171,9 @@ function deviceCard(d, senders, receivers) {
         ${d.manual ? badge("manual", "manual") : ""}
         ${d.via_dns ? badge("sap", "via DNS") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67")
-          : d.aes67_supported ? badge("pending", "AES67 off") : badge("idle", "no AES67")}
+          : d.aes67_supported === true ? badge("pending", "AES67 off")
+          : d.aes67_supported === false ? badge("idle", "no AES67")
+          : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.locked ? badge("pending", "🔒 locked") : ""}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
@@ -179,12 +181,14 @@ function deviceCard(d, senders, receivers) {
           · ${d.tx_channels}tx/${d.rx_channels}rx</span>
       </div>
       <div class="device-actions">
-        ${!d.aes67_enabled && d.aes67_supported ? `<button class="icon" data-aes67on="${esc(d.ip)}"
-          data-devname="${esc(d.name)}"
+        ${!d.aes67_enabled && d.aes67_supported !== false ? `<button class="icon" data-aes67on="${esc(d.ip)}"
+          data-devname="${esc(d.name)}" data-aes67unknown="${d.aes67_supported === true ? "" : "1"}"
           title="Enable AES67 mode on this device (needs a reboot)">Enable AES67</button>` : ""}
         ${d.aes67_reboot ? `<button class="icon" data-reboot="${esc(d.ip)}"
           data-devname="${esc(d.name)}"
           title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
+        <button class="icon" data-devrefresh="${esc(d.ip)}"
+          title="Ask this device again now (status, flows, AES67)">&#8635;</button>
         <button class="icon" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Rename this Dante device">rename</button>
         <button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
@@ -726,8 +730,12 @@ async function handleAction(e) {
   } else if (d.createtx) {
     openCreateTx(d.createtx, d.txname);
   } else if (d.aes67on) {
+    const unsure = d.aes67unknown
+      ? "\n\nThis device is in another subnet, so the gateway cannot check whether it " +
+        "supports AES67. If it does not, nothing happens."
+      : "";
     if (!confirm(`Enable AES67 mode on ${d.devname || d.aes67on}?\n` +
-      `The device must be rebooted afterwards for it to take effect.`)) return;
+      `The device must be rebooted afterwards for it to take effect.` + unsure)) return;
     if (!(await devicePost("/api/devices/aes67", { ip: d.aes67on, enabled: true }))) return;
     if (confirm(`AES67 mode sent. Reboot ${d.devname || d.aes67on} now?\n` +
       `Audio on this device is interrupted while it restarts.`)) {
@@ -738,6 +746,10 @@ async function handleAction(e) {
     if (!confirm(`Reboot ${d.devname || d.reboot}?\n` +
       `Audio on this device is interrupted while it restarts.`)) return;
     await devicePost("/api/devices/reboot", { ip: d.reboot });
+    refresh();
+  } else if (d.devrefresh) {
+    btn.disabled = true;
+    await devicePost("/api/devices/refresh", { ip: d.devrefresh });
     refresh();
   } else if (d.devrename) {
     const val = prompt(`New name for Dante device ${d.devrename}\n` +

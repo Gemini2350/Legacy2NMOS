@@ -147,6 +147,11 @@ def make_server(engine, config):
                     return self.send_json({"ok": True, "nmos_id": rx.nmos_id})
                 if path == "/api/devices/refresh":
                     import threading
+                    body = json.loads(self.read_body() or b"{}")
+                    ip = (body.get("ip") or "").strip()
+                    if ip:              # one device, answered when done
+                        ok = engine.receivers.refresh_device(ip)
+                        return self.send_json({"ok": ok}, 200 if ok else 404)
                     threading.Thread(target=engine.receivers.refresh_devices,
                                      daemon=True).start()
                     return self.send_json({"ok": True})
