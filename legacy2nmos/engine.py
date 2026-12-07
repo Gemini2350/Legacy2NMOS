@@ -78,6 +78,7 @@ class Engine:
         self._device = None
         self._rx_device = None
         self._cached_ip = None   # resolved advertised IP, kept stable per run
+        self._rescan = threading.Event()   # set by Dante change notifications
         self.receivers = ReceiverManager(config, self._log)
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
@@ -129,6 +130,10 @@ class Engine:
                                   name="dantescan")
             self._threads.append(t3)
             t3.start()
+            t4 = threading.Thread(target=self._dante_notify_loop, daemon=True,
+                                  name="dantenotify")
+            self._threads.append(t4)
+            t4.start()
         self._log("Engine started")
 
     def stop(self):
@@ -450,6 +455,30 @@ class Engine:
         # A flow the user deleted stays gone despite continued SAP re-announcing.
         if flow_key in self.suppressed:
             return None
+        # The same flow (multicast:port from the same source) re-announced with a
+        # changed SDP — typically the device or flow was renamed in Dante
+        # Controller. Update the existing stream in place so the NMOS sender
+        # keeps its id (and its connections) instead of a stale twin lingering
+        # until the stream timeout.
+        if origin == "sap" and flow_key[0]:
+            with self.lock:
+                old = next((s for s in self.streams.values()
+                            if s["origin"] == "sap"
+                            and (s["mcast"], s["port"]) == flow_key
+                            and s["src_ip"] == parsed.get("src_ip", "")), None)
+                if old:
+                    self.streams.pop(old["hash"], None)
+                    old_name = old["name"]
+                    old.update(hash=h, sdp=sdp, format=format_string(parsed),
+                               name=self._flow_name(flow_key[0], flow_key[1])
+                               or parsed.get("name", ""),
+                               last_seen=time.time(), stale=False)
+                    self.streams[h] = old
+            if old:
+                self._log(f"SAP flow {flow_key[0]} updated in place "
+                          f"({old_name} -> {old['name']})")
+                self._reregister_labels(old)
+                return h
         if flow_key[0]:
             with self.lock:
                 dupes = [s for s in self.streams.values()
@@ -1059,10 +1088,79 @@ class Engine:
             any_active = any(s["summary"]["active"]
                              for s in self.receivers.state.values())
             interval = active if any_active else idle
-            for _ in range(interval * 2):
-                if not self.running:
-                    return
-                time.sleep(0.5)
+            scan_end = time.time()
+            deadline = scan_end + interval
+            while self.running and time.time() < deadline:
+                # A device announced a change (see _dante_notify_loop): rescan
+                # now instead of waiting out the interval — but never back to
+                # back, so a chatty network can't keep the scanner spinning.
+                if self._rescan.wait(0.5) and time.time() - scan_end >= 5:
+                    time.sleep(1.5)        # let the notification burst settle
+                    self._rescan.clear()
+                    break
+
+    def _dante_notify_loop(self):
+        """Listen for Dante conmon notifications (224.0.0.231:8702). Devices
+        multicast one whenever their configuration changes — e.g. someone edits
+        a flow, subscription or name in Dante Controller — so we rescan right
+        away. Some devices also chatter periodically on this group (clock /
+        status); a (source, message-type) that keeps repeating is treated as
+        periodic and ignored."""
+        group, port = "224.0.0.231", 8702
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except (AttributeError, OSError):
+                pass
+            sock.bind(("0.0.0.0", port))
+            if self.config["interface_ip"]:
+                ifaces = [self.config["interface_ip"]]
+            else:
+                ifaces = [i["ip"] for i in list_interfaces()
+                          if not i["ip"].startswith("127.")] or [None]
+            joined = 0
+            for ip in ifaces:
+                iface = socket.inet_aton(ip) if ip else struct.pack("=I", socket.INADDR_ANY)
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                    socket.inet_aton(group) + iface)
+                    joined += 1
+                except OSError:
+                    pass
+            sock.settimeout(1.0)
+        except OSError as e:
+            self._log(f"Dante change notifications unavailable: {e}")
+            return
+        if not joined:
+            self._log("Dante change notifications unavailable: could not join "
+                      f"{group}")
+            sock.close()
+            return
+        self._log(f"Listening for Dante change notifications on {group}:{port}")
+
+        seen = {}            # (source ip, message type) -> recent timestamps
+        while self.running:
+            try:
+                data, (src, _) = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            i = data.find(b"Audinate")
+            if i < 0:
+                continue
+            key = (src, data[i + 8:i + 12])
+            now = time.time()
+            times = [x for x in seen.get(key, []) if now - x < 15] + [now]
+            seen[key] = times
+            if len(times) >= 4:
+                continue     # repeats every few seconds -> periodic, not a change
+            if not self._rescan.is_set():
+                self._log(f"Dante device {src} reported a change — rescanning")
+                self._rescan.set()
+        sock.close()
 
     def _build_source(self, sid, stream):
         parsed = parse_sdp(stream["sdp"])
