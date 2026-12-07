@@ -77,6 +77,8 @@ class DanteDevice:
     clock_gm: str = ""        # grandmaster identity (EUI-64)
     clock_parent: str = ""    # the clock this device follows
     clock_domain: int | None = None   # PTP domain number
+    manufacturer: str = ""    # as the device reports it ("Neutrik-AG")
+    product: str = ""         # model name ("NA2-IO-DPRO")
 
 
 def _model(model):

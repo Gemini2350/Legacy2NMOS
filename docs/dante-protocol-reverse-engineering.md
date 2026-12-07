@@ -475,3 +475,20 @@ Ein Dante-Geraet schreibt `a=keywds:Dante` in das SDP seiner AES67-Flows
 Merkmal nicht an. Das Gateway laesst die Zeile deshalb in jedem SDP weg, das es
 ausliefert (IS-05-Transportfile, Manifest, SDP-Ansicht) — `sdp.without_dante_keyword`.
 Intern bleibt das SDP so, wie das Geraet es meldet.
+
+## Hersteller und Modell (Conmon-Typ 0x00c0, Messung 2026-12-07)
+
+Anfrage `ffff 0020 <seq> 0000 <mac> 0000 "Audinate" 0731 00c1 00000000` an UDP
+8700, Antwort auf dem Status-Kanal (also auch per Unicast-Abo), 368 Byte bei
+allen gesehenen Geraeten: Kurz-IDs bei 0x20 / 0x28, dann zwei 128-Byte-Strings
+— Herstellername bei 0x4c, Modellname bei 0xcc:
+
+| Geraet | Hersteller | Modell |
+|---|---|---|
+| Neutrik NA2 | `Neutrik-AG` | `NA2-IO-DPRO` |
+| AVIO USB-C | `Audinate` | `Audinate Dante AVIO USBC` |
+| AVIO Analog-Out | `Audinate` | `AVIO-A-2OUT-EB` |
+| QSC Core | `QSC` | `Q-SYS Core 8 Flex` |
+
+Dante Virtual Soundcard antwortete nicht. Das Gateway fragt einmal pro Geraet
+(`status.StatusChannel`) und zeigt beides in der Geraetekarte.

@@ -770,6 +770,46 @@ def note_clock(source_ip: str, data: bytes) -> bool:
 CLOCK_FIRST: dict = {}       # device ip -> when its first clock status arrived
 
 
+# -- Manufacturer and model (conmon type 0x00c0) ------------------------------
+# Asked with the query 0731 00c1; the answer comes on the status channel, 368
+# bytes on every device seen (Neutrik NA2, AVIO USB-C, AVIO analog out, QSC
+# Core): short ids at 0x20 / 0x28, then two 128-byte strings — the
+# manufacturer's name at 0x4c and the model name at 0xcc ("NA2-IO-DPRO",
+# "Q-SYS Core 8 Flex", "AVIO-A-2OUT-EB").
+MODEL_INFO: dict = {}        # device ip -> (manufacturer, model name)
+
+
+def build_probe_model(mac: bytes | None = None) -> bytes:
+    mac = mac or host_mac()
+    return (b"\xff\xff\x00\x20\x0f\xdb\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC
+            + bytes.fromhex("073100c1") + bytes(4))
+
+
+def parse_make_model(data: bytes):
+    """-> (manufacturer, model name) or None."""
+    if (data[:2] != b"\xff\xff" or data[16:24] != _SETTINGS_MAGIC
+            or data[26:28] != b"\x00\xc0" or len(data) < 0xCC + 128):
+        return None
+
+    def text(offset):
+        raw = data[offset:offset + 128].split(b"\x00", 1)[0]
+        return raw.decode("utf-8", "replace").strip()
+    return text(0x4C), text(0xCC)
+
+
+def note_model(source_ip: str, data: bytes) -> bool:
+    """Feed a status packet; True when it was a make/model answer."""
+    info = parse_make_model(data)
+    if info is None:
+        return False
+    MODEL_INFO[source_ip] = info
+    return True
+
+
+def model_info(device_ip: str):
+    return MODEL_INFO.get(device_ip, ("", ""))
+
+
 def status_reaches_us(device_ip: str, settle: float = 2.0) -> bool:
     """True once this device's status answers demonstrably reach us: a clock
     status has arrived — and long enough ago that the answer to the AES67 probe

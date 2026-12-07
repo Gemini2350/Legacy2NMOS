@@ -231,7 +231,7 @@ function deviceCard(d, senders, receivers) {
         ${d.locked ? badge("pending", "🔒 locked") : ""}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
-        <span class="device-meta note">${esc(d.model)} · ${rate}
+        <span class="device-meta note"><span title="${esc(d.model ? "Dante model " + d.model : "")}">${esc(deviceType(d))}</span> · ${rate}
           · ${d.tx_channels}tx/${d.rx_channels}rx</span>
       </div>
       <div class="device-actions">
@@ -501,6 +501,16 @@ function signalIcon(signal) {
   if (signal === true) return '<span class="sig on" role="img" title="signal present" aria-label="signal present"></span>';
   if (signal === false) return '<span class="sig off" role="img" title="no signal (silence)" aria-label="no signal"></span>';
   return "";
+}
+
+// Device type as the device itself reports it ("Neutrik-AG NA2-IO-DPRO"); until
+// that has arrived, the short model id from discovery ("DIOUSBC").
+function deviceType(d) {
+  if (!d.product) return d.model || "";
+  const maker = d.manufacturer || "";
+  const first = maker.toLowerCase().split(/[\s-]/)[0];
+  return maker && !d.product.toLowerCase().startsWith(first)
+    ? maker + " " + d.product : d.product;
 }
 
 // PTP state of a Dante device — Dante Controller's Sync light.
