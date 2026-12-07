@@ -688,6 +688,87 @@ def parse_aes67_absent(resp):
     return False
 
 
+# -- Clock status (conmon type 0x0020) ----------------------------------------
+# What Dante Controller shows under Clock Status. Asked with a settings message
+# 0x0021 whose change mask is empty (it changes nothing); the device answers on
+# the status channel. Offsets from the start of the packet, fixed across
+# Neutrik NA2, AVIO and QSC Core (240/220/292 bytes):
+#   0x20 u16 clock state   0 none, 1 listening, 2 leader on its own, 3 following
+#   0x22 u16 servo         2 synchronising, 3 locked, 6 not running
+#   0x26 u8  preferred leader
+#   0x2c own clock id (6 B) · 0x34 the clock it follows · 0x3c grandmaster
+#   0x48 u16 PTP port state (4 listening, 6 leader, 9 follower)
+# The states were read off an AVIO boot (noreach capture): 1/6 listening ->
+# 3/2 following, synchronising -> 3/3 locked two seconds later.
+CLOCK_STATUS: dict = {}      # device ip -> (time, parsed clock status)
+CLOCK_MAX_AGE = 90           # s after which a clock status counts as unknown
+PTP_PORT_STATES = {1: "Initializing", 2: "Faulty", 3: "Disabled", 4: "Listening",
+                   5: "Pre-leader", 6: "Leader", 7: "Passive", 8: "Uncalibrated",
+                   9: "Follower"}
+
+
+def build_probe_clock(mac: bytes | None = None) -> bytes:
+    mac = mac or host_mac()
+    return (b"\xff\xff\x00\x5c\x00\x21\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC
+            + bytes.fromhex("073a0021") + b"\x00\x00\x00\x64" + bytes(60))
+
+
+def _clock_id(data: bytes, offset: int) -> str:
+    """Clock identity as EUI-64 text. The fixed field holds 6 bytes; the full
+    8 bytes stand in the list at the end of the message."""
+    six = data[offset:offset + 6]
+    if not any(six):
+        return ""
+    for o in range(0x60, len(data) - 7):
+        if data[o:o + 3] == six[:3] and data[o + 5:o + 8] == six[3:]:
+            return data[o:o + 8].hex("-")
+    return (six[:3] + b"\xff\xfe" + six[3:]).hex("-")
+
+
+def parse_clock_status(data: bytes):
+    if (data[:2] != b"\xff\xff" or data[16:24] != _SETTINGS_MAGIC
+            or data[26:28] != b"\x00\x20" or len(data) < 0x4A):
+        return None
+    return {
+        "state": int.from_bytes(data[0x20:0x22], "big"),
+        "servo": int.from_bytes(data[0x22:0x24], "big"),
+        "preferred": bool(data[0x26]),
+        "clock_id": _clock_id(data, 0x2C),
+        "parent_id": _clock_id(data, 0x34),
+        "grandmaster_id": _clock_id(data, 0x3C),
+        "port_state": int.from_bytes(data[0x48:0x4A], "big"),
+    }
+
+
+def clock_sync(clock) -> str:
+    """Dante Controller's Sync light as a word: 'locked' (following a clock
+    and locked to it), 'syncing' (following, not locked yet), 'leader' (it is
+    the clock itself) or 'unlocked' (no clock to follow)."""
+    if not clock:
+        return ""
+    if clock["state"] == 3:
+        return "locked" if clock["servo"] == 3 else "syncing"
+    if clock["state"] == 2:
+        return "leader"
+    return "unlocked"
+
+
+def note_clock(source_ip: str, data: bytes) -> bool:
+    """Feed a status packet; True when it was a clock status."""
+    import time
+    clock = parse_clock_status(data)
+    if clock is None:
+        return False
+    CLOCK_STATUS[source_ip] = (time.time(), clock)
+    return True
+
+
+def clock_status(device_ip: str):
+    import time
+    ts, clock = CLOCK_STATUS.get(device_ip, (0, None))
+    return clock if time.time() - ts <= CLOCK_MAX_AGE else None
+
+
 # -- AES67 running state (conmon) --------------------------------------------
 # Probe: settings packet op 073a 1006 with sequence 0x1007 to UDP 8700. The
 # device answers on the notification group (224.0.0.231:8702) with message type
@@ -817,14 +898,34 @@ METERING_PORT = 8800
 LEVEL_SILENCE = 0xFE
 
 
+CHANNEL_METERING = 1        # levels, every 100 ms
+CHANNEL_STATUS = 2          # everything the device otherwise multicasts to
+                            # 224.0.0.231:8702: clock status, AES67 state,
+                            # change notifications
+
+
 def build_metering(device_name: str, local_ip: str, port: int, mac: bytes,
                    seq: int = 0, enable: bool = True) -> bytes:
+    return build_subscription(device_name, local_ip, port, mac, seq,
+                              CHANNEL_METERING, enable)
+
+
+def build_subscription(device_name: str, local_ip: str, port: int, mac: bytes,
+                       seq: int = 0, channel: int = CHANNEL_METERING,
+                       enable: bool = True) -> bytes:
+    """Ask a device (control port 8800) to send one of its channels to
+    local_ip:port by unicast. The word after the record offset selects the
+    channel: 1 = metering (what Dante Controller sends), 2 = status.
+    Measured 2026-12-07 on Neutrik NA2, AVIO USB-C, AVIO analog out and QSC
+    Core: with channel 2 the device sends its status messages to that address
+    as well — also into another subnet — and keeps doing so for 15-45 s
+    without renewal."""
     name = device_name.encode("ascii", "replace") + b"\x00"
     name += b"\x00" * (-len(name) % 4)
     n = len(name)
     body = (b"\x00\x04" + (n + 8).to_bytes(2, "big") + b"\x00\x02"
             + (n + 10).to_bytes(2, "big") + b"\x00\x0a" + name
-            + b"\x00\x01" + (n + 14).to_bytes(2, "big") + b"\x00\x01")
+            + b"\x00\x01" + (n + 14).to_bytes(2, "big") + channel.to_bytes(2, "big"))
     if enable:
         p = port.to_bytes(2, "big")
         body += (p + b"\x00\x01\x00\x00" + socket.inet_aton(local_ip) + p

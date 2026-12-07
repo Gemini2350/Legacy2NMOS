@@ -51,6 +51,34 @@ DOMAIN_PROPS = {
 }
 
 
+def _sync_status(rx_state):
+    """synchronizationStatus from the device's Dante clock status (what Dante
+    Controller shows as the Sync light). A device that does not report one is
+    'not used' — grey, not a fault."""
+    clock = rx_state.get("clock") or {}
+    role = clock.get("role") or ""
+    return {
+        "locked": (HEALTHY, "PTP locked" + (f" ({role})" if role else "")),
+        "leader": (HEALTHY, "PTP leader — this device is the clock"),
+        "syncing": (PARTIALLY_HEALTHY, "PTP synchronising, not locked yet"),
+        "unlocked": (UNHEALTHY, "PTP not locked — no clock to follow"
+                     + (f" ({role})" if role else "")),
+    }.get(clock.get("sync"), (SYNC_NOT_USED, "no PTP status from the device"))
+
+
+def _sync_source(rx_state):
+    """synchronizationSourceId: the grandmaster the device is locked to,
+    'internal' when it is the clock itself, else null."""
+    if not rx_state["summary"]["active"]:
+        return None
+    clock = rx_state.get("clock") or {}
+    if clock.get("sync") == "leader":
+        return "internal"
+    if clock.get("sync") in ("locked", "syncing"):
+        return clock.get("gm") or None
+    return None
+
+
 def _monitor_status(rx_state):
     """Derive the four BCP-008 domain statuses from the IS-05/Dante state."""
     active = rx_state["summary"]["active"]
@@ -60,7 +88,7 @@ def _monitor_status(rx_state):
         return {
             "link": (LINK_ALL_UP, ""),
             "connection": (INACTIVE, ""),
-            "sync": (SYNC_NOT_USED, "PTP status not monitored yet"),
+            "sync": (SYNC_NOT_USED, ""),
             "stream": (INACTIVE, ""),
         }
 
@@ -91,7 +119,7 @@ def _monitor_status(rx_state):
     return {
         "link": (LINK_ALL_UP, ""),
         "connection": connection,
-        "sync": (SYNC_NOT_USED, "PTP status not monitored yet"),
+        "sync": _sync_status(rx_state),
         "stream": stream,
     }
 
@@ -110,8 +138,11 @@ def _overall(domains):
     stream_status, _ = domains["stream"]
     if stream_status == INACTIVE:
         return INACTIVE, ""
-    worst = max(stream_status, {LINK_ALL_UP: HEALTHY, LINK_SOME_DOWN: PARTIALLY_HEALTHY,
-                                LINK_ALL_DOWN: UNHEALTHY}[domains["link"][0]])
+    # A device without PTP lock mutes, so the clock counts like the stream
+    # (SYNC_NOT_USED is 0 and never wins).
+    worst = max(stream_status, domains["sync"][0],
+                {LINK_ALL_UP: HEALTHY, LINK_SOME_DOWN: PARTIALLY_HEALTHY,
+                 LINK_ALL_DOWN: UNHEALTHY}[domains["link"][0]])
     msg = "" if worst == HEALTHY else \
         next((m for s, m in domains.values() if s not in (INACTIVE, HEALTHY,
                                                           SYNC_NOT_USED) and m), "")
@@ -161,6 +192,10 @@ class Monitor:
             if msg != self.props[msg_id]:
                 self.props[msg_id] = msg
                 changes.append((msg_id, msg))
+        source = _sync_source(rx_state)
+        if source != self.props[(4, 10)]:
+            self.props[(4, 10)] = source
+            changes.append(((4, 10), source))
         value, msg = _overall(domains)
         if msg != self.props[(3, 2)]:
             self.props[(3, 2)] = msg
@@ -204,6 +239,7 @@ class Is12Server:
         self.sync_monitors(notify=False)
         engine.on_receivers_changed = lambda: self.sync_monitors(notify=True)
         engine.receivers.add_status_listener(self.receiver_status_changed)
+        engine.receivers.add_clock_listener(self.receiver_status_changed)
         engine.is12 = self
 
     # ------------------------------------------------------------ lifecycle

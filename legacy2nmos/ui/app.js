@@ -227,6 +227,7 @@ function deviceCard(d, senders, receivers) {
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
+        ${clockBadge(d)}
         ${d.locked ? badge("pending", "🔒 locked") : ""}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
@@ -500,6 +501,18 @@ function signalIcon(signal) {
   if (signal === true) return '<span class="sig on" role="img" title="signal present" aria-label="signal present"></span>';
   if (signal === false) return '<span class="sig off" role="img" title="no signal (silence)" aria-label="no signal"></span>';
   return "";
+}
+
+// PTP state of a Dante device — Dante Controller's Sync light.
+function clockBadge(d) {
+  const kinds = { locked: ["reg", "PTP locked"], leader: ["reg", "PTP leader"],
+    syncing: ["pending", "PTP syncing"], unlocked: ["stale", "PTP unlocked"] };
+  const kind = kinds[d.clock_sync];
+  if (!kind) return "";
+  const tip = [d.clock_role,
+    d.clock_parent && d.clock_sync !== "leader" ? "follows " + d.clock_parent : "",
+    d.clock_gm ? "grandmaster " + d.clock_gm : ""].filter(Boolean).join(" · ");
+  return `<span title="${esc(tip)}">${badge(kind[0], kind[1])}</span>`;
 }
 
 function badge(cls, text) {

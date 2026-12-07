@@ -323,9 +323,60 @@ Gemeldet haben sich AVIO USB-C, AVIO Analog-Out, AVIO Bluetooth und QSC Core
 Beobachtungszeitraum nicht. Den Controller-Eintrag `_dante-ddm-c._tcp` NICHT
 anlegen — sonst verlangt jeder Dante Controller einen Domain-Login.
 
-Was ueber Subnetzgrenzen nicht ankommt (Multicast): Aenderungs-Notifications,
-AVIO-Pegel im Heartbeat und die AES67-Zustandsantwort. Solche Geraete werden nur
-gepollt.
+Was ueber Subnetzgrenzen nicht per Multicast ankommt — Aenderungs-Notifications,
+Clock-Status, AES67-Zustandsantwort — holt das Gateway seit v1.13.0 ueber das
+Status-Abo per Unicast (naechster Abschnitt). Nur die AVIO-Pegel im Heartbeat
+(224.0.0.233) bleiben auf das eigene Subnetz beschraenkt.
+
+## Status-Kanal per Unicast abonnieren (Messung 2026-12-07)
+
+Das Abo am Steuerport 8800 (`1200 … 3010`, bisher nur fuer Metering bekannt)
+waehlt mit dem Wort nach dem Record-Offset den Kanal:
+
+```
+… 0001 <offset> <kanal:2> <port> 0001 0000 <unsere ip> <port> 000000000000 <port> 0000
+kanal 0001 = Metering (so sendet es Dante Controller), 0002 = Status
+```
+
+Mit Kanal 2 schickt das Geraet alles, was es sonst nur an 224.0.0.231:8702
+multicastet, zusaetzlich per Unicast an `<unsere ip>:<port>` — Absenderport 8702
+(Neutrik, QSC, AVIO Analog-Out) bzw. 8700 (AVIO USB-C). Geprueft auf Neutrik
+NA2, AVIO USB-C, AVIO Analog-Out und QSC Core, auch mit einer Zieladresse im
+anderen Subnetz. Das Abo haelt ohne Erneuerung 15-45 s (Neutrik < 30 s, AVIO
+< 45 s) und wird alle 10 s erneuert (`status.StatusChannel`); ein Abbestellen
+ist nicht noetig. Die Antwort auf das Abo kommt vom Port 8800 (`1200 …`).
+
+Der Register-Befehl am selben Port (`1200 0014 <seq> 1001 00000000 <mac> 0000`)
+wird per Unicast beantwortet (Geraete-MAC, -IP, Port 8700), bringt aber keinen
+Status.
+
+## Clock-Status (Conmon-Typ 0x0020)
+
+Anfrage: Settings-Nachricht `ffff 005c 0021 0000 <mac> 0000 "Audinate" 073a 0021
+0000 0064` + 60 Nullbytes an UDP 8700 — das ist "Preferred Leader setzen" mit
+leerer Aenderungsmaske (das Setzen haette `0002` an der Stelle), aendert also
+nichts. Antwort auf dem Status-Kanal, Offsets ab Paketanfang, gleich bei
+Neutrik (240 B), AVIO (220/292 B) und QSC Core (220 B):
+
+| Offset | Inhalt |
+|---|---|
+| 0x20 u16 | Clock-Zustand: 0 keiner, 1 lauscht, 2 selbst Leader, 3 folgt einer Uhr |
+| 0x22 u16 | Servo: 2 synchronisiert gerade, 3 gelockt, 6 laeuft nicht |
+| 0x26 u8 | Preferred Leader |
+| 0x2c / 0x34 / 0x3c | eigene Clock-ID / die Uhr, der es folgt / Grandmaster (je 6 B) |
+| 0x48 u16 | PTP-Portzustand (4 Listening, 6 Leader, 9 Follower) |
+| danach | 16-Byte-Records je PTP-Port (v1/v2, primaer/sekundaer, Zustand) und am Ende die drei IDs als EUI-64 |
+
+Die Bedeutung von 0x20/0x22 stammt aus einem AVIO-Bootvorgang im Mitschnitt
+noreach.pcapng: `0001/0006` (Listening) -> `0003/0002` (Follower, synchronisiert
+gerade) -> zwei Sekunden spaeter `0003/0003` (gelockt). Ein AVIO, das kurz selbst
+Leader war, meldete `0002/0006`. Der QSC Core meldet `0003/0003` mit Portzustand
+Leader: PTPv1-Leader fuer Dante, selbst auf die Hausuhr gelockt.
+
+Daraus wird Dante Controllers Sync-Anzeige (`dante.clock_sync`): locked,
+syncing, leader, unlocked — pro Geraet in der Karte und als
+synchronizationStatus / synchronizationSourceId in BCP-008. Das Mute-Bit ist
+nicht entschluesselt.
 
 ### In einer Dante-Domain eingebuchte Geraete (noreach.pcapng, 2026-12-07)
 
@@ -354,9 +405,11 @@ neu ab, es kann nach einer Aenderung aber dauern, bis sie das neue Ziel nehmen.
 - Code `0x0063` = 1 bleibt zweideutig: AES67 ausgeschaltet, aber auch ein AVIO
   Analog-Out ohne AES67-Modus meldet 1 (samt RTP-Port 5004 und Prefix-Block).
 - Die Zustandsantwort auf die Conmon-Probe (Typ `0x1007`, laeuft/konfiguriert)
-  schickt das Geraet ausschliesslich an 224.0.0.231:8702 — nichts per Unicast
-  an den Absender-Port (Neutrik NA2 geprueft). "Neustart noetig" und die
-  Unterscheidung bei Wert 1 gibt es deshalb nur im selben Subnetz.
+  geht nie an den Absender-Port der Anfrage, sondern auf den Status-Kanal:
+  Multicast 224.0.0.231:8702 und — mit Status-Abo — per Unicast an uns. Damit
+  gibt es "Neustart noetig" und die Unterscheidung bei Wert 1 auch ueber
+  Subnetzgrenzen: Antwortet ein Geraet auf die Clock-Anfrage, aber nicht auf
+  die AES67-Probe, hat es keinen AES67-Modus (AVIO Analog-Out).
 
 ## TX-Flows kommen vom Geraet, nicht aus SAP (2026-12-07)
 

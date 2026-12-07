@@ -34,6 +34,7 @@ def _fresh_state():
         "last_activation": 0,
         "stream_health": "none",  # 'connected' | 'no_audio' | 'none'
         "rx_status_codes": [],     # raw per-channel Dante subscription codes
+        "clock": {"sync": "", "role": "", "gm": ""},   # PTP state of the device
     }
 
 
@@ -54,6 +55,7 @@ class ReceiverManager:
             dante.remember_announced(config["dns_devices"])
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
+        self._clock_listeners = []   # fns(nmos_id) — IS-12 monitors
         for r in config["receivers"]:
             rx = ReceiverMap(**r)
             self.receivers[rx.nmos_id] = rx
@@ -109,6 +111,11 @@ class ReceiverManager:
 
     def add_status_listener(self, fn):
         self._status_listeners.append(fn)
+
+    def add_clock_listener(self, fn):
+        """fn(nmos_id) when the PTP state of a receiver's device changed. Kept
+        apart from the status listeners: the registry has no use for it."""
+        self._clock_listeners.append(fn)
 
     def _notify_status(self, nmos_id):
         for fn in self._status_listeners:
@@ -306,6 +313,7 @@ class ReceiverManager:
             self.unanswered = unanswered
             self.devices = devices
             self.devices_updated = time.time()
+        self.update_clock()
         self._update_stream_health()
 
     def refresh_device(self, ip):
@@ -345,6 +353,39 @@ class ReceiverManager:
                 self.log(f"Manual device removed: {ip}")
                 return True
         return False
+
+    def update_clock(self):
+        """Put the devices' latest clock status (dante.CLOCK_STATUS) on the
+        device cards and on their receivers; tell the BCP-008 monitors when a
+        receiver's PTP state changed."""
+        from . import dante
+        changed = []
+        with self.lock:
+            by_ip = {}
+            for d in self.devices:
+                clock = dante.clock_status(d.ip) if d.reachable else None
+                d.clock_sync = dante.clock_sync(clock)
+                d.clock_role = dante.PTP_PORT_STATES.get(clock["port_state"], "") if clock else ""
+                d.clock_gm = clock["grandmaster_id"] if clock else ""
+                d.clock_parent = clock["parent_id"] if clock else ""
+                by_ip[d.ip] = d
+            for rid, rx in self.receivers.items():
+                dev = by_ip.get(rx.dante_device_ip)
+                clock = ({"sync": dev.clock_sync, "role": dev.clock_role, "gm": dev.clock_gm}
+                         if dev else {"sync": "", "role": "", "gm": ""})
+                if clock != self.state[rid].get("clock"):
+                    old = (self.state[rid].get("clock") or {}).get("sync", "")
+                    self.state[rid]["clock"] = clock
+                    changed.append((rid, old, clock["sync"]))
+        for rid, old, new in changed:
+            if old != new:
+                self.log(f"PTP status for {self.receivers[rid].label}: "
+                         f"{new or 'unknown'}")
+            for fn in self._clock_listeners:
+                try:
+                    fn(rid)
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"clock listener failed: {e}")
 
     def _update_stream_health(self):
         """Recompute each active receiver's RTP flow health from the scan and
