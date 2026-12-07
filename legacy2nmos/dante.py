@@ -320,14 +320,24 @@ FLOW_SLOTS = 32
 
 
 def list_flows(device_ip: str, max_slots: int = FLOW_SLOTS, timeout: float = 0.5):
-    """SDPs of the device's multicast TX flows, by flow slot. The slot is the
-    flow id; devices number them differently (AVIO starts at 2, Neutrik at 16),
-    so every slot is asked — an empty one answers at once."""
+    """SDPs of the device's multicast TX flows, by flow slot — straight from the
+    device, no SAP involved. The slot is the flow id; devices number them
+    differently (AVIO starts at 2, Neutrik at 16), so every slot is asked — an
+    empty one answers at once. Returns None when the device does not answer
+    flow queries at all (as opposed to {} = it has no flows)."""
     out = {}
     for slot in range(1, max_slots + 1):
-        sdp = query_flow_sdp(device_ip, slot, timeout=timeout)
-        if sdp:
-            out[slot] = sdp
+        pkt = build_query_flow_sdp(slot, 0x90)
+        resp = send(device_ip, pkt, timeout=timeout) or send(device_ip, pkt, timeout=timeout)
+        if resp is None:
+            if slot == 1:
+                return None
+            continue
+        if resp[6:8] != b"\x22\x04":
+            continue
+        i = resp.find(b"v=0")
+        if i >= 0:
+            out[slot] = resp[i:].split(b"\x00", 1)[0].decode("ascii", "replace")
     return out
 
 
@@ -736,6 +746,8 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
         "sample_rate": parse_sample_rate(ask(build_arc_query(0x1100, 0x54))) or 0,
         "aes67": parse_aes67_mode(info),
         "mcast_prefix": parse_aes67_prefix(info) if info else None,
+        # TX flows as the device itself reports them (None = it cannot be asked)
+        "flows": list_flows(device_ip, timeout=min(timeout, 0.5)) if tx_count else {},
     }
 
 

@@ -218,9 +218,8 @@
   <div class="modal">
     <h2>Create multicast TX flow</h2>
     <p class="hint">Creates an AES67 multicast flow on <b id="tx-devname"></b> that
-    transmits the selected TX channels. The device announces it via SAP, so it
-    shows up as an NMOS sender. The multicast must be in the device's AES67
-    range (239.&lt;prefix&gt;.x.x).</p>
+    transmits the selected TX channels and registers it as an NMOS sender. Any
+    multicast address works — the device's AES67 prefix only governs what it receives.</p>
     <div class="grid2">
       <label>TX channel 1
         <input type="number" id="tx-ch1" value="1" min="1">

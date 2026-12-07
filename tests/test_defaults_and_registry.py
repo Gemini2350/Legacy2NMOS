@@ -102,14 +102,13 @@ def test_external_sender_still_present_is_left_alone(engine, monkeypatch):
 
 def test_apply_defaults_creates_once_and_remembers(engine, monkeypatch):
     from legacy2nmos import dante
-    d = dev("192.168.97.144", "AVIO")
+    d = dev("192.168.97.144", "AVIO", flows={})        # device reports: no flows
     engine.receivers.devices = [d]
     made_rx, made_tx = [], []
     monkeypatch.setattr(engine, "add_receiver",
                         lambda label, ip, base, n: made_rx.append((label, ip, base, n)))
     monkeypatch.setattr(engine, "create_tx_flow",
                         lambda ip, ch, mc, port: made_tx.append((ip, ch, mc, port)) or (True, "ok"))
-    monkeypatch.setattr(dante, "query_flow_sdp", lambda ip, slot, timeout=0: None)
     engine._apply_dante_defaults()
     assert made_rx == [("AVIO RX 1-2", "192.168.97.144", 1, 2)]
     assert made_tx == [("192.168.97.144", [1, 2], "239.69.97.144", 5004)]
@@ -123,24 +122,26 @@ def test_apply_defaults_creates_once_and_remembers(engine, monkeypatch):
 
 def test_apply_defaults_skips_device_that_already_sends(engine, monkeypatch):
     from legacy2nmos import dante
-    engine.receivers.devices = [dev("10.0.0.5", "X")]
+    engine.receivers.devices = [dev("10.0.0.5", "X", flows={2: "v=0\r\n"})]
     engine.config["auto_rx"] = False
     monkeypatch.setattr(engine, "create_tx_flow",
                         lambda *a: pytest.fail("device already has a flow"))
-    monkeypatch.setattr(dante, "query_flow_sdp",
-                        lambda ip, slot, timeout=0: "v=0\r\n" if slot == 2 else None)
     engine._apply_dante_defaults()
     assert engine.config["auto_done_tx"] == ["X-aabbcc"]
+    # a device that cannot be asked about its flows gets none created blindly
+    engine.receivers.devices = [dev("10.0.0.6", "Y", flows=None)]
+    monkeypatch.setattr(dante, "list_flows", lambda ip, **k: None)
+    engine._apply_dante_defaults()
+    assert "Y-aabbcc" not in engine.config["auto_done_tx"]
 
 
 def test_apply_defaults_failed_tx_is_not_marked_done(engine, monkeypatch):
     from legacy2nmos import dante
-    engine.receivers.devices = [dev("10.0.0.5", "X")]
+    engine.receivers.devices = [dev("10.0.0.5", "X", flows={})]
     engine.config["auto_rx"] = False
     calls = []
     monkeypatch.setattr(engine, "create_tx_flow",
                         lambda *a: calls.append(a) or (False, "no ack"))
-    monkeypatch.setattr(dante, "query_flow_sdp", lambda ip, slot, timeout=0: None)
     engine._apply_dante_defaults()
     engine._apply_dante_defaults()          # not hammered on every scan
     assert len(calls) == 1 and engine.config["auto_done_tx"] == []
