@@ -50,9 +50,6 @@ class ReceiverManager:
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
-        if config["dns_discovery"]:
-            from . import dante
-            dante.remember_announced(config["dns_devices"])
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
         self._clock_listeners = []   # fns(nmos_id) — IS-12 monitors
@@ -60,6 +57,7 @@ class ReceiverManager:
             rx = ReceiverMap(**r)
             self.receivers[rx.nmos_id] = rx
             self.state[rx.nmos_id] = _fresh_state()
+        self.remember_known_devices()
 
     # ------------------------------------------------------------- config
 
@@ -246,6 +244,28 @@ class ReceiverManager:
                  f"(matches {multicast_ip}) {'ACK' if ok else 'no ACK'}")
 
     # ------------------------------------------------------------- devices
+
+    def remember_known_devices(self):
+        """Addresses of devices in other subnets the configuration already
+        knows: found via DNS discovery before, or a receiver, default flow or
+        TX flow was set up on them. They are asked again right away — a device
+        announces itself only now and then, and must not vanish with a restart."""
+        if not self.config["dns_discovery"]:
+            return
+        import ipaddress
+        from . import dante
+        known = set(self.config["dns_devices"])
+        known |= {r.dante_device_ip for r in self.receivers.values()}
+        known |= set(self.config["auto_done_rx"]) | set(self.config["auto_done_tx"])
+        known |= {key.split("|")[0] for key in self.config["flow_channels"]}
+        addresses = []
+        for ip in known:
+            try:
+                ipaddress.IPv4Address(ip)        # the lists also hold host names
+            except ValueError:
+                continue
+            addresses.append(ip)
+        dante.remember_announced(sorted(addresses))
 
     def refresh_devices(self):
         try:
