@@ -32,6 +32,7 @@ DEFAULTS = {
                                  # Domain Manager (cross-subnet discovery via DNS)
     "auto_rx": True,             # default 2-ch receiver per AES67 Dante device
     "auto_tx": True,             # default 2-ch TX flow per AES67 Dante device
+    "auto_aes67": False,         # switch AES67 mode on (and reboot) where it is off
     "auto_done_rx": [],          # device keys whose default receiver was made
     "auto_done_tx": [],          # device keys whose default TX flow was made
     "flow_channels": {},         # "<device ip>|<mcast>:<port>" -> TX channels of

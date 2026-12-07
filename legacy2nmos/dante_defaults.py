@@ -1,5 +1,6 @@
-"""Default NMOS endpoints per Dante device: one 2-channel receiver and one
-2-channel multicast TX flow, created once for every AES67-enabled device.
+"""Defaults per Dante device: AES67 mode switched on where the device has the
+mode but it is off (optional), and one 2-channel receiver and one 2-channel
+multicast TX flow, created once for every AES67-enabled device.
 
 ``plan`` is pure (no I/O) so the rules can be tested; the engine executes the
 returned actions after each device scan.
@@ -24,20 +25,30 @@ def default_multicast(device) -> str:
 
 
 def plan(devices, receiver_ips, sender_ips, done_rx, done_tx,
-         auto_rx=True, auto_tx=True):
+         auto_rx=True, auto_tx=True, auto_aes67=False, tried_aes67=()):
     """Return a list of actions:
+        ("aes67", key, device)                    switch AES67 mode on
         ("rx", key, device, channels)             add a receiver on ch 1..n
         ("tx", key, device, [channels], mcast)    create a TX flow
         ("done_rx" | "done_tx", key)              already there, remember it
+    ``tried_aes67``: keys AES67 was already switched on for in this run of the
+    gateway (one attempt per device, so a device that does not take the
+    setting is not rebooted in a loop).
     ``receiver_ips`` / ``sender_ips``: device IPs that already have a receiver /
     a known TX flow. ``done_*``: keys handled earlier (never repeated, so a
     default the user deleted stays deleted)."""
     actions = []
     for d in devices:
+        key = device_key(d)
+        # Only where the device is known to HAVE the mode (it answered the
+        # AES67 probe) — never on "unknown", never on a locked device.
+        if (auto_aes67 and d.reachable and not d.aes67_enabled
+                and d.aes67_supported is True and not d.locked
+                and key not in tried_aes67):
+            actions.append(("aes67", key, d))
         # Both directions go through the device's AES67 mode.
         if not d.reachable or not d.aes67_enabled:
             continue
-        key = device_key(d)
         if auto_rx and key not in done_rx and d.rx_channels >= 1:
             if d.ip in receiver_ips:
                 actions.append(("done_rx", key))
