@@ -997,6 +997,18 @@ class Engine:
             self.on_receivers_changed()
         return rx
 
+    def rename_receiver(self, nmos_id, label):
+        """Rename an NMOS receiver: persisted, sent to the registry, and the
+        BCP-008 monitor of the receiver follows."""
+        rx = self.receivers.rename(nmos_id, label)
+        if not rx:
+            return False
+        self._on_receiver_status(nmos_id)        # re-post the receiver resource
+        monitor = getattr(self, "is12", None)
+        if monitor is not None:
+            monitor.receiver_renamed(nmos_id, rx.label)
+        return True
+
     def remove_receiver(self, nmos_id):
         rx = self.receivers.remove(nmos_id)
         if not rx:

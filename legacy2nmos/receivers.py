@@ -70,6 +70,21 @@ class ReceiverManager:
                  f"ch{rx.dante_base_channel}+{rx.channels}")
         return rx
 
+    def rename(self, nmos_id, label):
+        """Change a receiver's label (persisted). Returns the receiver or None."""
+        label = (label or "").strip()
+        with self.lock:
+            rx = self.receivers.get(nmos_id)
+            if not rx or not label:
+                return None
+            old, rx.label = rx.label, label
+            for r in self.config["receivers"]:
+                if r.get("nmos_id") == nmos_id:
+                    r["label"] = label
+            self.config.save()
+        self.log(f"Receiver renamed: {old} -> {label}")
+        return rx
+
     def remove(self, nmos_id):
         with self.lock:
             rx = self.receivers.pop(nmos_id, None)
