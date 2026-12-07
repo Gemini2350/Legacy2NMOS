@@ -984,8 +984,11 @@ class Engine:
         """A receiver's connection changed — update its IS-04 subscription
         (sender_id / active) in the registry so controllers see the link."""
         rx = self.receivers.get(nmos_id)
-        if rx and self._node_registered and self._registrar():
-            self._post("receiver", self._build_receiver(rx))
+        if not rx or not self._registrar():
+            return
+        if not (self._node_registered
+                and self._post("receiver", self._build_receiver(rx))):
+            self._receivers_synced = False   # maintenance loop posts it again
 
     def add_receiver(self, label, dante_device_ip, dante_base_channel, channels=2):
         rx = self.receivers.add(label, dante_device_ip, dante_base_channel, channels)
@@ -999,13 +1002,17 @@ class Engine:
         rx = self.receivers.remove(nmos_id)
         if not rx:
             return False
+        deleted = False
         if self._node_registered and self._registrar():
             try:
-                requests.delete(f"{self._registrar()}/resource/receivers/{nmos_id}",
-                                timeout=2)
+                r = requests.delete(f"{self._registrar()}/resource/receivers/{nmos_id}",
+                                    timeout=2)
+                deleted = r.status_code in (200, 204, 404)
             except requests.RequestException:
                 pass
             self._sync_receivers()
+        if not deleted:
+            self._orphans_cleaned = False    # next heartbeat removes the leftover
         if self.on_receivers_changed:
             self.on_receivers_changed()
         return True
@@ -1067,6 +1074,8 @@ class Engine:
             if self._registrar():
                 self._heartbeat()
                 self._retry_pending()
+                if self._node_registered and not self._receivers_synced:
+                    self._sync_receivers()
                 self._recheck_registry()
                 self._recheck_external()
             self._expire_streams()
@@ -1180,6 +1189,13 @@ class Engine:
                     self._log("Registry connection OK")
                 self.registry_ok = True
                 self.registry_error = ""
+                # The node can outlive a restart of the gateway (the registry
+                # keeps it while heartbeats continue). Registration used to
+                # happen only as a side effect of registering one of our own
+                # senders — with none, node / devices / receivers were never
+                # posted again and every receiver update was dropped.
+                if not self._node_registered:
+                    self._reregister_all()
                 if not self._orphans_cleaned:
                     self._cleanup_orphans()
                     self._orphans_cleaned = True
