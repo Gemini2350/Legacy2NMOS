@@ -224,3 +224,22 @@ def test_removed_receiver_is_deleted_or_cleaned_up_later(registered_engine):
     e._node_registered, e._orphans_cleaned = False, True
     assert e.remove_receiver(rx2.nmos_id)
     assert e._orphans_cleaned is False
+
+
+def test_rename_receiver_persists_and_reaches_the_registry(registered_engine):
+    e, reg = registered_engine
+    rx = e.receivers.add("rrrr", "10.0.0.1", 1, 2)
+    e._heartbeat()
+    reg.posts.clear()
+    renamed = []
+    e.is12 = type("M", (), {"receiver_renamed": lambda self, i, l: renamed.append((i, l))})()
+    assert e.rename_receiver(rx.nmos_id, "  Studio A RX  ") is True
+    assert e.receivers.get(rx.nmos_id).label == "Studio A RX"
+    assert Config.load()["receivers"][0]["label"] == "Studio A RX"       # persisted
+    (kind, data), = reg.posts
+    assert kind == "receiver" and data["label"] == "Studio A RX"
+    assert renamed == [(rx.nmos_id, "Studio A RX")]
+    # empty name / unknown receiver change nothing
+    assert e.rename_receiver(rx.nmos_id, "   ") is False
+    assert e.rename_receiver("nope", "X") is False
+    assert e.receivers.get(rx.nmos_id).label == "Studio A RX"

@@ -179,6 +179,15 @@ def make_server(engine, config):
                         ok, msg = engine.rename_device(ip, body.get("name") or "")
                     return self.send_json({"ok": ok, "message": msg},
                                           200 if ok else 400)
+                if path.startswith("/api/receiver/") and path.endswith("/name"):
+                    rid = path[len("/api/receiver/"):-len("/name")]
+                    body = json.loads(self.read_body() or b"{}")
+                    label = (body.get("name") or "").strip()
+                    if not label:
+                        return self.send_json({"ok": False,
+                                               "message": "name must not be empty"}, 400)
+                    ok = engine.rename_receiver(rid, label)
+                    return self.send_json({"ok": ok}, 200 if ok else 404)
                 if path.startswith("/api/stream/") and path.endswith("/name"):
                     h = path[len("/api/stream/"):-len("/name")]
                     body = json.loads(self.read_body() or b"{}")

@@ -113,7 +113,7 @@ function renderDante(dante) {
   const devices = dante.devices || [];
   const receivers = dante.receivers || [];
   window._lastDevices = devices;
-  $("empty-dante").hidden = devices.length > 0;
+  $("empty-dante").hidden = devices.length > 0 || receivers.length > 0;
 
   const sig = JSON.stringify([devices, receivers,
     (window._lastStreams || []).map((s) => [s.hash, s.name, s.mcast, s.src_ip,
@@ -144,6 +144,38 @@ function renderDante(dante) {
   for (const d of devices) {
     list.appendChild(deviceCard(d, sendersByIp[d.ip] || [], rxByIp[d.ip] || []));
   }
+  // Receivers whose device is not in the scan right now (switched off, moved):
+  // they stay registered in NMOS, so they must stay visible and removable.
+  const known = new Set(devices.map((d) => d.ip));
+  for (const ip of Object.keys(rxByIp)) {
+    if (!known.has(ip)) list.appendChild(missingDeviceCard(ip, rxByIp[ip]));
+  }
+}
+
+function missingDeviceCard(ip, receivers) {
+  const card = document.createElement("div");
+  card.className = "device-card";
+  card.innerHTML = `
+    <div class="device-head">
+      <div class="device-title">
+        <span class="device-name">Device not found</span>
+        <span class="mono device-ip">${esc(ip)}</span>
+        ${badge("stale", "offline")}
+        <span class="device-meta note">not answering — its receivers stay registered
+          in NMOS until you remove them</span>
+      </div>
+    </div>
+    <div class="device-body">
+      <div class="lane">
+        <div class="lane-title">Sending (TX) &rarr; NMOS senders</div>
+        <div class="lane-empty">unknown while the device is offline</div>
+      </div>
+      <div class="lane">
+        <div class="lane-title">Receiving (RX) &larr; NMOS receivers <span class="count">${receivers.length}</span></div>
+        <table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>
+      </div>
+    </div>`;
+  return card;
 }
 
 function deviceCard(d, senders, receivers) {
@@ -277,6 +309,8 @@ function receiverRow(r) {
     <td class="mono">${esc(r.source)}${sender}</td>
     <td>${lastCmd}</td>
     <td class="row-actions">
+      <button class="icon" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
+        title="Rename this NMOS receiver">name</button>
       <button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>
     </td></tr>`;
 }
@@ -706,6 +740,11 @@ async function handleAction(e) {
   } else if (d.del) {
     if (!confirm("Remove this stream (and unregister it from the registry)?")) return;
     await fetch("/api/stream/" + d.del, { method: "DELETE" });
+    refresh();
+  } else if (d.rxrename) {
+    const val = prompt("Name of this NMOS receiver", d.rnval || "");
+    if (val === null || !val.trim() || val.trim() === d.rnval) return;
+    await devicePost("/api/receiver/" + d.rxrename + "/name", { name: val.trim() });
     refresh();
   } else if (d.rxdel) {
     if (!confirm("Remove this receiver (and unregister it from the registry)?")) return;

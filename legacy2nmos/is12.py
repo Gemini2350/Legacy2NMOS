@@ -204,6 +204,7 @@ class Is12Server:
         self.sync_monitors(notify=False)
         engine.on_receivers_changed = lambda: self.sync_monitors(notify=True)
         engine.receivers.add_status_listener(self.receiver_status_changed)
+        engine.is12 = self
 
     # ------------------------------------------------------------ lifecycle
 
@@ -251,6 +252,17 @@ class Is12Server:
                     added_or_removed = True
         if added_or_removed and notify:
             self._notify(1, (2, 1), self._root_members())
+
+    def receiver_renamed(self, nmos_id, label):
+        """The receiver got a new label: its monitor's userLabel follows."""
+        with self.lock:
+            mon = self.monitors.get(nmos_id)
+            if not mon:
+                return
+            mon.label = label
+            mon.props[(1, 6)] = f"Monitor {label}"
+        self._notify(mon.oid, (1, 6), mon.props[(1, 6)])
+        self._notify(1, (2, 1), self._root_members())
 
     def receiver_status_changed(self, nmos_id):
         with self.lock:
