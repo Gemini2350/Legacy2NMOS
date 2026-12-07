@@ -161,6 +161,18 @@ def make_server(engine, config):
                     ok, msg = engine.set_device_prefix(ip, prefix)
                     return self.send_json({"ok": ok, "message": msg},
                                           200 if ok else 400)
+                if path in ("/api/devices/aes67", "/api/devices/reboot",
+                            "/api/devices/rename"):
+                    body = json.loads(self.read_body() or b"{}")
+                    ip = (body.get("ip") or "").strip()
+                    if path.endswith("/aes67"):
+                        ok, msg = engine.set_device_aes67(ip, bool(body.get("enabled")))
+                    elif path.endswith("/reboot"):
+                        ok, msg = engine.reboot_device(ip)
+                    else:
+                        ok, msg = engine.rename_device(ip, body.get("name") or "")
+                    return self.send_json({"ok": ok, "message": msg},
+                                          200 if ok else 400)
                 if path.startswith("/api/stream/") and path.endswith("/name"):
                     h = path[len("/api/stream/"):-len("/name")]
                     body = json.loads(self.read_body() or b"{}")
