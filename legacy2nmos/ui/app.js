@@ -581,8 +581,6 @@ $("btn-settings").onclick = async () => {
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
   $("cfg-autoreg").checked = !!cfg.auto_registrar;
   $("discover-results").innerHTML = "";
-  $("cfg-group").value = cfg.sap_group;
-  $("cfg-sapport").value = cfg.sap_port;
   $("cfg-timeout").value = cfg.stream_timeout;
   $("cfg-httpport").value = cfg.http_port;
   $("cfg-recheck").value = cfg.registry_recheck_interval;
@@ -598,8 +596,6 @@ $("btn-settings-save").onclick = async () => {
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),
     dns_sd_nameserver: $("cfg-dnsns").value.trim(),
     interface_ip: $("cfg-interface").value,
-    sap_group: $("cfg-group").value.trim(),
-    sap_port: parseInt($("cfg-sapport").value, 10) || 9875,
     stream_timeout: parseInt($("cfg-timeout").value, 10) || 120,
     http_port: parseInt($("cfg-httpport").value, 10) || 8085,
     registry_recheck_interval: parseInt($("cfg-recheck").value, 10) || 300,
