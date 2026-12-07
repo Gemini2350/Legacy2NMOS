@@ -827,6 +827,9 @@ class Engine:
         multicast:port, so it also survives the later SAP announcement)."""
         if not channels or len(channels) > 2:
             return False, "select 1 or 2 channels"
+        blocked = self._aes67_block(ip)
+        if blocked:
+            return False, blocked
         try:
             import socket as _s
             _s.inet_aton(multicast)
@@ -989,7 +992,22 @@ class Engine:
                 and self._post("receiver", self._build_receiver(rx))):
             self._receivers_synced = False   # maintenance loop posts it again
 
+    def _aes67_block(self, ip):
+        """Why no sender/receiver may be created on this device: it is known
+        and not in AES67 mode, so it can neither send nor receive an AES67
+        flow. Empty when it is fine — or when the device is not in the scan
+        and cannot be judged."""
+        with self.receivers.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is not None and not dev.aes67_enabled:
+            return (f"{dev.name or ip} is not in AES67 mode — senders and "
+                    f"receivers need AES67")
+        return ""
+
     def add_receiver(self, label, dante_device_ip, dante_base_channel, channels=2):
+        blocked = self._aes67_block(dante_device_ip)
+        if blocked:
+            raise ValueError(blocked)
         rx = self.receivers.add(label, dante_device_ip, dante_base_channel, channels)
         if self._node_registered:
             self._sync_receivers()

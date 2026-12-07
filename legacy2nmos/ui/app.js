@@ -55,14 +55,15 @@ async function refresh() {
   const chip = $("registry-chip");
   chip.title = state.registrar || "";
   const auto = state.registrar_source === "discovered" ? " (auto)" : "";
+  const where = registryHost(state.registrar);
   if (!state.registrar) {
     setChip(chip, "warn", state.auto_registrar
       ? "discovering registry…" : "no registry configured");
   } else if (state.registry_ok) {
-    setChip(chip, "ok", "registry connected" + auto);
+    setChip(chip, "ok", "registry " + where + auto);
   } else {
     setChip(chip, "err",
-      "registry " + (state.registry_error || "unreachable") + auto);
+      "registry " + where + auto + " — " + (state.registry_error || "unreachable"));
   }
   $("sap-chip").textContent = "SAP: " + state.sap_packets;
 
@@ -80,6 +81,11 @@ async function refresh() {
   renderLawo(state.lawo || { devices: [] });
   renderCymatic(state.cymatic || { devices: [] });
   $("log").textContent = state.log.slice().reverse().join("\n");
+}
+
+// "registrar1.office.int:8010" out of the Registration API URL
+function registryHost(url) {
+  try { return new URL(url).host; } catch { return url || ""; }
 }
 
 function setChip(el, cls, text) {
@@ -113,9 +119,10 @@ function renderDante(dante) {
   const devices = dante.devices || [];
   const receivers = dante.receivers || [];
   window._lastDevices = devices;
-  $("empty-dante").hidden = devices.length > 0 || receivers.length > 0;
+  $("empty-dante").hidden = devices.length > 0 || receivers.length > 0
+    || (dante.unanswered || []).length > 0;
 
-  const sig = JSON.stringify([devices, receivers,
+  const sig = JSON.stringify([devices, receivers, dante.unanswered || [],
     (window._lastStreams || []).map((s) => [s.hash, s.name, s.mcast, s.src_ip,
       s.registered, s.external, s.stale, s.signal])]);
   if (sig === lastDanteSig) {
@@ -132,9 +139,19 @@ function renderDante(dante) {
   const rxByIp = {};
   for (const r of receivers) (rxByIp[r.dante_device_ip] ||= []).push(r);
 
+  // Devices that reach us over DNS discovery but cannot be controlled.
+  $("dante-notices").innerHTML = (dante.unanswered || []).map((u) =>
+    `<div class="notice"><span class="mono">${esc(u.ip)}</span> announces itself but ` +
+    (u.reason === "refused"
+      ? "refuses control: its UDP port 4440 is closed. A device enrolled in a " +
+        "Dante Domain does that — remove it from the domain to use it here."
+      : "does not answer on UDP 4440. Check routing and firewall from this " +
+        "host to the device.") + "</div>").join("");
+
   const dl = $("device-ips");
   dl.innerHTML = "";
   for (const d of devices) {
+    if (!d.aes67_enabled) continue;       // receivers need AES67 mode
     const o = document.createElement("option");
     o.value = d.ip; o.label = d.name; dl.appendChild(o);
   }
@@ -190,10 +207,12 @@ function deviceCard(d, senders, receivers) {
 
   const txRows = senders.length
     ? `<table><tbody>${senders.map((s) => senderRow(s, false)).join("")}</tbody></table>`
-    : `<div class="lane-empty">no transmitted flows</div>`;
+    : `<div class="lane-empty">${d.aes67_enabled ? "no transmitted flows"
+        : "none — senders need AES67 mode"}</div>`;
   const rxRows = receivers.length
     ? `<table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>`
-    : `<div class="lane-empty">no receivers — add one with “+ Add RX”</div>`;
+    : `<div class="lane-empty">${d.aes67_enabled ? "no receivers — add one with “+ Add RX”"
+        : "none — receivers need AES67 mode"}</div>`;
 
   card.innerHTML = `
     <div class="device-head">
@@ -223,10 +242,10 @@ function deviceCard(d, senders, receivers) {
           title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
         <button class="icon" data-devrefresh="${esc(d.ip)}"
           title="Ask this device again now (status, flows, AES67)">&#8635;</button>
-        <button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
+        ${d.aes67_enabled ? `<button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device">+ Create TX</button>
         <button class="icon" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
-          title="Add an NMOS receiver on this device">+ Add RX</button>
+          title="Add an NMOS receiver on this device">+ Add RX</button>` : ""}
         ${d.manual ? `<button class="icon" data-devdel="${esc(d.ip)}"
           title="Remove this manually added device">&#10005;</button>` : ""}
       </div>

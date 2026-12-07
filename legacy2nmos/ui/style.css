@@ -156,6 +156,17 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 }
 #lawo-list, #cymatic-list { display: flex; flex-direction: column; gap: 14px; }
 
+/* a device that cannot be shown as a card, and why */
+.notice {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid #d39a00;
+}
+.notice .mono { font-family: var(--mono); font-weight: 600; }
+
 .device-card {
   border: 1px solid var(--dark);
   background: var(--bg-panel);

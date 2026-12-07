@@ -676,6 +676,18 @@ def parse_aes67_mode(resp):
     return None
 
 
+def parse_aes67_absent(resp):
+    """True when the device itself reports that it has no AES67 mode: code
+    0x0063 = 0 (QSC Core, Dante Virtual Soundcard). This comes by unicast, so
+    it also holds for devices in another subnet. Value 1 stays ambiguous: a
+    device with AES67 switched off reports it, and so does an AVIO analog out
+    that offers no AES67 mode at all."""
+    for code, value in _info_pairs(resp):
+        if code == 0x0063:
+            return value == 0
+    return False
+
+
 # -- AES67 running state (conmon) --------------------------------------------
 # Probe: settings packet op 073a 1006 with sequence 0x1007 to UDP 8700. The
 # device answers on the notification group (224.0.0.231:8702) with message type
@@ -745,10 +757,34 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
         "rx": rx,
         "sample_rate": parse_sample_rate(ask(build_arc_query(0x1100, 0x54))) or 0,
         "aes67": parse_aes67_mode(info),
+        "aes67_absent": parse_aes67_absent(info),
         "mcast_prefix": parse_aes67_prefix(info) if info else None,
         # TX flows as the device itself reports them (None = it cannot be asked)
         "flows": list_flows(device_ip, timeout=min(timeout, 0.5)) if tx_count else {},
     }
+
+
+def control_port_state(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
+    """Why a device does not answer the control query:
+    'open'    — it does answer,
+    'refused' — it rejects the packet with ICMP port unreachable: nothing
+                listens on its control port. A device enrolled in a Dante
+                Domain closes UDP 4440/8700/8800 this way (seen on an AVIO
+                enrolled in a Domain Manager, noreach capture 2026-12-07),
+    'silent'  — nothing comes back at all (no route, firewall, device off)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((device_ip, port))     # connected: the ICMP error reaches us
+        s.send(build_arc_query(0x1002, 0x51))
+        s.recv(4096)
+        return "open"
+    except ConnectionRefusedError:
+        return "refused"
+    except (socket.timeout, OSError):
+        return "silent"
+    finally:
+        s.close()
 
 
 def _send_to(device_ip: str, port: int, pkt: bytes, timeout: float):

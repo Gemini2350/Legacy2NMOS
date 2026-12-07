@@ -48,6 +48,7 @@ class ReceiverManager:
         self.state = {}       # nmos_id -> state dict
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
+        self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
         for r in config["receivers"]:
@@ -257,6 +258,7 @@ class ReceiverManager:
         from . import dante
         found = {d.ip for d in devices}
         names = {d.name for d in devices}
+        unanswered = {}
         for ip in dante.announced_devices():
             if ip in found:
                 continue
@@ -265,13 +267,29 @@ class ReceiverManager:
             except Exception as e:  # noqa: BLE001
                 self.log(f"Announced device {ip} query failed: {e}")
                 continue
+            if dev is None:
+                # It reaches us but cannot be asked: say why instead of
+                # silently leaving it out.
+                why = dante.control_port_state(ip)
+                if why != "open":
+                    unanswered[ip] = why
+                continue
             # A multi-homed device announces from an address mDNS did not pick.
-            if dev is None or dev.name in names:
+            if dev.name in names:
                 continue
             devices.append(dev)
             found.add(ip)
             names.add(dev.name)
+        for ip, why in unanswered.items():
+            if self.unanswered.get(ip) != why:
+                self.log(f"Dante device {ip} announces itself but "
+                         + ("refuses control: UDP 4440 is closed (port unreachable). "
+                            "A device enrolled in a Dante Domain does that"
+                            if why == "refused" else
+                            "does not answer on UDP 4440 (no reply at all — "
+                            "routing or firewall towards the device)"))
         with self.lock:
+            self.unanswered = unanswered
             self.devices = devices
             self.devices_updated = time.time()
         self._update_stream_health()
@@ -404,6 +422,8 @@ class ReceiverManager:
                 "receivers": receivers,
                 "devices": devices,
                 "devices_updated": self.devices_updated,
+                "unanswered": [{"ip": ip, "reason": why}
+                               for ip, why in sorted(self.unanswered.items())],
             }
 
 

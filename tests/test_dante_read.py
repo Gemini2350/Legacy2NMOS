@@ -103,6 +103,12 @@ def test_aes67_mode_and_prefix():
     assert dante.parse_aes67_mode(INFO_AVIO) is True
     assert dante.parse_aes67_mode(INFO_AES67_OFF) is False
     assert dante.parse_aes67_mode(INFO_NO_AES67) is None
+    # "no AES67 mode at all" is told by the device itself (value 0) ...
+    assert dante.parse_aes67_absent(INFO_NO_AES67) is True
+    # ... while "off" (value 1) and "on" (3) say nothing about that
+    assert dante.parse_aes67_absent(INFO_AES67_OFF) is False
+    assert dante.parse_aes67_absent(INFO_AVIO) is False
+    assert dante.parse_aes67_absent(b"") is False
     assert dante.parse_aes67_prefix(INFO_AVIO) == 69
 
 
@@ -146,6 +152,9 @@ def test_device_from_query_result():
         # support is unknown there, not "no"
         remote = _device("10.0.0.9", dict(info, aes67=mode), manual=True)
         assert remote.aes67_supported is None and not remote.aes67_enabled
+    # ... unless the device itself says it has no AES67 mode (unicast answer)
+    remote = _device("10.0.0.9", dict(info, aes67=None, aes67_absent=True), manual=True)
+    assert remote.aes67_supported is False
     # Answered the probe with "off" (neither running nor configured) -> the
     # device has the feature and can be switched on.
     dante.AES67_STATE["10.0.0.9"] = 0x00
@@ -229,3 +238,29 @@ def test_heartbeat_levels():
     assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO, 0, 0) is None      # counts unknown
     assert dante.parse_heartbeat_levels(b"\xff\xff" + HEARTBEAT_AVIO[2:], 2, 2) is None
     assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO[:100], 2, 2) is None
+
+
+def test_control_port_state():
+    """Why a device does not answer: closed port (ICMP), silence, or it answers."""
+    import socket
+    import threading
+    # nothing listens -> the OS rejects the packet with "port unreachable"
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    closed = probe.getsockname()[1]
+    probe.close()
+    assert dante.control_port_state("127.0.0.1", closed, timeout=0.5) == "refused"
+    # a socket that never answers
+    mute = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    mute.bind(("127.0.0.1", 0))
+    assert dante.control_port_state("127.0.0.1", mute.getsockname()[1], timeout=0.3) == "silent"
+    # a device that answers
+    def answer():
+        for _ in range(2):          # the unanswered packet from above, then ours
+            data, addr = mute.recvfrom(100)
+            mute.sendto(data, addr)
+    t = threading.Thread(target=answer)
+    t.start()
+    assert dante.control_port_state("127.0.0.1", mute.getsockname()[1], timeout=1.0) == "open"
+    t.join()
+    mute.close()

@@ -243,3 +243,22 @@ def test_rename_receiver_persists_and_reaches_the_registry(registered_engine):
     assert e.rename_receiver(rx.nmos_id, "   ") is False
     assert e.rename_receiver("nope", "X") is False
     assert e.receivers.get(rx.nmos_id).label == "Studio A RX"
+
+
+# ---- no senders / receivers on a device that is not in AES67 mode
+
+def test_no_receiver_or_tx_on_non_aes67_device(engine, monkeypatch):
+    from legacy2nmos import dante
+    engine.receivers.devices = [dev("10.0.0.7", "Plain", aes67_enabled=False),
+                                dev("10.0.0.8", "Good")]
+    sent = []
+    monkeypatch.setattr(dante, "create_tx_flow",
+                        lambda *a, **k: sent.append(a) or (True, "aes67"))
+    with pytest.raises(ValueError, match="not in AES67 mode"):
+        engine.add_receiver("x", "10.0.0.7", 1, 2)
+    ok, msg = engine.create_tx_flow("10.0.0.7", [1, 2], "239.69.1.1")
+    assert not ok and "not in AES67 mode" in msg and sent == []
+    assert not engine.receivers.receivers          # nothing was stored
+    # an AES67 device, and one that is not in the scan (cannot be judged): fine
+    assert engine._aes67_block("10.0.0.8") == "" and engine._aes67_block("10.9.9.9") == ""
+    assert engine.add_receiver("y", "10.0.0.8", 1, 2).dante_device_ip == "10.0.0.8"
