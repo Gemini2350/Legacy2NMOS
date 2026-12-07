@@ -172,7 +172,6 @@ class Engine:
         if not self.config["dante_enabled"]:
             self._log("Dante discovery disabled in settings")
         elif self.receivers.scan_available() or self.config["manual_devices"]:
-            self.receivers.remember_known_devices()
             self._spawn(self._device_scan_loop, "dantescan")
             self._spawn(self._dante_notify_loop, "dantenotify")
             self.metering.start()

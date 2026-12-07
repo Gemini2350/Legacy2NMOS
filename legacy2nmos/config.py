@@ -23,7 +23,6 @@ DEFAULTS = {
     "device_scan_interval": 60,
     "registry_recheck_interval": 300,  # re-check SAP streams vs registry (s)
     "manual_devices": [],        # device IPs to query by unicast (cross-subnet)
-    "dns_devices": [],           # devices found via DNS discovery, kept over restarts
     "lawo_devices": [],          # Lawo devices controlled over Ember+
     "cymatic_devices": [],       # Cymatic/Archwave devices (HTTP+JSON)
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)

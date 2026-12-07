@@ -324,31 +324,3 @@ def test_two_restarts_do_not_interleave(engine, monkeypatch):
     for t in threads:
         t.join(3)
     assert order == ["stop", "start", "stop", "start"]
-
-
-def test_known_device_addresses_are_asked_again_after_a_restart(tmp_path, monkeypatch):
-    from legacy2nmos import dante
-    from legacy2nmos.receivers import ReceiverManager
-    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
-    dante.ANNOUNCED.clear()
-    dante.ANSWERED.clear()
-    cfg = Config({"auto_registrar": False,
-                  "dns_devices": ["192.168.97.196"],
-                  "auto_done_rx": ["192.168.97.117", "AVIO-aabbcc"],     # ip key and host key
-                  "auto_done_tx": ["192.168.97.117"],
-                  "flow_channels": {"192.168.97.144|239.69.1.1:5004": [1, 2]},
-                  "receivers": [{"label": "RX", "dante_device_ip": "192.168.97.148",
-                                 "dante_base_channel": 1, "channels": 2, "nmos_id": "r1"}]})
-    try:
-        ReceiverManager(cfg, lambda m: None)
-        assert dante.announced_devices() == ["192.168.97.117", "192.168.97.144",
-                                             "192.168.97.148", "192.168.97.196"]
-        assert not dante.announcing_now("192.168.97.117")     # asked quietly, no notice
-        # with DNS discovery switched off nothing is remembered
-        dante.ANSWERED.clear()
-        cfg["dns_discovery"] = False
-        ReceiverManager(cfg, lambda m: None)
-        assert dante.announced_devices() == []
-    finally:
-        dante.ANNOUNCED.clear()
-        dante.ANSWERED.clear()

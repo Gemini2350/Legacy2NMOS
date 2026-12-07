@@ -303,9 +303,11 @@ Paket an UDP 8000. Aber nur einige Minuten lang (gemessen 2026-12-07 am
 Produktiv-Gateway: rund fuenfeinhalb Minuten nach dem Aufloesen des Eintrags,
 danach Stille). Die Meldung ist also der Fund, kein Lebenszeichen: Das Gateway
 behaelt ein einmal gemeldetes Geraet, solange es die ARC-Abfrage beantwortet
-(`dante.note_alive`, bis 24 h ohne Antwort), und merkt es sich ueber Neustarts
-(`dns_devices` in der Konfiguration). Frueher wurde es 5 Minuten nach der
-letzten Meldung gestrichen — die Geraete "kamen und gingen".
+(`dante.note_alive`), und vergisst es 5 Minuten nach der letzten Meldung oder
+Antwort. Gespeichert wird nichts (bewusste Entscheidung, 2026-12-07): Die
+Erkennung laeuft allein ueber diese Meldungen; nach einem Neustart des Gateways
+ist ein Geraet wieder da, sobald es sich das naechste Mal meldet. Wer ein Geraet
+fest haben will, traegt es mit "+ Add device" ein.
 
 `1001 <len:2> <4 B> <Geraete-ID: 8 B> …` (148 B AVIO, 156 B QSC Core)
 

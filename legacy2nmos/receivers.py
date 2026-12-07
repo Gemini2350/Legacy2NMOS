@@ -57,7 +57,6 @@ class ReceiverManager:
             rx = ReceiverMap(**r)
             self.receivers[rx.nmos_id] = rx
             self.state[rx.nmos_id] = _fresh_state()
-        self.remember_known_devices()
 
     # ------------------------------------------------------------- config
 
@@ -245,28 +244,6 @@ class ReceiverManager:
 
     # ------------------------------------------------------------- devices
 
-    def remember_known_devices(self):
-        """Addresses of devices in other subnets the configuration already
-        knows: found via DNS discovery before, or a receiver, default flow or
-        TX flow was set up on them. They are asked again right away — a device
-        announces itself only now and then, and must not vanish with a restart."""
-        if not self.config["dns_discovery"]:
-            return
-        import ipaddress
-        from . import dante
-        known = set(self.config["dns_devices"])
-        known |= {r.dante_device_ip for r in self.receivers.values()}
-        known |= set(self.config["auto_done_rx"]) | set(self.config["auto_done_tx"])
-        known |= {key.split("|")[0] for key in self.config["flow_channels"]}
-        addresses = []
-        for ip in known:
-            try:
-                ipaddress.IPv4Address(ip)        # the lists also hold host names
-            except ValueError:
-                continue
-            addresses.append(ip)
-        dante.remember_announced(sorted(addresses))
-
     def refresh_devices(self):
         try:
             from .dante_devices import (discover_aes67_devices, query_manual_device,
@@ -293,12 +270,9 @@ class ReceiverManager:
         for ip in known:
             if ip in found:
                 continue
-            # Devices announce themselves only for a few minutes. One that
-            # reported in earlier is kept by asking it; if it is silent now,
-            # a single short query per scan is enough.
+            # Devices announce themselves only for a few minutes; after that
+            # one is kept for as long as it answers.
             announcing = dante.announcing_now(ip)
-            if not announcing and dante.control_port_state(ip, timeout=0.5) != "open":
-                continue
             try:
                 dev = query_announced_device(ip)
             except Exception as e:  # noqa: BLE001
@@ -326,9 +300,6 @@ class ReceiverManager:
                             if why == "refused" else
                             "does not answer on UDP 4440 (no reply at all — "
                             "routing or firewall towards the device)"))
-        if self.config["dns_discovery"] and self.config["dns_devices"] != known:
-            self.config["dns_devices"] = known       # found again after a restart
-            self.config.save()
         with self.lock:
             self.unanswered = unanswered
             self.devices = devices
