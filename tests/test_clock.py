@@ -224,3 +224,18 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         ch.stop()
         control.close()
         settings.close()
+
+
+def test_dante_keyword_is_dropped_from_served_sdp():
+    from legacy2nmos.sdp import without_dante_keyword
+    # as a Neutrik NA2 reports its flow
+    sdp = ("v=0\r\no=- 12797698104 12797698108 IN IP4 192.168.97.148\r\ns=Loop-In : 16\r\n"
+           "c=IN IP4 239.64.60.7/32\r\nt=0 0\r\na=keywds:Dante\r\na=recvonly\r\n"
+           "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+    out = without_dante_keyword(sdp)
+    assert "keywds" not in out and out == sdp.replace("a=keywds:Dante\r\n", "")
+    # other keywords stay, an SDP without the mark is untouched
+    assert without_dante_keyword("a=keywds:studio Dante main\n") == "a=keywds:studio main\n"
+    assert without_dante_keyword("a=keywds:studio, main\r\n") == "a=keywds:studio, main\r\n"
+    plain = sdp.replace("a=keywds:Dante\r\n", "")
+    assert without_dante_keyword(plain) == plain

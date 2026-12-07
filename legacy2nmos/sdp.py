@@ -35,6 +35,27 @@ def parse_sdp(sdp):
     return data
 
 
+def without_dante_keyword(sdp):
+    """The SDP as the gateway hands it out: without Dante's own mark.
+
+    A Dante device writes `a=keywds:Dante` into the SDP of its AES67 flows, and
+    Dante devices do not accept an SDP carrying it (the mark tells them the
+    stream comes from a Dante device). The stream itself is plain AES67, so the
+    gateway drops the keyword from every SDP it serves. Other keywords stay."""
+    out = []
+    for line in sdp.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        if body.lower().startswith("a=keywds:"):
+            words = [w for w in re.split(r"[,\s]+", body[len("a=keywds:"):]) if w]
+            kept = [w for w in words if w.lower() != "dante"]
+            if len(kept) != len(words):
+                if not kept:
+                    continue
+                line = "a=keywds:" + " ".join(kept) + line[len(body):]
+        out.append(line)
+    return "".join(out)
+
+
 def build_match_key(parsed):
     """Key used to detect senders already present in the registry."""
     ip = parsed.get("ip")

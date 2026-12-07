@@ -262,3 +262,15 @@ def test_no_receiver_or_tx_on_non_aes67_device(engine, monkeypatch):
     # an AES67 device, and one that is not in the scan (cannot be judged): fine
     assert engine._aes67_block("10.0.0.8") == "" and engine._aes67_block("10.9.9.9") == ""
     assert engine.add_receiver("y", "10.0.0.8", 1, 2).dante_device_ip == "10.0.0.8"
+
+
+def test_served_sdp_has_no_dante_keyword(engine):
+    """What a controller fetches (transport file, manifest, SDP view) carries no
+    `a=keywds:Dante`; the SDP as the device reported it is kept as it is."""
+    raw = ("v=0\r\no=- 1 2 IN IP4 10.0.0.5\r\ns=X\r\nc=IN IP4 239.69.1.1/32\r\nt=0 0\r\n"
+           "a=keywds:Dante\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+    engine.streams["h1"] = {"sdp": raw, "sender_id": "s1"}
+    for served in (engine.sender_sdp("s1"), engine.get_sdp("h1")):
+        assert "keywds" not in served and "a=rtpmap:97 L24/48000/2" in served
+    assert engine.streams["h1"]["sdp"] == raw
+    assert engine.sender_sdp("nope") is None and engine.get_sdp("nope") is None

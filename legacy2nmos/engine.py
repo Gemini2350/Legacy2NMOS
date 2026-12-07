@@ -10,7 +10,7 @@ from collections import deque
 import requests
 
 from .receivers import ReceiverManager
-from .sdp import parse_sdp, parse_sap, build_match_key, format_string
+from .sdp import parse_sdp, parse_sap, build_match_key, format_string, without_dante_keyword
 
 HB_INTERVAL = 5
 QUERY_CACHE_TTL = 10
@@ -297,9 +297,10 @@ class Engine:
             self._sender_lookups.discard(sender_id)
 
     def get_sdp(self, h):
+        """The SDP of a stream as controllers get it (see sender_sdp)."""
         with self.lock:
             s = self.streams.get(h)
-            return s["sdp"] if s else None
+            return without_dante_keyword(s["sdp"]) if s else None
 
     def add_manual_sdp(self, sdp):
         sdp = sdp.replace("\r\n", "\n").strip() + "\n"
@@ -426,7 +427,7 @@ class Engine:
         with self.lock:
             for s in self.streams.values():
                 if s["sender_id"] == sender_id:
-                    return s["sdp"]
+                    return without_dante_keyword(s["sdp"])
         return None
 
     def connection_active(self, sender_id):

@@ -368,6 +368,7 @@ class ReceiverManager:
                 d.clock_role = dante.PTP_PORT_STATES.get(clock["port_state"], "") if clock else ""
                 d.clock_gm = clock["grandmaster_id"] if clock else ""
                 d.clock_parent = clock["parent_id"] if clock else ""
+                d.clock_domain = clock["domain"] if clock else None
                 by_ip[d.ip] = d
             for rid, rx in self.receivers.items():
                 dev = by_ip.get(rx.dante_device_ip)

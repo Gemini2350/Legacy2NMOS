@@ -424,3 +424,11 @@ Korrektur: TX-Flows sind NICHT an den AES67-Prefix gebunden — ein Neutrik send
 bei Prefix 66 auf 239.64.60.7 und kuendigt das per SAP an. Der Prefix regelt nur,
 was ein Geraet EMPFANGEN kann. Beim Verschieben eines Flows per IS-05 wird der
 Prefix deshalb nicht mehr angefasst.
+
+## `a=keywds:Dante` im SDP
+
+Ein Dante-Geraet schreibt `a=keywds:Dante` in das SDP seiner AES67-Flows
+(Neutrik NA2, per `0x2204` gelesen). Dante-Geraete nehmen ein SDP mit diesem
+Merkmal nicht an. Das Gateway laesst die Zeile deshalb in jedem SDP weg, das es
+ausliefert (IS-05-Transportfile, Manifest, SDP-Ansicht) — `sdp.without_dante_keyword`.
+Intern bleibt das SDP so, wie das Geraet es meldet.
