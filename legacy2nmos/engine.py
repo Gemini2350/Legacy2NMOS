@@ -70,6 +70,9 @@ class Engine:
         # the flow is re-created. Cleared on re-create, not persisted.
         self.suppressed = set()
         self.log = deque(maxlen=300)
+        self._lifecycle = threading.RLock()   # start / stop / restart, one at a time
+        self._generation = 0                  # counts stops; see `running`
+        self._thread = threading.local()
         self.running = False
         self.registry_ok = False
         self.registry_error = ""
@@ -117,7 +120,36 @@ class Engine:
     # ------------------------------------------------------------------
     # lifecycle
 
+    @property
+    def running(self):
+        """True while the engine runs — for the caller's own run of it. A
+        worker thread belongs to the start() that created it: once the engine
+        was stopped, that thread sees False for good, even if the engine has
+        been started again before the thread noticed the stop. Without this a
+        slow thread (a device scan takes seconds) survived a quick restart and
+        ran next to its replacement."""
+        return self._running and \
+            getattr(self._thread, "generation", self._generation) == self._generation
+
+    @running.setter
+    def running(self, value):
+        self._running = bool(value)
+
+    def _spawn(self, target, name):
+        generation = self._generation
+
+        def run():
+            self._thread.generation = generation
+            target()
+        t = threading.Thread(target=run, daemon=True, name=name)
+        self._threads.append(t)
+        t.start()
+
     def start(self):
+        with self._lifecycle:
+            self._start()
+
+    def _start(self):
         with self.lock:
             if self.running:
                 return
@@ -129,48 +161,47 @@ class Engine:
         self._receivers_synced = False
         for sdp in self.config["manual_sdps"]:
             self._ingest(sdp, origin="manual")
-        t2 = threading.Thread(target=self._maintenance_loop, daemon=True, name="maint")
-        self._threads = [t2]
-        t2.start()
+        self._threads = []
+        self._spawn(self._maintenance_loop, "maint")
         # SAP discovery (listener) — optional, can be turned off in settings.
         if self.config["sap_enabled"]:
-            t1 = threading.Thread(target=self._sap_loop, daemon=True, name="sap")
-            self._threads.append(t1)
-            t1.start()
+            self._spawn(self._sap_loop, "sap")
         else:
             self._log("SAP discovery disabled in settings")
         # Dante device scan (mDNS / manual cross-subnet) — optional.
         if not self.config["dante_enabled"]:
             self._log("Dante discovery disabled in settings")
         elif self.receivers.scan_available() or self.config["manual_devices"]:
-            t3 = threading.Thread(target=self._device_scan_loop, daemon=True,
-                                  name="dantescan")
-            self._threads.append(t3)
-            t3.start()
-            t4 = threading.Thread(target=self._dante_notify_loop, daemon=True,
-                                  name="dantenotify")
-            self._threads.append(t4)
-            t4.start()
+            self.receivers.remember_known_devices()
+            self._spawn(self._device_scan_loop, "dantescan")
+            self._spawn(self._dante_notify_loop, "dantenotify")
             self.metering.start()
             self.status.start()
             if self.config["dns_discovery"]:
-                t5 = threading.Thread(target=self._announce_listen_loop, daemon=True,
-                                      name="danteannounce")
-                self._threads.append(t5)
-                t5.start()
+                self._spawn(self._announce_listen_loop, "danteannounce")
         self._log("Engine started")
 
     def stop(self):
-        with self.lock:
-            self.running = False
-        for t in self._threads:
-            t.join(timeout=3)
-        self._threads = []
-        self.metering.stop()
-        self.status.stop()
-        self._log("Engine stopped")
+        with self._lifecycle:
+            with self.lock:
+                self.running = False
+                self._generation += 1      # the threads of this run are done for
+            for t in self._threads:
+                t.join(timeout=3)
+            self._threads = []
+            self.metering.stop()
+            self.status.stop()
+            self._log("Engine stopped")
 
     def restart(self):
+        # One restart at a time: two "Save" requests two seconds apart used to
+        # interleave — the second one's stop() shut down metering and the
+        # status channel of the engine the first had just started, and its own
+        # start() then found the engine "already running".
+        with self._lifecycle:
+            self._restart()
+
+    def _restart(self):
         self.stop()
         self._cached_ip = None   # re-resolve (interface_ip may have changed)
         with self.lock:

@@ -274,3 +274,81 @@ def test_served_sdp_has_no_dante_keyword(engine):
         assert "keywds" not in served and "a=rtpmap:97 L24/48000/2" in served
     assert engine.streams["h1"]["sdp"] == raw
     assert engine.sender_sdp("nope") is None and engine.get_sdp("nope") is None
+
+
+# ---- lifecycle: quick restarts
+
+def test_worker_of_an_earlier_run_ends_even_if_restarted_meanwhile(engine):
+    """A thread that is slow to notice the stop (a device scan takes seconds)
+    must not carry on when the engine has been started again in the meantime."""
+    import threading
+    look, seen = threading.Event(), []
+
+    def worker():
+        look.wait(2)
+        seen.append(engine.running)
+    engine.running = True
+    engine._threads = []
+    engine._spawn(worker, "old-run")
+    with engine.lock:                 # what stop() does ...
+        engine.running = False
+        engine._generation += 1
+    engine.running = True             # ... and a start() right after
+    look.set()
+    engine._threads[0].join(2)
+    assert seen == [False]            # the old worker is told to end
+    assert engine.running is True     # everyone else sees the engine running
+    again = []
+    engine._threads = []
+    engine._spawn(lambda: again.append(engine.running), "new-run")
+    engine._threads[0].join(2)
+    assert again == [True]
+
+
+def test_two_restarts_do_not_interleave(engine, monkeypatch):
+    """Two "Save" requests two seconds apart: the second stop() used to hit the
+    engine the first restart had just started, and its start() did nothing."""
+    import threading
+    import time as _time
+    order = []
+
+    def fake_stop():
+        order.append("stop")
+        _time.sleep(0.15)
+    monkeypatch.setattr(engine, "stop", fake_stop)
+    monkeypatch.setattr(engine, "_start", lambda: (order.append("start"), _time.sleep(0.05)))
+    threads = [threading.Thread(target=engine.restart) for _ in range(2)]
+    for t in threads:
+        t.start()
+        _time.sleep(0.02)
+    for t in threads:
+        t.join(3)
+    assert order == ["stop", "start", "stop", "start"]
+
+
+def test_known_device_addresses_are_asked_again_after_a_restart(tmp_path, monkeypatch):
+    from legacy2nmos import dante
+    from legacy2nmos.receivers import ReceiverManager
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+    cfg = Config({"auto_registrar": False,
+                  "dns_devices": ["192.168.97.196"],
+                  "auto_done_rx": ["192.168.97.117", "AVIO-aabbcc"],     # ip key and host key
+                  "auto_done_tx": ["192.168.97.117"],
+                  "flow_channels": {"192.168.97.144|239.69.1.1:5004": [1, 2]},
+                  "receivers": [{"label": "RX", "dante_device_ip": "192.168.97.148",
+                                 "dante_base_channel": 1, "channels": 2, "nmos_id": "r1"}]})
+    try:
+        ReceiverManager(cfg, lambda m: None)
+        assert dante.announced_devices() == ["192.168.97.117", "192.168.97.144",
+                                             "192.168.97.148", "192.168.97.196"]
+        assert not dante.announcing_now("192.168.97.117")     # asked quietly, no notice
+        # with DNS discovery switched off nothing is remembered
+        dante.ANSWERED.clear()
+        cfg["dns_discovery"] = False
+        ReceiverManager(cfg, lambda m: None)
+        assert dante.announced_devices() == []
+    finally:
+        dante.ANNOUNCED.clear()
+        dante.ANSWERED.clear()
