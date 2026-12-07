@@ -69,11 +69,11 @@ MANAGED = H(    # same message inside a Dante Domain Manager session, domain set
 
 @pytest.fixture(autouse=True)
 def clean():
-    dante.CLOCK_STATUS.clear()
-    dante.AES67_STATE.clear()
+    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE):
+        table.clear()
     yield
-    dante.CLOCK_STATUS.clear()
-    dante.AES67_STATE.clear()
+    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE):
+        table.clear()
 
 
 def test_clock_status_through_a_boot():
@@ -135,9 +135,12 @@ def test_remote_device_without_aes67_is_told_apart_once_status_arrives():
             "sample_rate": 48000, "aes67": False, "aes67_absent": False, "mcast_prefix": 69}
     # other subnet, nothing heard from the device yet: unknown
     assert _device("10.0.0.9", info, manual=True).aes67_supported is None
-    # its clock status reached us (unicast status channel) and it stayed silent
-    # on the AES67 probe: no AES67 mode
+    # its clock status has just reached us (unicast status channel): the answer
+    # to the AES67 probe may still be on its way
     dante.note_clock("10.0.0.9", LOCKED_AVIO)
+    assert _device("10.0.0.9", info, manual=True).aes67_supported is None
+    # ... two seconds later it has stayed silent on the AES67 probe: no AES67 mode
+    dante.CLOCK_FIRST["10.0.0.9"] -= 2.5
     assert _device("10.0.0.9", info, manual=True).aes67_supported is False
     # it answered the AES67 probe with "off": has the mode, can be switched on
     dante.AES67_STATE["10.0.0.9"] = 0x00
@@ -391,3 +394,29 @@ def test_held_back_status_is_reported_by_itself(tmp_path, monkeypatch):
     while mon.props[(3, 1)] != is12.UNHEALTHY and time.time() < end:
         time.sleep(0.05)
     assert mon.props[(3, 1)] == is12.UNHEALTHY and mon.next_check is None
+
+
+def test_aes67_question_mark_is_settled_without_waiting_for_a_scan(tmp_path, monkeypatch):
+    """A device in another subnet starts as "AES67 ?". As soon as its status
+    reaches us and it has not answered the AES67 probe, the card says
+    "no AES67" (and offers no Enable button) — with the next clock message,
+    not the next scan."""
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), lambda m: None)
+    plain = DanteDevice(name="AvioNeu", ip="192.168.97.196", aes67_enabled=False,
+                        reachable=True, via_dns=True, aes67_supported=None)
+    capable = DanteDevice(name="AVIO-USBC", ip="192.168.97.144", aes67_enabled=False,
+                          reachable=True, via_dns=True, aes67_supported=None)
+    rm.devices = [plain, capable]
+    rm.update_clock()
+    assert plain.aes67_supported is None                       # nothing heard yet
+    for d in rm.devices:
+        dante.note_clock(d.ip, LOCKED_AVIO)
+    dante.AES67_STATE[capable.ip] = 0x00                       # answered: has the mode, off
+    rm.update_clock()
+    assert plain.aes67_supported is None                       # too early to tell
+    for ip in list(dante.CLOCK_FIRST):
+        dante.CLOCK_FIRST[ip] -= 2.5
+    rm.update_clock()
+    assert plain.aes67_supported is False
+    assert capable.aes67_supported is None       # left to the rescan its answer triggers

@@ -360,6 +360,13 @@ class ReceiverManager:
                 d.clock_gm = clock["grandmaster_id"] if clock else ""
                 d.clock_parent = clock["parent_id"] if clock else ""
                 d.clock_domain = clock["domain"] if clock else None
+                # "AES67 ?" is settled as soon as the device's status reaches
+                # us and it has stayed silent on the AES67 probe — no need to
+                # wait for the next scan.
+                if (d.reachable and d.aes67_supported is None
+                        and dante.aes67_state(d.ip)[1] is None
+                        and dante.status_reaches_us(d.ip)):
+                    d.aes67_supported = False
                 by_ip[d.ip] = d
             for rid, rx in self.receivers.items():
                 dev = by_ip.get(rx.dante_device_ip)

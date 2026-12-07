@@ -179,7 +179,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         # subscription. Until then: unknown.
         aes67_supported=(True if info["aes67"] is True or configured is not None
                          else False if (info.get("aes67_absent") or not manual
-                                        or dante.clock_status(ip) is not None)
+                                        or dante.status_reaches_us(ip))
                          else None),
         host="" if manual else fallback_name,
         flows=info.get("flows"),

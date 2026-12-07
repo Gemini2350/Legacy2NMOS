@@ -763,7 +763,22 @@ def note_clock(source_ip: str, data: bytes) -> bool:
     if clock is None:
         return False
     CLOCK_STATUS[source_ip] = (time.time(), clock)
+    CLOCK_FIRST.setdefault(source_ip, time.time())
     return True
+
+
+CLOCK_FIRST: dict = {}       # device ip -> when its first clock status arrived
+
+
+def status_reaches_us(device_ip: str, settle: float = 2.0) -> bool:
+    """True once this device's status answers demonstrably reach us: a clock
+    status has arrived — and long enough ago that the answer to the AES67 probe
+    sent together with the clock request would be here as well. Then silence on
+    the AES67 probe means the device has no AES67 mode."""
+    import time
+    first = CLOCK_FIRST.get(device_ip)
+    return (first is not None and time.time() - first >= settle
+            and clock_status(device_ip) is not None)
 
 
 def clock_status(device_ip: str):
