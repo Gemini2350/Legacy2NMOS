@@ -167,8 +167,13 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         locked=bool(info["locked"]),
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
+        # on, or it answered the AES67 probe -> yes. The device says it has no
+        # AES67 mode -> no. Otherwise "no" in our subnet (it stayed silent on
+        # the probe) and unknown across subnets, where the probe's multicast
+        # answer cannot arrive.
         aes67_supported=(True if info["aes67"] is True or configured is not None
-                         else None if manual else False),
+                         else False if info.get("aes67_absent") or not manual
+                         else None),
         host="" if manual else fallback_name,
         flows=info.get("flows"),
         flows_at=time.time(),

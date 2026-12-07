@@ -216,7 +216,7 @@ ARC (proto `0x27ff`, Antwort-Status `0001` @8:10):
 | `0x1000` | TX-Anzahl u16 @12, RX-Anzahl u16 @14, Lock u16 @34 (!=0 = gesperrt) |
 | `0x3000` | RX-Kanaele, Request `27ff 0010 <txid> 3000 0000 0001 <start> 0000` (start = Seite*16+1). Records a 20 Byte ab Byte 12: +0 Nummer, +4 Offset Formatblock (= Ende der Records), +6 Offset TX-Kanalname, +8 Offset TX-Geraetename, +10 Offset RX-Name, +12 RX-Status, +14 Subscription-Status |
 | `0x1100` | Byte 10 = Anzahl (Code:2, Wert:2)-Paare ab Byte 12; Code `0x8020` zeigt auf die Samplerate (u32) |
-| `0x1100` proto `0x2809` | gleiche Paarliste; Code `0x0063` = AES67-Modus (3 = an, 1 = unterstuetzt aber aus), Prefix wie oben |
+| `0x1100` proto `0x2809` | gleiche Paarliste; Code `0x0063` = AES67-Modus (3 = an, 1 = aus oder nicht angeboten, 0 = kein AES67-Modus), Prefix wie oben |
 
 Lock-Bit und Paging (>16 RX-Kanaele) sind nur gegen den netaudio-Parser
 verifiziert, nicht an einem gesperrten bzw. grossen Geraet.
@@ -320,6 +320,37 @@ anlegen — sonst verlangt jeder Dante Controller einen Domain-Login.
 Was ueber Subnetzgrenzen nicht ankommt (Multicast): Aenderungs-Notifications,
 AVIO-Pegel im Heartbeat und die AES67-Zustandsantwort. Solche Geraete werden nur
 gepollt.
+
+### In einer Dante-Domain eingebuchte Geraete (noreach.pcapng, 2026-12-07)
+
+Ein AVIO Bluetooth, das bei einem echten Dante Domain Manager eingebucht war,
+meldete sich nach dem Umstellen des SRV-Eintrags zwar beim Gateway (UDP 8000,
+Paket `1001 0094 02…`), wies aber jede Steuerabfrage ab: ICMP "port unreachable"
+auf UDP 4440, 8700 und 8800 — aus dem eigenen Subnetz genauso wie aus dem
+fremden. Es ist also keine Routing- und keine Port-8000-Frage: Ein eingebuchtes
+Geraet schliesst seine offenen Steuerports. Nach dem Ausbuchen antwortete es
+sofort wieder.
+
+Das Gateway unterscheidet deshalb, warum ein gemeldetes Geraet nicht abfragbar
+ist (`dante.control_port_state`): `refused` (ICMP port unreachable, typisch
+Domain) oder `silent` (gar keine Antwort: Routing/Firewall), und zeigt das im
+Dante-Tab an, statt das Geraet stillschweigend wegzulassen.
+
+Der SRV-Eintrag hat TTL 3600: Die Geraete fragen ihn von sich aus regelmaessig
+neu ab, es kann nach einer Aenderung aber dauern, bis sie das neue Ziel nehmen.
+
+### AES67-Zustand per Unicast (Messung 2026-12-07)
+
+- "AES67 an" kommt per Unicast: ARC `0x1100`, Code `0x0063` = 3.
+- Code `0x0063` = 0 heisst "kein AES67-Modus vorhanden" (QSC Core, Dante Virtual
+  Soundcard) — auch das per Unicast, also ueber Subnetzgrenzen verwertbar
+  (`dante.parse_aes67_absent`).
+- Code `0x0063` = 1 bleibt zweideutig: AES67 ausgeschaltet, aber auch ein AVIO
+  Analog-Out ohne AES67-Modus meldet 1 (samt RTP-Port 5004 und Prefix-Block).
+- Die Zustandsantwort auf die Conmon-Probe (Typ `0x1007`, laeuft/konfiguriert)
+  schickt das Geraet ausschliesslich an 224.0.0.231:8702 — nichts per Unicast
+  an den Absender-Port (Neutrik NA2 geprueft). "Neustart noetig" und die
+  Unterscheidung bei Wert 1 gibt es deshalb nur im selben Subnetz.
 
 ## TX-Flows kommen vom Geraet, nicht aus SAP (2026-12-07)
 
