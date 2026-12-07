@@ -243,11 +243,19 @@ function receiverRow(r) {
       none: ["idle", "no status"], unknown: ["idle", "no status"] };
     const [cls, label] = fmap[r.stream_health] || fmap.unknown;
     const codes = (r.rx_status_codes || []).join(",");
-    flow = `<span title="Dante subscription codes: ${codes || "?"} `
-      + `(10=audio, 14=no audio, 0=none)">${badge(cls, label)}</span>`;
+    const flows = (r.rx_flow_codes || []).join(",");
+    flow = `<span title="Dante subscription status: ${codes || "?"} `
+      + `(10=audio, 14=no audio, 0=none) · rx status: ${flows || "?"}">`
+      + `${badge(cls, label)}</span>`;
   }
-  const sender = r.sender_id
-    ? `<div class="sub mono" title="connected sender">← ${esc(r.sender_id)}</div>` : "";
+  let sender = "";
+  if (r.sender_id) {
+    // show "stream · device" once resolved; the UUID stays in the tooltip
+    const who = r.sender_name
+      ? esc(r.sender_name) + (r.sender_device ? ` <span class="note">· ${esc(r.sender_device)}</span>` : "")
+      : `<span class="mono">${esc(r.sender_id)}</span>`;
+    sender = `<div class="sub" title="NMOS sender ${esc(r.sender_id)}">← ${who}</div>`;
+  }
   let lastCmd = "";
   if (r.last_result && r.last_result.length) {
     if (r.last_ack === true) lastCmd = badge("reg", "ACK ok");

@@ -1,6 +1,6 @@
 """Offline-Tests: SDP-Parsing und Dante-Uebersetzung gegen Capture-Werte."""
 from legacy2nmos import dante
-from legacy2nmos.dante_sdp import parse_aes67_sdp
+from legacy2nmos.dante_sdp import SdpParams, parse_aes67_sdp
 from legacy2nmos.translate import ReceiverMap, translate
 
 SDP = (
@@ -148,6 +148,24 @@ def test_set_name_packet_and_validation():
     for bad in ("", "-abc", "abc-", "a b", "x" * 32, "näme"):
         assert not dante.valid_device_name(bad)
     assert dante.valid_device_name("A") and dante.valid_device_name("x" * 31)
+
+
+def test_unsubscribe_and_ack_check():
+    # 0x3014 as acked live by AVIO and Neutrik (status dropped to 0).
+    assert dante.build_unsubscribe(1, 0x81).hex() == "27ff0010008130140000000100000001"
+    assert dante.build_unsubscribe(2, 0x82).hex() == "27ff0010008230140000000100000002"
+    assert dante.acked(bytes.fromhex("27ff000a008130140001"), 0x3014)
+    # Neutrik's answer to the AES67 bind: opcode echoed, but error 0x0030.
+    assert not dante.acked(bytes.fromhex("2809000a007134100030"), 0x3410)
+    assert dante.acked(bytes.fromhex("28090014008a3410000100000000000001000070"), 0x3410)
+    assert not dante.acked(None, 0x3014)
+
+
+def test_bind_is_optional_map_is_required():
+    rx = ReceiverMap(label="t", dante_device_ip="10.0.0.1", dante_base_channel=1, channels=2)
+    steps = translate(rx, SdpParams(multicast_ip="239.69.1.1", source_ip="10.0.0.2",
+                                    port=5004, channels=2))
+    assert [s["required"] for s in steps] == [False, False, True, True]
 
 
 def test_flow_id_from_name():

@@ -42,6 +42,9 @@ class DanteDevice:
     mcast_prefix: int = 0
     # rx channel number -> subscription status_code (RTP flow monitor)
     rx_status: dict = field(default_factory=dict)
+    # rx channel number -> rx status word (0x0101 seen with the flow present,
+    # 0x0100 with it gone) — shown for diagnosis, not yet used for the colour
+    rx_flow: dict = field(default_factory=dict)
     manual: bool = False      # added by IP (cross-subnet), not via mDNS
     reachable: bool = True    # answered the unicast control query
     locked: bool = False      # Dante device lock (blocks config changes)
@@ -120,6 +123,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         model=_model(model),
         mcast_prefix=info["mcast_prefix"] or 0,
         rx_status={r["number"]: r["status"] for r in info["rx"]},
+        rx_flow={r["number"]: r["rx_status"] for r in info["rx"]},
         manual=manual,
         reachable=True,
         locked=bool(info["locked"]),

@@ -229,3 +229,22 @@ Conmon (`224.0.0.231:8702`, nach "Audinate": Klasse:2, Typ:2):
   per Probe (Settings-Paket op `073a 1006`, Sequenz `0x1007`, UDP 8700) angefragt;
   Geraete mit ausgeschaltetem AES67 antworten nicht.
 - Typen `0011`, `0020`, `0040`, `0060`, `00c0`, `01fe` sind Status/Metering — kein Rescan.
+
+## Unsubscribe: 0x3014 fuer alle Geraete (2026-12-07)
+
+Der AES67-Bind (`0x3410`, proto `0x2809`) als Unsubscribe funktioniert nur auf der
+AVIO-Familie. Neutrik NA2 antwortet darauf mit Fehlercode `0x0030`
+(`2809 000a <txid> 3410 0030`) und behaelt die Subscription — subscriben klappt
+dort trotzdem, weil das `0x3201`-Mapping allein reicht.
+
+Standard-Unsubscribe (proto `0x27ff`): `27ff 0010 <txid> 3014 0000 0001 0000 <kanal:2>`,
+ACK `27ff 000a <txid> 3014 0001`. Live auf AVIO USB-C und Neutrik NA2: Status
+faellt jeweils auf 0. `dante.clear_subscription` nimmt `0x3014` und faellt nur bei
+fehlendem ACK auf den Bind zurueck.
+
+Ein ACK ist nur Opcode-Echo **plus** Statuswort `0001` (`dante.acked`). Das reine
+Opcode-Echo kommt auch bei abgelehnten Befehlen.
+
+RX-Statuswort (Record +12): `0x0101` mit vorhandenem Flow, `0x0100` nach Loeschen
+des Flows — bei gleichbleibendem Subscription-Status 14. Bedeutung fuer die
+Ampel noch nicht gegen Dante Controller abgeglichen.

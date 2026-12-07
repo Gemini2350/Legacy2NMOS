@@ -79,6 +79,8 @@ class Engine:
         self._rx_device = None
         self._cached_ip = None   # resolved advertised IP, kept stable per run
         self._rescan = threading.Event()   # set by Dante change notifications
+        self._sender_names = {}     # sender id -> (timestamp, info or None)
+        self._sender_lookups = set()
         self.receivers = ReceiverManager(config, self._log)
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
@@ -182,11 +184,63 @@ class Engine:
                 "streams": [
                     {k: v for k, v in s.items() if k != "sdp"} for s in streams
                 ],
-                "dante": self.receivers.as_api(),
+                "dante": self._with_sender_names(self.receivers.as_api()),
                 "lawo": self.lawo.as_api(),
                 "cymatic": self.cymatic.as_api(),
                 "log": list(self.log),
             }
+
+    def _with_sender_names(self, dante_state):
+        for r in dante_state["receivers"]:
+            info = self._sender_info(r.get("sender_id")) or {}
+            r["sender_name"] = info.get("label", "")
+            r["sender_device"] = info.get("device", "")
+        return dante_state
+
+    def _sender_info(self, sender_id):
+        """Human names for a connected sender: its label and the device it
+        belongs to. Our own senders are answered locally; foreign ones are
+        looked up in the registry in the background (state() must not block),
+        so the first call may return None and a later one the names."""
+        if not sender_id:
+            return None
+        with self.lock:
+            stream = next((s for s in self.streams.values()
+                           if s.get("sender_id") == sender_id), None)
+            if stream:
+                dev = next((d.name for d in self.receivers.devices
+                            if d.ip == stream["src_ip"]), "")
+                return {"label": stream["name"] or stream["mcast"],
+                        "device": dev or stream["src_ip"]}
+            cached = self._sender_names.get(sender_id)
+            fresh = cached and time.time() - cached[0] < (300 if cached[1] else 20)
+            if not fresh and sender_id not in self._sender_lookups and self._registrar():
+                self._sender_lookups.add(sender_id)
+                threading.Thread(target=self._lookup_sender, args=(sender_id,),
+                                 daemon=True).start()
+            return cached[1] if cached else None
+
+    def _lookup_sender(self, sender_id):
+        info = None
+        try:
+            query = self._registrar().replace("registration", "query")
+            r = requests.get(f"{query}/senders/{sender_id}", timeout=2)
+            if r.status_code == 200:
+                sender = r.json()
+                info = {"label": sender.get("label", ""), "device": ""}
+                d = requests.get(f"{query}/devices/{sender.get('device_id')}", timeout=2)
+                if d.status_code == 200:
+                    device = d.json()
+                    info["device"] = device.get("label", "")
+                    if not info["device"]:
+                        n = requests.get(f"{query}/nodes/{device.get('node_id')}", timeout=2)
+                        if n.status_code == 200:
+                            info["device"] = n.json().get("label", "")
+        except (requests.RequestException, ValueError):
+            info = None
+        with self.lock:
+            self._sender_names[sender_id] = (time.time(), info)
+            self._sender_lookups.discard(sender_id)
 
     def get_sdp(self, h):
         with self.lock:

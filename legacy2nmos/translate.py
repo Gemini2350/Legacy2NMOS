@@ -38,7 +38,7 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
         dante_ch = rx.dante_base_channel + i
         txid += 5
         packets.append(("bind -> dante-ch %d" % dante_ch,
-                        dante.build_bind(dante_ch, txid)))
+                        dante.build_bind(dante_ch, txid), 0x3410, False))
     for i in range(n):
         stream_ch = i + 1
         dante_ch = rx.dante_base_channel + i
@@ -46,14 +46,17 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
         packets.append((
             "map stream-ch %d -> dante-ch %d" % (stream_ch, dante_ch),
             dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
-                                    stream_ch, dante_ch, txid)))
+                                    stream_ch, dante_ch, txid), 0x3201, True))
     out = []
-    for label, pkt in packets:
-        e = {"step": label, "hex": pkt.hex()}
+    for label, pkt, opcode, required in packets:
+        # The 0x3410 bind is AES67-family only: Neutrik answers it with error
+        # 0x0030 and still subscribes through the 0x3201 map. So only the map
+        # decides whether the patch reached the device ("required").
+        e = {"step": label, "hex": pkt.hex(), "required": required}
         if send:
             resp = dante.send(rx.dante_device_ip, pkt)
             e["response"] = resp.hex() if resp else None
-            e["ack"] = bool(resp and resp[6:8].hex() in ("3201", "3410", "2801"))
+            e["ack"] = dante.acked(resp, opcode)
         out.append(e)
     return out
 
