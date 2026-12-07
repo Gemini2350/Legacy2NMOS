@@ -61,6 +61,8 @@ def engine(tmp_path, monkeypatch):
 
 
 class _Resp:
+    text = ""
+
     def __init__(self, status):
         self.status_code = status
 
@@ -142,3 +144,82 @@ def test_apply_defaults_failed_tx_is_not_marked_done(engine, monkeypatch):
     engine._apply_dante_defaults()
     engine._apply_dante_defaults()          # not hammered on every scan
     assert len(calls) == 1 and engine.config["auto_done_tx"] == []
+
+
+class _Registry:
+    """Minimal fake of the registration + query API calls the engine makes."""
+    def __init__(self):
+        self.posts, self.deletes, self.fail_receiver = [], [], False
+
+    def post(self, url, json=None, timeout=0):
+        if url.endswith("/resource"):
+            if json["type"] == "receiver" and self.fail_receiver:
+                return _Resp(500)
+            self.posts.append((json["type"], json["data"]))
+            return _Resp(201)
+        return _Resp(200)                          # heartbeat
+
+    def delete(self, url, timeout=0):
+        self.deletes.append(url.rsplit("/", 1)[-1])
+        return _Resp(204)
+
+    def get(self, url, timeout=0):
+        r = _Resp(200)
+        r.json = lambda: []
+        r.headers = {}
+        return r
+
+
+@pytest.fixture
+def registered_engine(engine, monkeypatch):
+    reg = _Registry()
+    monkeypatch.setattr(engine_mod.requests, "post", reg.post)
+    monkeypatch.setattr(engine_mod.requests, "delete", reg.delete)
+    monkeypatch.setattr(engine_mod.requests, "get", reg.get)
+    engine._node, engine._device = engine._build_node(), engine._build_device()
+    engine._rx_device = engine._build_rx_device()
+    return engine, reg
+
+
+def test_restart_with_node_still_in_registry_registers_again(registered_engine):
+    e, reg = registered_engine
+    rx = e.receivers.add("Neutrik RX 1-2", "192.168.97.148", 1, 2)
+    assert e._node_registered is False            # fresh process, nothing posted yet
+    e._heartbeat()                                # registry answers 200: node is known
+    kinds = [k for k, _ in reg.posts]
+    assert kinds[:3] == ["node", "device", "device"] and "receiver" in kinds
+    assert e._node_registered is True
+    # ... and from now on a receiver's connection state reaches the registry
+    reg.posts.clear()
+    e.receivers.state[rx.nmos_id]["summary"] = {"active": True, "source": "x",
+                                                "sender_id": "sender-9"}
+    e._on_receiver_status(rx.nmos_id)
+    (kind, data), = reg.posts
+    assert kind == "receiver" and data["subscription"] == {"sender_id": "sender-9",
+                                                           "active": True}
+
+
+def test_failed_receiver_update_is_retried(registered_engine):
+    e, reg = registered_engine
+    rx = e.receivers.add("RX", "10.0.0.1", 1, 2)
+    e._heartbeat()
+    reg.posts.clear()
+    reg.fail_receiver = True
+    e._on_receiver_status(rx.nmos_id)
+    assert e._receivers_synced is False and reg.posts == []
+    reg.fail_receiver = False
+    if e._node_registered and not e._receivers_synced:      # what the loop does
+        e._sync_receivers()
+    assert [k for k, _ in reg.posts] == ["receiver", "device"] and e._receivers_synced
+
+
+def test_removed_receiver_is_deleted_or_cleaned_up_later(registered_engine):
+    e, reg = registered_engine
+    rx = e.receivers.add("rrrr", "10.0.0.1", 1, 2)
+    e._heartbeat()
+    assert e.remove_receiver(rx.nmos_id) and reg.deletes == [rx.nmos_id]
+    # removed while not registered: remembered for the orphan cleanup
+    rx2 = e.receivers.add("rrrr2", "10.0.0.1", 1, 2)
+    e._node_registered, e._orphans_cleaned = False, True
+    assert e.remove_receiver(rx2.nmos_id)
+    assert e._orphans_cleaned is False
