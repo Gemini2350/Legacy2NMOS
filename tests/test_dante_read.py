@@ -128,11 +128,13 @@ def test_aes67_probe_and_state():
 def test_device_from_query_result():
     dante.AES67_STATE.clear()
     info = {"name": "AVIO-USBC", "tx_count": 2, "rx_count": 2, "locked": False,
-            "rx": [{"number": 1, "status": 14}, {"number": 2, "status": 10}],
+            "rx": [{"number": 1, "status": 14, "rx_status": 256},
+                   {"number": 2, "status": 10, "rx_status": 257}],
             "sample_rate": 48000, "aes67": True, "mcast_prefix": 69}
     d = _device("10.0.0.9", info, model="_0000000000455630")
     assert (d.name, d.aes67_enabled, d.rx_status, d.mcast_prefix) == \
         ("AVIO-USBC", True, {1: 14, 2: 10}, 69)
+    assert d.rx_flow == {1: 256, 2: 257}
     assert d.model == "455630" and d.reachable and not d.aes67_reboot
     assert d.aes67_supported
     # supported but switched off -> offer "Enable AES67"

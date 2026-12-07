@@ -155,13 +155,14 @@ class ReceiverManager:
         steps = []
         for i in range(n):
             dante_ch = rx.dante_base_channel + i
-            resp = dante.clear_subscription(rx.dante_device_ip, dante_ch)
-            ok = bool(resp and resp[6:8].hex() in ("3201", "3410", "2801"))
-            steps.append({"step": f"clear dante-ch {dante_ch}",
-                          "hex": "", "ack": ok,
-                          "response": resp.hex() if resp else None})
-            self.log(f"IS-05 deactivate {rx.label}: clear dante-ch {dante_ch} "
-                     f"{'ACK' if ok else 'no ACK'}")
+            try:
+                ok = dante.clear_subscription(rx.dante_device_ip, dante_ch)
+            except OSError:
+                ok = False
+            steps.append({"step": f"unsubscribe dante-ch {dante_ch}",
+                          "hex": "", "ack": ok})
+            self.log(f"IS-05 deactivate {rx.label}: unsubscribe dante-ch {dante_ch} "
+                     f"{'device confirmed' if ok else 'NOT confirmed'}")
         with self.lock:
             self.state[rx.nmos_id]["last_result"] = steps
             self.state[rx.nmos_id]["last_ack"] = (
@@ -177,7 +178,7 @@ class ReceiverManager:
         # its configured AES67 range — so align the prefix BEFORE the mapping.
         self._sync_prefix(rx, sdp.multicast_ip)
         steps = translate(rx, sdp, send=True)
-        acks = [s.get("ack") for s in steps if "ack" in s]
+        acks = [s.get("ack") for s in steps if "ack" in s and s.get("required", True)]
         with self.lock:
             state = self.state[rx.nmos_id]
             state["last_result"] = steps
@@ -299,6 +300,9 @@ class ReceiverManager:
                 # Keep the raw per-channel status codes for the UI / calibration
                 # — a "stuck no_audio" is then one glance away from the real code.
                 state["rx_status_codes"] = codes
+                state["rx_flow_codes"] = [] if dev is None else [
+                    dev.rx_flow.get(rx.dante_base_channel + i)
+                    for i in range(rx.channels)]
                 if health != state["stream_health"]:
                     state["stream_health"] = health
                     changed.append((rid, codes))
@@ -340,6 +344,7 @@ class ReceiverManager:
                     "sender_id": s["summary"].get("sender_id"),
                     "stream_health": s["stream_health"],
                     "rx_status_codes": s.get("rx_status_codes", []),
+                    "rx_flow_codes": s.get("rx_flow_codes", []),
                     "last_ack": s["last_ack"],
                     "last_activation": s["last_activation"],
                     "last_result": s["last_result"],

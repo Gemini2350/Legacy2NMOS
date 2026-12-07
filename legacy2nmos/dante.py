@@ -84,11 +84,33 @@ def build_clear_channel(dante_channel: int, txid: int = 0x20) -> bytes:
     return build_bind(dante_channel, txid)
 
 
+def build_unsubscribe(dante_channel: int, txid: int = 0x20) -> bytes:
+    """0x3014 (proto 0x27ff): the standard Dante "remove subscription" for one RX
+    channel. Works on every device family tested (AVIO and Neutrik both ack and
+    drop to status 0), unlike the AES67 bind which Neutrik rejects with 0x0030."""
+    return (b"\x27\xff\x00\x10" + txid.to_bytes(2, "big") + b"\x30\x14\x00\x00"
+            + b"\x00\x01\x00\x00" + dante_channel.to_bytes(2, "big"))
+
+
+def acked(resp, opcode: int) -> bool:
+    """True iff the device echoed the opcode with the success word 0x0001.
+    An opcode echo alone is not enough: a rejected command comes back as a
+    10-byte stub with an error code (e.g. `2809 000a <txid> 3410 0030`)."""
+    return bool(resp and len(resp) >= 10
+                and resp[6:8] == opcode.to_bytes(2, "big")
+                and resp[8:10] == b"\x00\x01")
+
+
 def clear_subscription(device_ip: str, dante_channel: int, txid: int = 0x20,
-                       timeout: float = 2.0):
-    """Send the clear for one RX channel; returns the raw device response.
-    The device acks with 0x3410 + status 0x0001."""
-    return send(device_ip, build_clear_channel(dante_channel, txid), timeout=timeout)
+                       timeout: float = 2.0) -> bool:
+    """Unsubscribe one RX channel; True iff the device confirmed it. Uses the
+    standard 0x3014 and falls back to the AES67 bind (what Dante Controller
+    sends to an AVIO) if a device does not take it."""
+    if acked(send(device_ip, build_unsubscribe(dante_channel, txid), timeout=timeout),
+             0x3014):
+        return True
+    return acked(send(device_ip, build_clear_channel(dante_channel, txid),
+                      timeout=timeout), 0x3410)
 
 
 def strip_txid(pkt: bytes) -> bytes:
