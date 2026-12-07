@@ -260,6 +260,17 @@ def make_server(engine, config):
                 except Exception as e:
                     return self.send_json({"error": str(e)}, 500)
                 return self.send_json(staged)
+            tx_prefix = "/x-nmos/connection/v1.1/single/senders/"
+            if path.startswith(tx_prefix) and path.endswith("/staged"):
+                sender_id = path[len(tx_prefix):-len("/staged")]
+                try:
+                    body = json.loads(self.read_body() or b"{}")
+                    status, payload = engine.patch_sender_staged(sender_id, body)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                except Exception as e:
+                    return self.send_json({"error": str(e)}, 500)
+                return self.send_json(payload, status)
             return self.send_json({"error": "not found"}, 404)
 
         # ---- NMOS node + connection API ----
@@ -315,10 +326,24 @@ def make_server(engine, config):
                 parts = rest.split("/")
                 sender_id = parts[0]
                 sub = parts[1] if len(parts) > 1 else ""
-                if sub == "active":
+                if sub in ("active", "staged"):
                     data = engine.connection_active(sender_id)
                     if data:
+                        if sub == "staged":
+                            data = dict(data, activation={"mode": None, "requested_time": None,
+                                                          "activation_time": None})
                         return self.send_json(data)
+                elif sub == "constraints":
+                    if engine.connection_active(sender_id):
+                        return self.send_json([{"source_ip": {}, "destination_ip": {},
+                                                "source_port": {}, "destination_port": {},
+                                                "rtp_enabled": {}}])
+                elif sub == "transporttype":
+                    if engine.connection_active(sender_id):
+                        return self.send_json("urn:x-nmos:transport:rtp.mcast")
+                elif sub == "" and engine.connection_active(sender_id):
+                    return self.send_json(["constraints/", "staged/", "active/",
+                                           "transportfile/", "transporttype/"])
                 elif sub == "transportfile":
                     sdp = engine.sender_sdp(sender_id)
                     if sdp:
