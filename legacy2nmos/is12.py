@@ -1,12 +1,13 @@
-"""IS-12 (NMOS Control Protocol) server with BCP-008-01 receiver monitors.
+"""IS-12 (NMOS Control Protocol) server with BCP-008 status monitors.
 
-One NcReceiverMonitor per configured Dante receiver, fed from the IS-05
-activation results (command ACKs). Device model:
+One NcReceiverMonitor (BCP-008-01) per configured Dante receiver, fed from the
+IS-05 activation results and the device's own status; one NcSenderMonitor
+(BCP-008-02) per sender the gateway registers. Device model:
 
     oid 1  root NcBlock
     oid 2  NcDeviceManager
     oid 3  NcClassManager (stub)
-    oid 10+  NcReceiverMonitor per receiver
+    oid 10+  one monitor per receiver / sender
 
 Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
 - NcMethodStatus is HTTP-style (OK=200).
@@ -15,6 +16,10 @@ Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
   counters 4p3/4p6/4p9/4p13); ResetCountersAndMessages is 4m3.
 - Domain properties are notified BEFORE overallStatus (3p1) so clients that
   compare full state never lag a transition behind.
+- NcSenderMonitor is classId [1,2,2,2] with the same property layout; only
+  the meaning of two domains differs (4p4 transmissionStatus, 4p11
+  essenceStatus) and it has one Get method less: 4m1
+  GetTransmissionErrorCounters, 4m2 ResetCountersAndMessages.
 """
 
 import asyncio
@@ -28,6 +33,7 @@ CID_BLOCK = [1, 1]
 CID_DEVICE_MANAGER = [1, 3, 1]
 CID_CLASS_MANAGER = [1, 3, 2]
 CID_RECEIVER_MONITOR = [1, 2, 2, 1]
+CID_SENDER_MONITOR = [1, 2, 2, 2]
 
 # --- message types -----------------------------------------------------------
 MT_COMMAND = 0
@@ -129,6 +135,27 @@ def _monitor_status(rx_state):
     }
 
 
+def _sender_status(state):
+    """The four BCP-008-02 domain statuses of a sender, in the slots of
+    DOMAIN_PROPS: "connection" holds transmissionStatus (4p4), "stream" holds
+    essenceStatus (4p11)."""
+    if not state["summary"]["active"]:
+        return {"link": (LINK_ALL_UP, ""), "connection": (INACTIVE, ""),
+                "sync": (SYNC_NOT_USED, ""), "stream": (INACTIVE, "")}
+    # transmissionStatus: is the flow there? For a Dante flow the device says
+    # so at every scan; for a SAP stream it is the announcement that counts.
+    problem = state.get("problem") or ""
+    transmission = (UNHEALTHY, problem) if problem else (HEALTHY, "")
+    return {
+        "link": (LINK_ALL_UP, ""),
+        "connection": transmission,
+        "sync": _sync_status(state),
+        # essenceStatus: nothing tells us about a faulty input signal — silence
+        # is valid audio — so the essence counts as healthy while it is sent.
+        "stream": (HEALTHY, ""),
+    }
+
+
 def _overall(domains):
     conn = domains["connection"][0]
     # Receiver not active at all -> grey.
@@ -155,17 +182,20 @@ def _overall(domains):
 
 
 class Monitor:
-    """Property state of one NcReceiverMonitor."""
+    """Property state of one NcReceiverMonitor or NcSenderMonitor."""
 
-    def __init__(self, oid, nmos_id, label):
+    def __init__(self, oid, nmos_id, label, kind="receiver"):
         self.oid = oid
         self.nmos_id = nmos_id
         self.label = label
+        self.kind = kind           # "receiver" (BCP-008-01) or "sender" (BCP-008-02)
+        self.class_id = CID_SENDER_MONITOR if kind == "sender" else CID_RECEIVER_MONITOR
+        self._status = _sender_status if kind == "sender" else _monitor_status
         self.props = {
-            (1, 1): CID_RECEIVER_MONITOR, (1, 2): oid, (1, 3): True,
+            (1, 1): self.class_id, (1, 2): oid, (1, 3): True,
             (1, 4): 1, (1, 5): f"monitor-{oid}", (1, 6): f"Monitor {label}",
             (1, 7): [{"contextNamespace": "x-nmos",
-                      "resource": {"resourceType": "receiver", "id": nmos_id}}],
+                      "resource": {"resourceType": kind, "id": nmos_id}}],
             (1, 8): None,
             (2, 1): True,                      # NcWorker.enabled
             (3, 1): INACTIVE, (3, 2): "",      # overallStatus / message
@@ -204,7 +234,9 @@ class Monitor:
             self._activation, self._settle_until, self._better_since = 0, 0, {}
         elif rx_state.get("last_activation", 0) != self._activation:
             self._activation = rx_state.get("last_activation", 0)
-            self._settle_until = max(now, self._activation) + delay
+            # counted from the activation itself: a monitor that first looks at
+            # a connection made a minute ago has nothing left to wait for
+            self._settle_until = self._activation + delay
             self._better_since = {}
             if self.props[(4, 14)]:
                 changes += self.reset_counters()
@@ -212,7 +244,7 @@ class Monitor:
         next_check = self._settle_until if settling else None
 
         reported = {}
-        for domain, (value, msg) in _monitor_status(rx_state).items():
+        for domain, (value, msg) in self._status(rx_state).items():
             status_id, msg_id, counter_id = DOMAIN_PROPS[domain]
             old = self.props[status_id]
             if settling:
@@ -274,7 +306,7 @@ class Monitor:
 
     def descriptor(self):
         return {"role": self.props[(1, 5)], "oid": self.oid, "constantOid": True,
-                "classId": CID_RECEIVER_MONITOR,
+                "classId": self.class_id,
                 "userLabel": self.props[(1, 6)], "owner": 1}
 
 
@@ -294,6 +326,7 @@ class Is12Server:
         self._stop = None
         self._thread = None
         self.sync_monitors(notify=False)
+        self.sync_senders(notify=False)
         engine.on_receivers_changed = lambda: self.sync_monitors(notify=True)
         engine.receivers.add_status_listener(self.receiver_status_changed)
         engine.receivers.add_clock_listener(self.receiver_status_changed)
@@ -309,8 +342,15 @@ class Is12Server:
     def _tick(self):
         """Run the transitions the status reporting delay holds back: the end
         of the settling time after an activation, a recovery that has held."""
+        ticks = 0
         while True:
             time.sleep(0.25)
+            ticks += 1
+            if ticks % 8 == 0:              # every 2 s
+                try:
+                    self.sync_senders()
+                except Exception as e:  # noqa: BLE001 — never end the ticker
+                    self.engine._log(f"IS-12 sender monitors failed: {e}")
             now = time.time()
             with self.lock:
                 due = [nmos_id for nmos_id, mon in self.monitors.items()
@@ -352,12 +392,74 @@ class Is12Server:
                                                      rx.label)
                     self._next_oid += 1
                     added_or_removed = True
-            for nmos_id in list(self.monitors):
-                if nmos_id not in current:
+            for nmos_id, mon in list(self.monitors.items()):
+                if mon.kind == "receiver" and nmos_id not in current:
                     del self.monitors[nmos_id]
                     added_or_removed = True
         if added_or_removed and notify:
             self._notify_members()
+
+    # -- senders ---------------------------------------------------------
+
+    def _own_senders(self):
+        """sender id -> stream, for every sender the gateway itself registers
+        (not the ones another NMOS node already had)."""
+        with self.engine.lock:
+            return {s["sender_id"]: s for s in self.engine.streams.values()
+                    if s.get("sender_id") and s.get("registered") and not s.get("external")}
+
+    def _sender_state(self, stream):
+        """What a sender monitor reports on, in the shape Monitor.update takes."""
+        ip = stream.get("src_ip") or ""
+        dev = next((d for d in self.engine.receivers.devices if d.ip == ip), None)
+        problem = ""
+        if stream.get("origin") in ("dante", "dante-tx"):
+            if dev is None or not dev.reachable:
+                problem = "the Dante device does not answer"
+            elif stream.get("stale"):
+                problem = "the Dante device no longer reports this flow"
+        elif stream.get("stale"):
+            problem = "the stream is no longer announced"
+        return {
+            "summary": {"active": True},
+            # a new address is a new activation: the statuses settle again
+            "last_activation": stream.get("activated_at") or 1,
+            "problem": problem,
+            "clock": ({"sync": dev.clock_sync, "role": dev.clock_role, "gm": dev.clock_gm}
+                      if dev else {}),
+        }
+
+    def sync_senders(self, notify=True):
+        """One sender monitor per sender; statuses and names follow the streams.
+        Runs every couple of seconds from the ticker — senders come and go with
+        the device scans, there is no single place that announces it."""
+        senders = self._own_senders()
+        changed, updates = False, []
+        with self.lock:
+            for sender_id, stream in senders.items():
+                label = stream.get("name") or stream.get("mcast") or sender_id[:8]
+                mon = self.monitors.get(sender_id)
+                if mon is None:
+                    mon = self.monitors[sender_id] = Monitor(self._next_oid, sender_id,
+                                                             label, kind="sender")
+                    self._next_oid += 1
+                    changed = True
+                elif mon.label != label:
+                    mon.label = label
+                    mon.props[(1, 6)] = f"Monitor {label}"
+                    updates.append((mon.oid, (1, 6), mon.props[(1, 6)]))
+                    changed = True
+                updates += [(mon.oid, prop_id, value)
+                            for prop_id, value in mon.update(self._sender_state(stream))]
+            for nmos_id, mon in list(self.monitors.items()):
+                if mon.kind == "sender" and nmos_id not in senders:
+                    del self.monitors[nmos_id]
+                    changed = True
+        if notify:
+            for oid, prop_id, value in updates:
+                self._notify(oid, prop_id, value)
+            if changed:
+                self._notify_members()
 
     def receiver_renamed(self, nmos_id, label):
         """The receiver got a new label: its monitor's userLabel follows."""
@@ -375,7 +477,11 @@ class Is12Server:
             mon = self.monitors.get(nmos_id)
             if not mon:
                 return
-            state = self.engine.receivers.state.get(nmos_id)
+            if mon.kind == "sender":
+                stream = self._own_senders().get(nmos_id)
+                state = self._sender_state(stream) if stream else None
+            else:
+                state = self.engine.receivers.state.get(nmos_id)
             if state is None:
                 return
             changes = mon.update(state)
@@ -383,9 +489,12 @@ class Is12Server:
             self._notify(mon.oid, prop_id, value)
 
     def _device_of(self, nmos_id):
-        """NMOS device id a receiver (and so its monitor) belongs to."""
+        """NMOS device id a receiver or sender (and so its monitor) belongs to."""
         rx = self.engine.receivers.get(nmos_id)
-        return self.engine._dante_device_id(rx.dante_device_ip) if rx else None
+        if rx:
+            return self.engine._dante_device_id(rx.dante_device_ip)
+        stream = self._own_senders().get(nmos_id)
+        return self.engine._stream_device_id(stream) if stream else None
 
     def _root_members(self, scope=None):
         """The root block's members. Every Dante device is its own NMOS device
@@ -512,14 +621,21 @@ class Is12Server:
         if (level, index) == (2, 1) and oid == 1:
             return result(OK, self._root_members(scope))
 
-        # NcReceiverMonitor 4m3 ResetCountersAndMessages
-        if (level, index) == (4, 3):
+        # ResetCountersAndMessages: 4m3 on a receiver monitor, 4m2 on a sender
+        # monitor (which has one Get method less). 4m1 on a sender monitor is
+        # GetTransmissionErrorCounters — the gateway counts none.
+        if level == 4 and index in (1, 2, 3):
             with self.lock:
                 mon = next((m for m in self.monitors.values() if m.oid == oid),
                            None)
-                changes = mon.reset_counters() if mon else None
-            if changes is None:
-                return result(404, error="unknown oid")
+                if mon is None:
+                    return result(404, error="unknown oid")
+                if mon.kind == "sender" and index == 1:
+                    return result(OK, [])
+                reset = 2 if mon.kind == "sender" else 3
+                if index != reset:
+                    return result(501, error="method not implemented")
+                changes = mon.reset_counters()
             for prop_id, value in changes:
                 self._notify(oid, prop_id, value)
             return result(OK)

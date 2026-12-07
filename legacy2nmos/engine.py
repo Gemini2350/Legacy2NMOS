@@ -704,6 +704,7 @@ class Engine:
             "format": format_string(parsed),
             "first_seen": time.time(),
             "last_seen": time.time(),
+            "activated_at": time.time(),      # for the sender's status monitor
             "stale": False,
             "registered": False,
             "external": False,
@@ -1216,7 +1217,7 @@ class Engine:
             chans[f"{ip}|{new_ip}:{new_port}"] = list(channels)
             self.config.save()
             stream.update(hash=sdp_hash(sdp), sdp=sdp, mcast=new_ip, port=new_port,
-                          last_seen=time.time(), stale=False)
+                          last_seen=time.time(), stale=False, activated_at=time.time())
             self.streams[stream["hash"]] = stream
             self.suppressed.discard((new_ip, new_port))
             self._moved_away[(old_ip, old_port)] = time.time() + 90
@@ -1613,6 +1614,10 @@ class Engine:
             "controls": [{
                 "href": f"http://{ip}:{port}/x-nmos/connection/v1.1/",
                 "type": "urn:x-nmos:control:sr-ctrl/v1.1",
+            }, {
+                "href": f"ws://{ip}:{self.config['ncp_port']}/x-nmos/ncp/v1.0/"
+                        f"{self.config['device_id']}",
+                "type": "urn:x-nmos:control:ncp/v1.0",
             }],
         }
 
