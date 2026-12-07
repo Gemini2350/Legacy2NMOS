@@ -80,8 +80,11 @@ class Engine:
         self.sap_packets = 0
         self._threads = []
         self._node = None
-        self._device = None
-        self._rx_device = None
+        self._device = None             # the gateway's own NMOS device
+        self._devices = {}              # NMOS device id -> resource, one per Dante device
+        self._reg_lock = threading.RLock()   # registry writes, one at a time
+        self._flow_lock = threading.RLock()  # create / move / delete of TX flows, one at a time
+        self._changed = set()           # device ips that reported a change: refresh just those
         self._cached_ip = None   # resolved advertised IP, kept stable per run
         self._rescan = threading.Event()   # set by Dante change notifications
         self._sender_names = {}     # sender id -> (timestamp, info or None)
@@ -158,7 +161,7 @@ class Engine:
             self.running = True
         self._node = self._build_node()
         self._device = self._build_device()
-        self._rx_device = self._build_rx_device()
+        self._devices = {}
         self._node_registered = False
         self._receivers_synced = False
         for sdp in self.config["manual_sdps"]:
@@ -247,8 +250,26 @@ class Engine:
                 "log": list(self.log),
             }
 
+    def _free_multicast(self, ip, prefix):
+        """A multicast address for this device's next TX flow that no known
+        stream uses: 239.<prefix>.<3rd>.<4th octet of the device> first (the
+        default flow's address), then counting the third octet up."""
+        with self.lock:
+            used = {s["mcast"] for s in self.streams.values()}
+        o = ip.split(".")
+        try:
+            third, last = int(o[2]), int(o[3])
+        except (IndexError, ValueError):
+            return ""
+        for step in range(256):
+            candidate = f"239.{prefix or 69}.{(third + step) % 256}.{last}"
+            if candidate not in used:
+                return candidate
+        return ""
+
     def _with_sender_names(self, dante_state):
         for d in dante_state["devices"]:
+            d["tx_suggest"] = self._free_multicast(d["ip"], d.get("mcast_prefix"))
             since = self._aes67_pending.get(d["ip"])
             if since is None:
                 continue
@@ -381,16 +402,22 @@ class Engine:
         if not (self._registrar() and stream.get("sender_id") and not stream["external"]):
             return
         sid, fid, seid = stream["source_id"], stream["flow_id"], stream["sender_id"]
-        source = {**self._build_source(sid, stream), "id": sid}
-        flow = {**self._build_flow(fid, sid, stream), "id": fid, "source_id": sid}
-        sender = {**self._build_sender(seid, fid, stream), "id": seid, "flow_id": fid}
-        with self.lock:
-            self._sources[sid] = source
-            self._flows[fid] = flow
-            self._senders[seid] = sender
-        self._post("source", source)
-        self._post("flow", flow)
-        self._post("sender", sender)
+        with self._reg_lock:
+            # A stream first heard over SAP can turn out to be a Dante device's
+            # flow: it then moves to that device.
+            self._ensure_device_registered(self._stream_device_id(stream),
+                                           stream.get("src_ip"))
+            source = {**self._build_source(sid, stream), "id": sid}
+            flow = {**self._build_flow(fid, sid, stream), "id": fid, "source_id": sid}
+            sender = {**self._build_sender(seid, fid, stream), "id": seid, "flow_id": fid}
+            with self.lock:
+                self._sources[sid] = source
+                self._flows[fid] = flow
+                self._senders[seid] = sender
+            self._post("source", source)
+            self._post("flow", flow)
+            self._post("sender", sender)
+            self._sync_devices()
 
     def remove_stream(self, h, suppress=False):
         with self.lock:
@@ -423,17 +450,21 @@ class Engine:
         if ip not in dante_ips and s["origin"] != "dante-tx":
             return   # not one of our Dante devices — leave it alone
         from . import dante
-        flow_id = dante.flow_id_from_name(s.get("name", ""))
+        flow_id = None
         try:
-            if flow_id is None:
-                # Name carried no id (e.g. our own pre-SAP label) — ask the
-                # device which flow serves this multicast.
+            with self._flow_lock:
+                # Ask the device which flow serves this multicast. The id in
+                # the stream's name is only a fallback: after a move the flow
+                # has a new id while the name still shows the old one, and
+                # deleting by name would then hit another flow.
                 flow_id = dante.find_flow_id(ip, s.get("mcast", ""))
-            if flow_id is None:
-                self._log(f"Delete flow on {ip}: no flow id for {s.get('mcast')} "
-                          f"— device not asked, UI hidden only")
-                return
-            ok = dante.delete_tx_flow(ip, flow_id)
+                if flow_id is None:
+                    flow_id = dante.flow_id_from_name(s.get("name", ""))
+                if flow_id is None:
+                    self._log(f"Delete flow on {ip}: no flow id for {s.get('mcast')} "
+                              f"— device not asked, UI hidden only")
+                    return
+                ok = dante.delete_tx_flow(ip, flow_id)
         except OSError as e:
             self._log(f"Delete flow {flow_id} on {ip} failed: {e}")
             return
@@ -443,11 +474,22 @@ class Engine:
     # ------------------------------------------------------------------
     # NMOS node API data (served by httpd)
 
+    def _node_devices(self):
+        """The devices as the Node API shows them — also without a registry,
+        where nothing has been posted yet."""
+        devices = [self._device]
+        for did, m in self._device_members().items():
+            if did != self.config["device_id"]:
+                devices.append(self._devices.get(did) or self._build_dante_device(
+                    did, m["ip"], m["senders"], m["receivers"]))
+        return devices
+
     def node_resources(self):
+        devices = self._node_devices()
         with self.lock:
             return {
                 "node": self._node,
-                "devices": [self._device, self._rx_device],
+                "devices": devices,
                 "sources": list(self._sources.values()),
                 "flows": list(self._flows.values()),
                 "senders": list(self._senders.values()),
@@ -592,9 +634,13 @@ class Engine:
             if existing:
                 existing["last_seen"] = time.time()
                 existing["stale"] = False
+                moved = origin == "dante" and existing["origin"] != "dante"
                 if origin == "dante":
                     existing["origin"] = "dante"
-                return h
+        if existing:
+            if moved and existing.get("device_id") == self.config["device_id"]:
+                self._reregister_labels(existing)     # now under its Dante device
+            return h
 
         parsed = parse_sdp(sdp)
         flow_key = (parsed.get("ip"), parsed.get("port"))
@@ -687,32 +733,36 @@ class Engine:
             self._log(f"Sender already in registry, reusing {existing['id'][:8]}…")
             return
 
-        if not self._ensure_node_registered():
-            return
+        with self._reg_lock:
+            if stream.get("registered"):
+                return                      # another thread was faster
+            if not self._ensure_node_registered():
+                return
+            # The NMOS device has to exist before anything that belongs to it.
+            if not self._ensure_device_registered(self._stream_device_id(stream),
+                                                  stream.get("src_ip")):
+                return
 
-        sid, fid, seid = gen_id(), gen_id(), gen_id()
-        source = self._build_source(sid, stream)
-        flow = self._build_flow(fid, sid, stream)
-        sender = self._build_sender(seid, fid, stream)
+            sid, fid, seid = gen_id(), gen_id(), gen_id()
+            source = self._build_source(sid, stream)
+            flow = self._build_flow(fid, sid, stream)
+            sender = self._build_sender(seid, fid, stream)
 
-        ok = (self._post("source", source)
-              and self._post("flow", flow)
-              and self._post("sender", sender))
-        if not ok:
-            return
+            ok = (self._post("source", source)
+                  and self._post("flow", flow)
+                  and self._post("sender", sender))
+            if not ok:
+                return
 
-        with self.lock:
-            self._sources[sid] = source
-            self._flows[fid] = flow
-            self._senders[seid] = sender
-            stream["source_id"] = sid
-            stream["flow_id"] = fid
-            stream["sender_id"] = seid
-            stream["registered"] = True
-            if seid not in self._device["senders"]:
-                self._device["senders"].append(seid)
-            self._device["version"] = now_ts()
-        self._post("device", self._device)
+            with self.lock:
+                self._sources[sid] = source
+                self._flows[fid] = flow
+                self._senders[seid] = sender
+                stream["source_id"] = sid
+                stream["flow_id"] = fid
+                stream["sender_id"] = seid
+                stream["registered"] = True
+            self._sync_devices()
         self._log(f"Registered sender for {stream['name'] or stream['mcast']}")
 
     def _unregister_stream(self, stream):
@@ -728,24 +778,37 @@ class Engine:
                 requests.delete(f"{base}/resource/{rtype}/{rid}", timeout=2)
             except requests.RequestException:
                 pass
-        with self.lock:
-            self._sources.pop(stream["source_id"], None)
-            self._flows.pop(stream["flow_id"], None)
-            self._senders.pop(stream["sender_id"], None)
-            if stream["sender_id"] in self._device["senders"]:
-                self._device["senders"].remove(stream["sender_id"])
-                self._device["version"] = now_ts()
-        if self._node_registered:
-            self._post("device", self._device)
+        with self._reg_lock:
+            with self.lock:
+                self._sources.pop(stream["source_id"], None)
+                self._flows.pop(stream["flow_id"], None)
+                self._senders.pop(stream["sender_id"], None)
+                stream["registered"] = False
+            if self._node_registered:
+                self._sync_devices()        # drops a Dante device left empty
 
     # -- registry client --------------------------------------------------
 
-    def _post(self, rtype, data):
+    def _post(self, rtype, data, moved=False):
         try:
             r = requests.post(f"{self._registrar()}/resource",
                               json={"type": rtype, "data": data}, timeout=2)
             if r.status_code in (200, 201):
                 return True
+            # A registry does not let a resource change its device (nmos-cpp:
+            # 400 "… on parent device … conflicts …"). That happens once per
+            # receiver when a gateway before 1.17 is updated, and when a stream
+            # heard over SAP turns out to belong to a Dante device. Take the
+            # old registration out and register the resource anew, same id.
+            if (r.status_code == 400 and not moved and "parent" in r.text
+                    and rtype in ("source", "flow", "sender", "receiver")):
+                requests.delete(f"{self._registrar()}/resource/{rtype}s/{data['id']}",
+                                timeout=2)
+                if self._post(rtype, data, moved=True):
+                    self._log(f"{rtype.capitalize()} {data.get('label') or data['id'][:8]} "
+                              f"moved to its own NMOS device")
+                    return True
+                return False
             self._log(f"Registry rejected {rtype}: {r.status_code} {r.text[:120]}")
         except requests.RequestException as e:
             self._log(f"Registry unreachable ({e.__class__.__name__})")
@@ -757,24 +820,144 @@ class Engine:
             return True
         if not self._registrar():
             return False
-        if self._post("node", self._node) and self._post("device", self._device) \
-                and self._post("device", self._rx_device):
+        with self._reg_lock:
+            if self._node_registered:
+                return True
+            if not (self._post("node", self._node) and self._post("device", self._device)):
+                return False
+            # A registry that lost the node lost its devices too.
+            for device in list(self._devices.values()):
+                self._post("device", device)
             self._node_registered = True
             self._sync_receivers()
             return True
-        return False
 
     def _sync_receivers(self):
-        """(Re-)register all configured Dante receivers with the registry."""
+        """(Re-)register all configured Dante receivers with the registry, each
+        under the NMOS device of its Dante device."""
+        with self._reg_lock:
+            with self.lock:
+                receivers = list(self.receivers.receivers.values())
+            ok = True
+            for rx in receivers:
+                ok = self._ensure_device_registered(
+                    self._dante_device_id(rx.dante_device_ip), rx.dante_device_ip) and ok
+                ok = self._post("receiver", self._build_receiver(rx)) and ok
+            ok = self._sync_devices() and ok
+            self._receivers_synced = ok
+            return ok
+
+    # -- one NMOS device per Dante device ----------------------------------
+
+    def _dante_device_id(self, ip):
+        """NMOS device id of a Dante device: derived from the node id and the
+        device's address, so it is the same after every restart and needs no
+        storage. (Receivers and flows are bound to the address as well.)"""
+        return str(uuid.uuid5(uuid.UUID(self.config["node_id"]), "dante-device/" + ip))
+
+    def _stream_device_id(self, stream):
+        """The NMOS device a stream's sender belongs to: the Dante device that
+        sends it, else the gateway's own device (SAP streams of other
+        equipment, manual SDPs). Once a stream belongs to a Dante device it
+        stays there."""
+        own = self.config["device_id"]
+        if stream.get("device_id") not in (None, own):
+            return stream["device_id"]
+        ip = stream.get("src_ip") or ""
+        if ip and (stream.get("origin") in ("dante", "dante-tx") or self._known_dante_ip(ip)):
+            stream["device_id"] = self._dante_device_id(ip)
+        else:
+            stream["device_id"] = own
+        return stream["device_id"]
+
+    def _device_members(self):
+        """NMOS device id -> {"ip", "senders", "receivers"} as it should be now."""
+        members = {}
         with self.lock:
-            receivers = list(self.receivers.receivers.values())
-            self._rx_device["receivers"] = [rx.nmos_id for rx in receivers]
-            self._rx_device["version"] = now_ts()
+            for s in self.streams.values():
+                if s.get("registered") and not s.get("external") and s.get("sender_id"):
+                    did = s.get("device_id") or self.config["device_id"]
+                    members.setdefault(did, {"ip": s.get("src_ip"), "senders": [],
+                                             "receivers": []})["senders"].append(s["sender_id"])
+            for rx in self.receivers.receivers.values():
+                did = self._dante_device_id(rx.dante_device_ip)
+                members.setdefault(did, {"ip": rx.dante_device_ip, "senders": [],
+                                         "receivers": []})["receivers"].append(rx.nmos_id)
+        return members
+
+    def _build_dante_device(self, did, ip, senders=(), receivers=()):
+        host = self._ip()
+        dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        known = self._devices.get(did)
+        # the Dante device's own name; while it is offline, the last one seen
+        label = (dev.name if dev and dev.reachable and dev.name
+                 else known["label"] if known else ip)
+        kind = " ".join(x for x in ((dev.manufacturer, dev.product) if dev else ()) if x)
+        return {
+            "id": did,
+            "version": now_ts(),
+            "label": label,
+            "description": f"Dante device {ip}" + (f" — {kind}" if kind else ""),
+            "tags": {},
+            "type": "urn:x-nmos:device:generic",
+            "node_id": self.config["node_id"],
+            "senders": sorted(senders),
+            "receivers": sorted(receivers),
+            "controls": [{
+                "href": f"http://{host}:{self.config['http_port']}/x-nmos/connection/v1.1/",
+                "type": "urn:x-nmos:control:sr-ctrl/v1.1",
+            }, {
+                # its own IS-12 address: this device's monitors only
+                "href": f"ws://{host}:{self.config['ncp_port']}/x-nmos/ncp/v1.0/{did}",
+                "type": "urn:x-nmos:control:ncp/v1.0",
+            }],
+        }
+
+    def _ensure_device_registered(self, did, ip):
+        """Make sure the NMOS device exists in the registry before a sender or
+        receiver that belongs to it is posted."""
+        if did == self.config["device_id"] or did in self._devices:
+            return True
+        m = self._device_members().get(did, {})
+        device = self._build_dante_device(did, ip, m.get("senders", ()), m.get("receivers", ()))
+        if not self._post("device", device):
+            return False
+        self._devices[did] = device
+        return True
+
+    def _sync_devices(self):
+        """Bring the NMOS devices in line with what exists: every Dante device
+        that has a sender or a receiver is one NMOS device with exactly those,
+        named like the Dante device; one that has neither is removed. Called
+        after every change and after every device scan (names change)."""
+        if not (self._node_registered and self._registrar()):
+            return False
         ok = True
-        for rx in receivers:
-            ok = self._post("receiver", self._build_receiver(rx)) and ok
-        ok = self._post("device", self._rx_device) and ok
-        self._receivers_synced = ok
+        with self._reg_lock:
+            members = self._device_members()
+            own = self.config["device_id"]
+            senders = sorted(members.pop(own, {}).get("senders", []))
+            if senders != self._device["senders"]:
+                self._device["senders"] = senders
+                self._device["version"] = now_ts()
+                ok = self._post("device", self._device) and ok
+            for did, m in members.items():
+                device = self._build_dante_device(did, m["ip"], m["senders"], m["receivers"])
+                known = self._devices.get(did)
+                if known and {**known, "version": 0} == {**device, "version": 0}:
+                    continue
+                if self._post("device", device):
+                    self._devices[did] = device
+                else:
+                    ok = False
+            for did in [d for d in self._devices if d not in members]:
+                try:
+                    requests.delete(f"{self._registrar()}/resource/devices/{did}", timeout=2)
+                except requests.RequestException:
+                    ok = False
+                    continue
+                gone = self._devices.pop(did)
+                self._log(f"NMOS device {gone['label']} removed (no senders or receivers left)")
         return ok
 
     def add_manual_device(self, ip):
@@ -867,6 +1050,9 @@ class Engine:
         multicast:port, so it also survives the later SAP announcement)."""
         if not channels or len(channels) > 2:
             return False, "select 1 or 2 channels"
+        if len(set(channels)) != len(channels):
+            return False, (f"TX channel {channels[0]} is selected twice — for a mono "
+                           f"flow set the second channel to 0")
         blocked = self._aes67_block(ip)
         if blocked:
             return False, blocked
@@ -875,9 +1061,23 @@ class Engine:
             _s.inet_aton(multicast)
         except OSError:
             return False, "invalid multicast address"
+        # Two flows cannot share a multicast address: the second would silently
+        # take the place of the first (same stream for every receiver).
+        with self.lock:
+            taken = next((s for s in self.streams.values()
+                          if s["mcast"] == multicast and s["port"] == port
+                          and not s.get("stale")), None)
+        if taken:
+            return False, (f"{multicast}:{port} is already used by "
+                           f"{taken['name'] or 'another stream'} — "
+                           f"choose another multicast address")
+        # An address a flow was moved away from a moment ago is free again when
+        # a flow is created there on purpose.
+        self._moved_away.pop((multicast, port), None)
         from . import dante
         try:
-            ok, variant = dante.create_tx_flow(ip, channels, multicast, port)
+            with self._flow_lock:
+                ok, variant = dante.create_tx_flow(ip, channels, multicast, port)
         except (OSError, ValueError) as e:
             return False, str(e)
         self._log(f"Create TX flow on {ip}: ch{'+'.join(map(str, channels))} "
@@ -944,16 +1144,28 @@ class Engine:
         """TX channels of a flow: recorded when the gateway created it, else
         resolved from the channel names in the device's own SDP."""
         from . import dante
-        known = self.config["flow_channels"].get(f"{device_ip}|{mcast}:{port}")
-        if known:
-            return list(known)
+        # What the device says the flow carries comes first. The record of
+        # what the gateway once created at this address is only a fallback: a
+        # controller that hands out addresses from a pool reuses them, and the
+        # record of an earlier flow there would then name the wrong channels.
         names = dante.flow_channel_names(flow_sdp)
-        return dante.tx_channel_numbers(device_ip, names) if names else None
+        channels = dante.tx_channel_numbers(device_ip, names) if names else None
+        if channels:
+            return channels
+        known = self.config["flow_channels"].get(f"{device_ip}|{mcast}:{port}")
+        return list(known) if known else None
 
     def _move_dante_flow(self, stream, new_ip, new_port):
         """Give a Dante TX flow a new multicast address. Dante has no 'edit
         flow' we know of, so the flow is deleted and created again on the device
         — the NMOS sender (id, label) stays the same."""
+        # One at a time: a controller that re-addresses two new senders at once
+        # would otherwise have two delete-and-create sequences running into
+        # each other on the same device.
+        with self._flow_lock:
+            return self._move_dante_flow_locked(stream, new_ip, new_port)
+
+    def _move_dante_flow_locked(self, stream, new_ip, new_port):
         from . import dante
         ip = stream["src_ip"]
         old_ip, old_port = stream["mcast"], stream["port"] or 5004
@@ -1282,16 +1494,17 @@ class Engine:
             self.registry_error = "unreachable"
 
     def _reregister_all(self):
-        if not self._ensure_node_registered():
-            return False
-        with self.lock:
-            resources = (list(self._sources.values()), list(self._flows.values()),
-                         list(self._senders.values()))
-        for rtype, items in zip(("source", "flow", "sender"), resources):
-            for item in items:
-                self._post(rtype, item)
-        self._sync_receivers()
-        return True
+        with self._reg_lock:
+            if not self._ensure_node_registered():
+                return False
+            with self.lock:
+                resources = (list(self._sources.values()), list(self._flows.values()),
+                             list(self._senders.values()))
+            for rtype, items in zip(("source", "flow", "sender"), resources):
+                for item in items:
+                    self._post(rtype, item)
+            self._sync_receivers()
+            return True
 
     def _cleanup_orphans(self):
         """Delete registry resources of our device left over from a previous run.
@@ -1301,25 +1514,34 @@ class Engine:
         """
         base = self._registrar()
         query = base.replace("registration", "query")
-        with self.lock:
-            known = {
-                "senders": (set(self._senders), self.config["device_id"]),
-                "flows": (set(self._flows), self.config["device_id"]),
-                "sources": (set(self._sources), self.config["device_id"]),
-                "receivers": (set(self.receivers.receivers),
-                              self.config["rx_device_id"]),
-            }
-        for rtype, (known_ids, device_id) in known.items():
+        with self._reg_lock:
+            with self.lock:
+                known = {"senders": set(self._senders), "flows": set(self._flows),
+                         "sources": set(self._sources),
+                         "receivers": set(self.receivers.receivers)}
+            wanted = {self.config["device_id"]} | set(self._devices) | set(self._device_members())
             try:
-                r = requests.get(f"{query}/{rtype}?device_id={device_id}", timeout=2)
+                r = requests.get(f"{query}/devices?node_id={self.config['node_id']}", timeout=2)
                 if r.status_code != 200:
-                    continue
-                for item in r.json():
-                    rid = item.get("id")
-                    if rid and rid not in known_ids \
-                            and item.get("device_id") == device_id:
-                        requests.delete(f"{base}/resource/{rtype}/{rid}", timeout=2)
-                        self._log(f"Removed orphaned {rtype[:-1]} {rid[:8]}… from registry")
+                    return
+                ours = [d.get("id") for d in r.json()
+                        if d.get("node_id") == self.config["node_id"] and d.get("id")]
+                for device_id in ours:
+                    for rtype, known_ids in known.items():
+                        r = requests.get(f"{query}/{rtype}?device_id={device_id}", timeout=2)
+                        if r.status_code != 200:
+                            continue
+                        for item in r.json():
+                            rid = item.get("id")
+                            if rid and rid not in known_ids \
+                                    and item.get("device_id") == device_id:
+                                requests.delete(f"{base}/resource/{rtype}/{rid}", timeout=2)
+                                self._log(f"Removed orphaned {rtype[:-1]} {rid[:8]}… from registry")
+                    # a device nothing belongs to any more — e.g. the single
+                    # "Dante RX" device of versions before 1.17
+                    if device_id not in wanted:
+                        requests.delete(f"{base}/resource/devices/{device_id}", timeout=2)
+                        self._log(f"Removed orphaned device {device_id[:8]}… from registry")
             except requests.RequestException:
                 return
 
@@ -1391,28 +1613,6 @@ class Engine:
             }],
         }
 
-    def _build_rx_device(self):
-        ip = self._ip()
-        port = self.config["http_port"]
-        return {
-            "id": self.config["rx_device_id"],
-            "version": now_ts(),
-            "label": "Dante RX",
-            "description": "AES67 Dante devices exposed as NMOS receivers",
-            "tags": {},
-            "type": "urn:x-nmos:device:audio",
-            "node_id": self.config["node_id"],
-            "senders": [],
-            "receivers": [rx.nmos_id for rx in self.receivers.receivers.values()],
-            "controls": [{
-                "href": f"http://{ip}:{port}/x-nmos/connection/v1.1/",
-                "type": "urn:x-nmos:control:sr-ctrl/v1.1",
-            }, {
-                "href": f"ws://{ip}:{self.config['ncp_port']}/x-nmos/ncp/v1.0",
-                "type": "urn:x-nmos:control:ncp/v1.0",
-            }],
-        }
-
     def _build_receiver(self, rx):
         return {
             "id": rx.nmos_id,
@@ -1421,7 +1621,7 @@ class Engine:
             "description": f"{rx.channels}ch -> {rx.dante_device_ip} "
                            f"ch{rx.dante_base_channel}",
             "tags": {},
-            "device_id": self.config["rx_device_id"],
+            "device_id": self._dante_device_id(rx.dante_device_ip),
             "transport": "urn:x-nmos:transport:rtp.mcast",
             "format": "urn:x-nmos:format:audio",
             "caps": {
@@ -1443,6 +1643,7 @@ class Engine:
             self.receivers.refresh_devices()
             try:
                 self._sync_dante_flows()
+                self._sync_devices()        # device names may have changed
                 self._apply_dante_defaults()
             except Exception as e:  # noqa: BLE001 - never kill the scan loop
                 self._log(f"Dante defaults failed: {e}")
@@ -1452,13 +1653,29 @@ class Engine:
             scan_end = time.time()
             deadline = scan_end + interval
             while self.running and time.time() < deadline:
-                # A device announced a change (see _dante_notify_loop): rescan
-                # now instead of waiting out the interval — but never back to
-                # back, so a chatty network can't keep the scanner spinning.
-                if self._rescan.wait(0.5) and time.time() - scan_end >= 5:
-                    time.sleep(1.5)        # let the notification burst settle
+                if not self._rescan.wait(0.5):
+                    continue
+                if self._changed:
+                    # A device reported a change (see _on_conmon): ask just
+                    # that device again, right away — a full scan of every
+                    # device takes seconds and is not needed for this.
+                    time.sleep(0.6)        # let the notification burst settle
+                    self._rescan.clear()
+                    changed, self._changed = self._changed, set()
+                    try:
+                        for ip in changed:
+                            self.refresh_dante_device(ip)
+                        self._sync_devices()
+                        self._apply_dante_defaults()
+                    except Exception as e:  # noqa: BLE001 - never kill the scan loop
+                        self._log(f"Dante device refresh failed: {e}")
+                elif time.time() - scan_end >= 5:
+                    # A rescan was asked for without a device (Rescan button,
+                    # a new device announced itself): never back to back.
                     self._rescan.clear()
                     break
+                else:
+                    time.sleep(0.25)       # asked for, not due yet
 
     def _announce_listen_loop(self):
         """Cross-subnet discovery: listen where Dante devices expect a Domain
@@ -1668,7 +1885,8 @@ class Engine:
         # scan would loop).
         previous = dante.AES67_STATE.get(src)
         if dante.note_conmon(src, data):
-            if dante.AES67_STATE.get(src) != previous and not self._rescan.is_set():
+            if dante.AES67_STATE.get(src) != previous:
+                self._changed.add(src)
                 self._rescan.set()
             return
         # Clock status: goes straight to the device cards and the BCP-008
@@ -1684,10 +1902,11 @@ class Engine:
         msg_type = int.from_bytes(data[i + 10:i + 12], "big")
         if not 0x0100 <= msg_type <= 0x01FD:
             return
-        if not self._rescan.is_set():
+        if src not in self._changed:
             self._log(f"Dante device {src} reported a change "
-                      f"(0x{msg_type:04x}) — rescanning")
-            self._rescan.set()
+                      f"(0x{msg_type:04x}) — asking it again")
+        self._changed.add(src)
+        self._rescan.set()
 
     def _build_source(self, sid, stream):
         parsed = parse_sdp(stream["sdp"])
@@ -1698,7 +1917,7 @@ class Engine:
             "label": stream["name"] or f"SAP Source {sid[:8]}",
             "description": "SAP discovered source",
             "tags": {},
-            "device_id": self.config["device_id"],
+            "device_id": self._stream_device_id(stream),
             "format": "urn:x-nmos:format:audio",
             "clock_name": "clk0",
             "channels": [{"label": f"Ch{i + 1}"} for i in range(ch)],
@@ -1715,7 +1934,7 @@ class Engine:
             "label": stream["name"] or f"SAP Flow {fid[:8]}",
             "description": "SAP flow",
             "tags": {},
-            "device_id": self.config["device_id"],
+            "device_id": self._stream_device_id(stream),
             "source_id": sid,
             "format": "urn:x-nmos:format:audio",
             "media_type": f"audio/L{bit}",
@@ -1733,7 +1952,7 @@ class Engine:
             "label": stream["name"] or f"SAP Sender {seid[:8]}",
             "description": "SAP sender",
             "tags": {},
-            "device_id": self.config["device_id"],
+            "device_id": self._stream_device_id(stream),
             "flow_id": fid,
             "transport": "urn:x-nmos:transport:rtp.mcast",
             "manifest_href": f"http://{ip}:{port}/x-manifest/senders/{seid}/manifest",
