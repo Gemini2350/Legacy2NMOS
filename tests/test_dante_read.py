@@ -207,3 +207,21 @@ def test_metering_signal_lookup():
     assert m.signal("10.0.0.1", "rx", [9]) is None          # channel not reported
     m._levels["10.0.0.1"] = (time.time() - 60, [0x20], [0x20])
     assert m.signal("10.0.0.1", "tx") is None                # stale
+
+
+HEARTBEAT_AVIO = H(     # AVIO USB-C heartbeat while Dante Controller showed RX signal
+    "fffe00b80ee20000001dc1fffe5266a3417564696e6174650008000110000000001c80010004"
+    "00100d710000ffffdb9b00000000000000000000000000248000000400040d71000000100000"
+    "00010010000662520006dace0000000000000000001c8002000400100d710000000200000002"
+    "000000180000fefe171700208003000400140d71000000020000001800000000bb8000000038"
+    "00000000001c8004000400100d71000000020000001400000001b7bf00000000")
+
+
+def test_heartbeat_levels():
+    # block 0x8002 ends with one level byte per TX, then per RX channel
+    assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO, 2, 2) == ([254, 254], [23, 23])
+    assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO, 0, 2) == ([], [254, 254])
+    assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO, 8, 8) is None      # too few bytes
+    assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO, 0, 0) is None      # counts unknown
+    assert dante.parse_heartbeat_levels(b"\xff\xff" + HEARTBEAT_AVIO[2:], 2, 2) is None
+    assert dante.parse_heartbeat_levels(HEARTBEAT_AVIO[:100], 2, 2) is None

@@ -801,6 +801,36 @@ def parse_metering(data: bytes):
     return list(levels[:tx]), list(levels[tx:])
 
 
+# AVIO-family devices need no subscription: they multicast their levels in the
+# heartbeat (224.0.0.233:8708, about once a second):
+#   fffe <len> <seq> 0000 <device mac> "Audinate" <8 bytes>, then sub-blocks
+#   <size:2> <type:2> <data>. Block 0x8002 carries, after its 24-byte header,
+#   one level byte per TX then per RX channel (0xfe = silence).
+# Seen on AVIO USB-C with Dante Controller's speaker icon green: fe fe 17 17
+# = TX silent, both RX channels with signal.
+HEARTBEAT_GROUP, HEARTBEAT_PORT = "224.0.0.233", 8708
+_HB_LEVEL_BLOCK = 0x8002
+
+
+def parse_heartbeat_levels(data: bytes, tx_count: int, rx_count: int):
+    """-> (tx_levels, rx_levels) from a heartbeat, or None if it has none."""
+    total = tx_count + rx_count
+    if data[:2] != b"\xff\xfe" or data[16:24] != _SETTINGS_MAGIC or total <= 0:
+        return None
+    o = 32
+    while o + 4 <= len(data):
+        size = int.from_bytes(data[o:o + 2], "big")
+        if size < 4 or o + size > len(data):
+            break
+        if int.from_bytes(data[o + 2:o + 4], "big") == _HB_LEVEL_BLOCK:
+            levels = data[o + 24:o + size]
+            if len(levels) < total:
+                return None
+            return list(levels[:tx_count]), list(levels[tx_count:total])
+        o += size
+    return None
+
+
 def local_ip_for(device_ip: str) -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

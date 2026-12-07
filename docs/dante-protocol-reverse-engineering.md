@@ -280,3 +280,16 @@ Dante Controller bekommt alle 100 ms ein Paket an seine IP, Port 8751:
 Pegelbyte pro TX- und RX-Kanal (`0xfe` = Stille). Start per Steuerport 8800
 (`1200 … 3010`, enthaelt IP/Port des Controllers). Ein Start ohne vorherige
 Controller-Anmeldung wird bestaetigt, liefert aber keine Pegel.
+
+## Metering beim AVIO: steht im Heartbeat (metering_avio_dc.pcap, 2026-12-07)
+
+Der AVIO nimmt das Pegel-Abo (Port 8800) nicht an (leere Bestaetigung, keine
+Pegel). Mit offenem Dante Controller (Geraeteansicht AVIO, Lautsprecher gruen)
+gibt es gar keinen Unicast-Verkehr — die Pegel stehen im Heartbeat, den das
+Geraet von sich aus etwa jede Sekunde an `224.0.0.233:8708` sendet:
+
+`fffe <len> <seq> 0000 <mac> "Audinate" <8 B>`, danach Bloecke `<size:2> <typ:2> <daten>`.
+Block `0x8002`: nach 24 Byte Blockkopf je ein Pegelbyte pro TX-, dann pro
+RX-Kanal (`0xfe` = Stille; `0xff` beim AVIO Analog-Out ohne Signal). Beispiel:
+`… fefe 1717` = TX still, RX 1+2 mit Signal. `legacy2nmos/metering.py` hoert
+mit; Neutrik liefert dagegen nur per Abo.

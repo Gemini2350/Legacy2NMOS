@@ -88,7 +88,8 @@ class Engine:
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
         from .metering import Metering
         self.metering = Metering(
-            lambda: [(d.ip, d.name) for d in self.receivers.devices if d.reachable],
+            lambda: [(d.ip, d.name, d.tx_channels, d.rx_channels)
+                     for d in self.receivers.devices if d.reachable],
             self._log)
         self.receivers = ReceiverManager(config, self._log)
         from .lawo import LawoManager
