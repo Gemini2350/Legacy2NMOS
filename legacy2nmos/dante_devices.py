@@ -77,6 +77,7 @@ class DanteDevice:
     clock_gm: str = ""        # grandmaster identity (EUI-64)
     clock_parent: str = ""    # the clock this device follows
     clock_domain: int | None = None   # PTP domain number
+    tx_names: dict = field(default_factory=dict)   # TX channel number -> name
     manufacturer: str = ""    # as the device reports it ("Neutrik-AG")
     product: str = ""         # model name ("NA2-IO-DPRO")
 
@@ -186,6 +187,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         host="" if manual else fallback_name,
         flows=info.get("flows"),
         flows_at=time.time(),
+        tx_names=info.get("tx_names") or {},
     )
 
 

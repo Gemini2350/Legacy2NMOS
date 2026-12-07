@@ -1049,11 +1049,17 @@ class Engine:
         NMOS sender directly from the device's ARC acknowledgement (no SAP).
         An optional `name` becomes the sender's NMOS label (persisted per
         multicast:port, so it also survives the later SAP announcement)."""
-        if not channels or len(channels) > 2:
-            return False, "select 1 or 2 channels"
+        from . import dante
+        if not channels or len(channels) > dante.MAX_FLOW_CHANNELS:
+            return False, f"select 1 to {dante.MAX_FLOW_CHANNELS} channels"
         if len(set(channels)) != len(channels):
-            return False, (f"TX channel {channels[0]} is selected twice — for a mono "
-                           f"flow set the second channel to 0")
+            twice = next(c for c in channels if channels.count(c) > 1)
+            return False, f"TX channel {twice} is selected twice"
+        with self.receivers.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is not None and dev.tx_channels and max(channels) > dev.tx_channels:
+            return False, (f"{dev.name or ip} has {dev.tx_channels} TX channels — "
+                           f"there is no channel {max(channels)}")
         blocked = self._aes67_block(ip)
         if blocked:
             return False, blocked
@@ -1184,8 +1190,8 @@ class Engine:
             channels = self._flow_channels(ip, flow_sdp, old_ip, old_port)
             if not channels:
                 return False, "cannot tell which TX channels the flow carries"
-            if len(channels) > 2:
-                return False, "flows with more than 2 channels cannot be re-created yet"
+            if len(channels) > dante.MAX_FLOW_CHANNELS:
+                return False, "flows with more than 8 channels cannot be re-created"
             # While set, a SAP deletion of the old flow must not drop the stream.
             stream["moving"] = True
             if not dante.delete_tx_flow(ip, flow_id):
