@@ -6,14 +6,32 @@ let running = true;
 
 // ---------------------------------------------------------------- tabs
 
+function selectTab(name) {
+  document.querySelectorAll("#tabs .tab").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".pane").forEach((p) =>
+    (p.hidden = p.id !== "pane-" + name));
+}
+
 document.querySelectorAll("#tabs .tab").forEach((btn) => {
-  btn.onclick = () => {
-    document.querySelectorAll("#tabs .tab").forEach((b) =>
-      b.classList.toggle("active", b === btn));
-    document.querySelectorAll(".pane").forEach((p) =>
-      (p.hidden = p.id !== "pane-" + btn.dataset.tab));
-  };
+  btn.onclick = () => selectTab(btn.dataset.tab);
 });
+
+// Hide the SAP / Dante tabs when their feature is turned off in settings;
+// if the active tab just got hidden, fall back to the first visible one.
+function applyFeatureTabs(sapOn, danteOn) {
+  const vis = { sap: sapOn, dante: danteOn };
+  let activeHidden = false;
+  document.querySelectorAll("#tabs .tab").forEach((b) => {
+    const on = vis[b.dataset.tab] !== false;   // lawo/cymatic always on
+    b.hidden = !on;
+    if (!on && b.classList.contains("active")) activeHidden = true;
+  });
+  if (activeHidden) {
+    const first = [...document.querySelectorAll("#tabs .tab")].find((b) => !b.hidden);
+    if (first) selectTab(first.dataset.tab);
+  }
+}
 
 // ---------------------------------------------------------------- polling
 
@@ -32,6 +50,7 @@ async function refresh() {
     $("settings-version").textContent = "Legacy2NMOS v" + state.version;
     $("app-version").textContent = "v" + state.version;
   }
+  applyFeatureTabs(state.sap_enabled !== false, state.dante_enabled !== false);
 
   const chip = $("registry-chip");
   chip.title = state.registrar || "";
@@ -555,6 +574,8 @@ $("btn-settings").onclick = async () => {
     sel.appendChild(o);
   }
   sel.value = cfg.interface_ip || "";
+  $("cfg-sap-enabled").checked = cfg.sap_enabled !== false;
+  $("cfg-dante-enabled").checked = cfg.dante_enabled !== false;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
@@ -570,6 +591,8 @@ $("btn-settings").onclick = async () => {
 
 $("btn-settings-save").onclick = async () => {
   const body = {
+    sap_enabled: $("cfg-sap-enabled").checked,
+    dante_enabled: $("cfg-dante-enabled").checked,
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),

@@ -250,6 +250,15 @@
 <div class="modal-backdrop" id="modal-settings" hidden>
   <div class="modal">
     <h2>Settings</h2>
+    <div class="group-title">Features</div>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-sap-enabled">
+      SAP discovery <small>(listen for SAP/SDP announcements + SAP tab)</small>
+    </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-dante-enabled">
+      Dante <small>(scan Dante devices, receivers, Create TX + Dante tab)</small>
+    </label>
     <label>NMOS Registration API URL <small>(manual override — leave empty to use auto-discovery)</small>
       <input type="text" id="cfg-registrar" placeholder="empty = auto-discover via DNS-SD">
     </label>

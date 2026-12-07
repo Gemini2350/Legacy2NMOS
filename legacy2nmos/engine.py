@@ -111,13 +111,20 @@ class Engine:
         self._receivers_synced = False
         for sdp in self.config["manual_sdps"]:
             self._ingest(sdp, origin="manual")
-        t1 = threading.Thread(target=self._sap_loop, daemon=True, name="sap")
         t2 = threading.Thread(target=self._maintenance_loop, daemon=True, name="maint")
-        self._threads = [t1, t2]
-        t1.start()
+        self._threads = [t2]
         t2.start()
-        # Scan runs for mDNS discovery (netaudio) and/or manual cross-subnet devices.
-        if self.receivers.scan_available() or self.config["manual_devices"]:
+        # SAP discovery (listener) — optional, can be turned off in settings.
+        if self.config["sap_enabled"]:
+            t1 = threading.Thread(target=self._sap_loop, daemon=True, name="sap")
+            self._threads.append(t1)
+            t1.start()
+        else:
+            self._log("SAP discovery disabled in settings")
+        # Dante device scan (mDNS / manual cross-subnet) — optional.
+        if not self.config["dante_enabled"]:
+            self._log("Dante discovery disabled in settings")
+        elif self.receivers.scan_available() or self.config["manual_devices"]:
             t3 = threading.Thread(target=self._device_scan_loop, daemon=True,
                                   name="dantescan")
             self._threads.append(t3)
@@ -157,6 +164,8 @@ class Engine:
             from . import __version__
             return {
                 "version": __version__,
+                "sap_enabled": bool(self.config["sap_enabled"]),
+                "dante_enabled": bool(self.config["dante_enabled"]),
                 "running": self.running,
                 "registry_ok": self.registry_ok,
                 "registry_error": self.registry_error,
