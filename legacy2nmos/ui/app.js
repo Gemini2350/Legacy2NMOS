@@ -94,7 +94,7 @@ let lastSapSig = "";
 function renderSap(streams) {
   $("empty-sap").hidden = streams.length > 0;
   const sig = JSON.stringify(streams.map((s) => [s.hash, s.name, s.mcast, s.port,
-    s.format, s.src_ip, s.origin, s.registered, s.external, s.stale]));
+    s.format, s.src_ip, s.origin, s.registered, s.external, s.stale, s.signal]));
   const body = $("sap-rows");
   if (sig !== lastSapSig) {
     lastSapSig = sig;
@@ -116,8 +116,8 @@ function renderDante(dante) {
   $("empty-dante").hidden = devices.length > 0;
 
   const sig = JSON.stringify([devices, receivers,
-    (window._lastStreams || []).map((s) => [s.hash, s.src_ip, s.registered,
-      s.external, s.stale])]);
+    (window._lastStreams || []).map((s) => [s.hash, s.name, s.mcast, s.src_ip,
+      s.registered, s.external, s.stale, s.signal])]);
   if (sig === lastDanteSig) {
     $("device-list").querySelectorAll("td[data-ts]").forEach((td) => {
       td.textContent = ago(parseFloat(td.dataset.ts));
@@ -221,7 +221,7 @@ function senderRow(s, showSrc) {
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
-    <td>${status}</td>
+    <td>${status} ${signalIcon(s.signal)}</td>
     <td data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
       <button class="icon" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
@@ -268,7 +268,7 @@ function receiverRow(r) {
     <td class="name" title="${esc(r.label)}">${esc(r.label)}</td>
     <td class="mono">ch ${chRange} (${r.channels})</td>
     <td>${patch}</td>
-    <td>${flow}</td>
+    <td>${flow} ${signalIcon(r.signal)}</td>
     <td class="mono">${esc(r.source)}${sender}</td>
     <td>${lastCmd}</td>
     <td class="row-actions">
@@ -433,6 +433,14 @@ function statusCls(s) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+// Signal indicator from the device's metering (Dante Controller's speaker
+// icon): green = signal, dim = silence, nothing = device reports no levels.
+function signalIcon(signal) {
+  if (signal === true) return '<span class="sig on" title="signal present">&#128266;</span>';
+  if (signal === false) return '<span class="sig off" title="no signal (silence)">&#128264;</span>';
+  return "";
+}
 
 function badge(cls, text) {
   return `<span class="badge ${cls}">${text}</span>`;

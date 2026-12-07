@@ -749,3 +749,62 @@ def _send_to(device_ip: str, port: int, pkt: bytes, timeout: float):
         return None
     finally:
         s.close()
+
+
+# ---------------------------------------------------------------------------
+# Metering — the signal indicator (Dante Controller's speaker icon).
+# Subscribe: control packet to UDP 8800, repeated every ~3 s as a keep-alive
+# (byte-exact with Dante Controller, delete_flow_neutrik.pcapng):
+#   1200 <len> <seq> 3010 0000 0000 <controller mac> 0000
+#   0004 <n+8> 0002 <n+10> 000a <device name, NUL, padded to 4> 0001 <n+14> 0001
+#   <port> 0001 0000 <controller ip> <port> 000000000000 <port> 0000
+#   (n = padded name length; the tail is all zero to unsubscribe)
+# The device then sends its levels to <controller ip>:<port> every 100 ms:
+#   ffff <len> <seq> 0000 <device mac> 0000 "Audinate" 0300 <tx:2> <rx:2>
+#   followed by one level byte per TX and per RX channel; 0xfe = silence.
+# Works on Neutrik NA2. AVIO acks with an empty answer and sends nothing —
+# that family needs a different subscription, not known yet.
+# ---------------------------------------------------------------------------
+METERING_PORT = 8800
+LEVEL_SILENCE = 0xFE
+
+
+def build_metering(device_name: str, local_ip: str, port: int, mac: bytes,
+                   seq: int = 0, enable: bool = True) -> bytes:
+    name = device_name.encode("ascii", "replace") + b"\x00"
+    name += b"\x00" * (-len(name) % 4)
+    n = len(name)
+    body = (b"\x00\x04" + (n + 8).to_bytes(2, "big") + b"\x00\x02"
+            + (n + 10).to_bytes(2, "big") + b"\x00\x0a" + name
+            + b"\x00\x01" + (n + 14).to_bytes(2, "big") + b"\x00\x01")
+    if enable:
+        p = port.to_bytes(2, "big")
+        body += (p + b"\x00\x01\x00\x00" + socket.inet_aton(local_ip) + p
+                 + b"\x00" * 6 + p + b"\x00\x00")
+    else:
+        body += b"\x00" * 20
+    return (b"\x12\x00" + (20 + len(body)).to_bytes(2, "big")
+            + (seq & 0xFFFF).to_bytes(2, "big") + b"\x30\x10" + b"\x00" * 4
+            + mac + b"\x00\x00" + body)
+
+
+def parse_metering(data: bytes):
+    """-> (tx_levels, rx_levels) as lists of level bytes, or None."""
+    i = data.find(_SETTINGS_MAGIC)
+    if data[:2] != b"\xff\xff" or i < 0 or len(data) < i + 14:
+        return None
+    tx = int.from_bytes(data[i + 10:i + 12], "big")
+    rx = int.from_bytes(data[i + 12:i + 14], "big")
+    levels = data[i + 14:]
+    if len(levels) != tx + rx:
+        return None
+    return list(levels[:tx]), list(levels[tx:])
+
+
+def local_ip_for(device_ip: str) -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((device_ip, 1))
+        return s.getsockname()[0]
+    finally:
+        s.close()
