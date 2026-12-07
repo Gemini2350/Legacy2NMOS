@@ -185,6 +185,16 @@ def test_clock_reaches_devices_receivers_and_monitors(tmp_path, monkeypatch):
     assert mon.props[(4, 7)] == is12.UNHEALTHY and mon.props[(4, 9)] == 1
     assert mon.props[(4, 10)] is None and mon.props[(3, 1)] == is12.UNHEALTHY
     assert "PTP not locked" in changes[(3, 2)]
+    # a subscribed receiver without packets says what that means
+    state["stream_health"] = "no_audio"
+    dante.note_clock("10.0.0.5", LOCKED_AVIO)
+    rm.update_clock()
+    mon.update(state)
+    assert mon.props[(4, 11)] == is12.UNHEALTHY
+    assert mon.props[(4, 12)] == ("Dante RTP flow monitor reports no audio — "
+                                  "no RTP packets are arriving at the device")
+    assert mon.props[(3, 2)] == mon.props[(4, 12)]
+    state["stream_health"] = "connected"
     # leader: healthy, source "internal"; no report at all: not used, not a fault
     dante.note_clock("10.0.0.5", LEADER)
     rm.update_clock()
