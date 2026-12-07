@@ -159,3 +159,17 @@ def test_device_from_query_result():
     assert not d.reachable and d.manual and d.name == "10.0.0.9"
     assert not d.aes67_supported
     assert _model("DIOUSBC") == "DIOUSBC"
+
+
+def test_stream_health_uses_rx_status_for_aes67_flows():
+    from legacy2nmos.dante_devices import stream_health
+    # AVIO receiving an AES67 flow, green in Dante Controller: 14 / 0x0101
+    assert stream_health(14, 0x0101) == "connected"
+    # same subscription after the flow was removed: 14 / 0x0100
+    assert stream_health(14, 0x0100) == "no_audio"
+    assert stream_health(14) == "no_audio"            # rx word unknown
+    assert stream_health(10, 0) == "connected"        # Dante-native / Genelec
+    assert stream_health(9) == "connected"
+    assert stream_health(0, 0) == "none" and stream_health(None) == "none"
+    assert stream_health(15, 0x0101) == "no_audio"
+    assert stream_health(8) == "warning"

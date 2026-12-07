@@ -19,14 +19,22 @@ SERVICE_ARC = "_netaudio-arc._udp.local."
 BROWSE_SECONDS = 2.5
 
 
-# Observed Dante subscription status codes (calibrated against real devices):
-#   10 (0x0A) = connected, audio flowing        -> healthy
-#   14 (0x0E) = subscribed but no audio / no Tx -> unhealthy (RTP flow: "no audio")
-#    0        = not subscribed                  -> inactive
+# Dante subscription status of an RX channel, and what it means for audio.
+# Checked against Dante Controller on AVIO USB-C and Neutrik NA2 (2026-12-07):
+#    0       not subscribed                                      -> grey
+#    9 / 10  connected (unicast / multicast), Dante-native       -> green
+#   14       "manually configured" — the normal state of every AES67 flow the
+#            gateway maps by address. It says nothing about audio; the channel's
+#            rx status word does: bit 0 set (0x0101) = flow is being received,
+#            clear (0x0100) = no audio.
+#   15       no connection                                        -> red
+# (Genelec speakers report 10 with audio; AVIO/Neutrik stay at 14 and only
+# flip the rx status word — which is why 14 alone must not be read as "no
+# audio".)
 CONNECTED_STATUS_CODES = {9, 10}
-# Subscribed but audio cannot be delivered — Dante Controller shows this red
-# ("no audio"): 14 = no transmitter / no audio, 15 = cannot receive.
-NO_AUDIO_STATUS_CODES = {14, 15}
+MANUAL_STATUS_CODE = 14
+NO_AUDIO_STATUS_CODES = {15}
+RX_RECEIVING = 0x0001
 
 
 @dataclass
@@ -207,20 +215,24 @@ def query_manual_device(ip):
     return _device(ip, info, manual=True)
 
 
-def stream_health(status_code):
-    """Classify a Dante subscription status_code for BCP-008 stream status,
-    matching the four colours Dante Controller shows per channel:
+def stream_health(status_code, rx_word=0):
+    """Classify one RX channel for the BCP-008 stream status, matching the
+    colours Dante Controller shows:
 
-      'none'      not subscribed / no stream (code 0)          -> grey
-      'connected' resolved and receiving (codes 9/10)          -> green
-      'no_audio'  subscribed but no audio (codes 14/15)        -> red
-      'warning'   any other subscribed state (in progress /    -> yellow
+      'none'      not subscribed (status 0)                      -> grey
+      'connected' receiving: status 9/10, or an AES67 flow       -> green
+                  (status 14) whose rx status word has bit 0 set
+      'no_audio'  subscribed but nothing arrives: status 14 with -> red
+                  bit 0 clear, or status 15
+      'warning'   any other subscribed state (in progress /      -> yellow
                   mismatch — Dante's yellow exclamation)
     """
     if not status_code:
         return "none"
     if status_code in CONNECTED_STATUS_CODES:
         return "connected"
+    if status_code == MANUAL_STATUS_CODE:
+        return "connected" if (rx_word or 0) & RX_RECEIVING else "no_audio"
     if status_code in NO_AUDIO_STATUS_CODES:
         return "no_audio"
     return "warning"

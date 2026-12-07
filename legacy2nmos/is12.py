@@ -75,8 +75,8 @@ def _monitor_status(rx_state):
     # streamStatus comes from the Dante subscription status polled per RX channel,
     # and only matters while the receiver is active (an inactive receiver already
     # returned all-Inactive/grey above). An active receiver that is subscribed but
-    # gets no audio (Dante code 14) is a real fault → red. Audio flowing (10) is
-    # green; active-but-not-subscribed (code 0) is red too.
+    # gets no audio is a real fault → red; receiving is green; no subscription /
+    # no status is grey. How the Dante codes map onto that: dante_devices.stream_health.
     health = rx_state.get("stream_health", "unknown")
     stream = {
         "connected": (HEALTHY, "RTP flow receiving audio"),

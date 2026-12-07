@@ -245,7 +245,8 @@ function receiverRow(r) {
     const codes = (r.rx_status_codes || []).join(",");
     const flows = (r.rx_flow_codes || []).join(",");
     flow = `<span title="Dante subscription status: ${codes || "?"} `
-      + `(10=audio, 14=no audio, 0=none) · rx status: ${flows || "?"}">`
+      + `(0=none, 9/10=connected, 14=AES67 flow) · rx status: ${flows || "?"} `
+      + `(257=receiving, 256=no audio)">`
       + `${badge(cls, label)}</span>`;
   }
   let sender = "";
