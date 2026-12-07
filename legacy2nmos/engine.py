@@ -147,6 +147,11 @@ class Engine:
             self._threads.append(t4)
             t4.start()
             self.metering.start()
+            if self.config["dns_discovery"]:
+                t5 = threading.Thread(target=self._announce_listen_loop, daemon=True,
+                                      name="danteannounce")
+                self._threads.append(t5)
+                t5.start()
         self._log("Engine started")
 
     def stop(self):
@@ -1350,6 +1355,35 @@ class Engine:
                     time.sleep(1.5)        # let the notification burst settle
                     self._rescan.clear()
                     break
+
+    def _announce_listen_loop(self):
+        """Cross-subnet discovery: listen where Dante devices expect a Domain
+        Manager (UDP 8000). With a DNS record
+        default._dante-ddm-d._udp.<domain> SRV 0 0 8000 <this host>
+        every device using that DNS domain announces itself here by unicast.
+        We only note the sender and never answer."""
+        from . import dante
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("0.0.0.0", dante.DDM_PORT))
+            sock.settimeout(1.0)
+        except OSError as e:
+            self._log(f"Dante DNS discovery unavailable (UDP {dante.DDM_PORT}): {e}")
+            return
+        self._log(f"Dante DNS discovery: listening on UDP {dante.DDM_PORT} for "
+                  f"devices that look for a Domain Manager")
+        while self.running:
+            try:
+                data, (src, _) = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if dante.note_announcement(src, data):
+                self._log(f"Dante device {src} announced itself (DNS discovery)")
+                self._rescan.set()
+        sock.close()
 
     def _apply_dante_defaults(self):
         """Create the default 2-channel receiver / TX flow for AES67 devices

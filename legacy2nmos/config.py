@@ -28,6 +28,8 @@ DEFAULTS = {
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "sap_enabled": True,         # run the SAP discovery listener + show its tab
     "dante_enabled": True,       # run the Dante device scan + show its tab
+    "dns_discovery": True,       # listen on UDP 8000 for devices that look for a
+                                 # Domain Manager (cross-subnet discovery via DNS)
     "auto_rx": True,             # default 2-ch receiver per AES67 Dante device
     "auto_tx": True,             # default 2-ch TX flow per AES67 Dante device
     "auto_done_rx": [],          # device keys whose default receiver was made

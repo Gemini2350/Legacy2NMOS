@@ -293,3 +293,30 @@ Block `0x8002`: nach 24 Byte Blockkopf je ein Pegelbyte pro TX-, dann pro
 RX-Kanal (`0xfe` = Stille; `0xff` beim AVIO Analog-Out ohne Signal). Beispiel:
 `… fefe 1717` = TX still, RX 1+2 mit Signal. `legacy2nmos/metering.py` hoert
 mit; Neutrik liefert dagegen nur per Abo.
+
+## Discovery ueber Subnetzgrenzen: Geraete melden sich beim "Domain Manager" (2026-12-07)
+
+Dante-Geraete suchen per Unicast-DNS nach einem Dante Domain Manager:
+`default._dante-ddm-d._udp.<DNS-Suchdomain>` (SRV, UDP 8000). Zeigt der Eintrag auf
+das Gateway, schickt jedes Geraet — aus jedem Subnetz, alle paar Sekunden, solange
+es niemand einbucht — ein Paket an UDP 8000:
+
+`1001 <len:2> <4 B> <Geraete-ID: 8 B> …` (148 B AVIO, 156 B QSC Core)
+
+Das Gateway antwortet nie (die Geraete bleiben "unmanaged"), merkt sich nur die
+Absender-IP und fragt das Geraet dann per ARC ab (`dante.note_announcement`,
+`dante_devices.query_announced_device`). Im Versuch reichte der SRV-Eintrag
+allein, sogar mit einer IP als Ziel:
+
+```
+default._dante-ddm-d._udp.office.int.  SRV  0 0 8000 <gateway>.
+```
+
+Gemeldet haben sich AVIO USB-C, AVIO Analog-Out, AVIO Bluetooth und QSC Core
+(ueber die Subnetzgrenze 192.168.97.x -> 192.168.11.x); Neutrik NA2 im
+Beobachtungszeitraum nicht. Den Controller-Eintrag `_dante-ddm-c._tcp` NICHT
+anlegen — sonst verlangt jeder Dante Controller einen Domain-Login.
+
+Was ueber Subnetzgrenzen nicht ankommt (Multicast): Aenderungs-Notifications,
+AVIO-Pegel im Heartbeat und die AES67-Zustandsantwort. Solche Geraete werden nur
+gepollt.

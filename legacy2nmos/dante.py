@@ -838,3 +838,38 @@ def local_ip_for(device_ip: str) -> str:
         return s.getsockname()[0]
     finally:
         s.close()
+
+
+# ---------------------------------------------------------------------------
+# Cross-subnet discovery: devices that look for a Dante Domain Manager.
+# A Dante device resolves default._dante-ddm-d._udp.<its DNS search domain>
+# (SRV, UDP 8000) and then announces itself to that address by unicast — every
+# few seconds, from any subnet, for as long as nobody enrols it:
+#   1001 <len:2> <4 bytes> <device id: 8> ...        (148 B AVIO, 156 B QSC)
+# We never answer (the device stays unmanaged); the sender address is all we
+# need — the device is then queried like one found by mDNS.
+# Seen 2026-12-07 with only the SRV record in place, target given as an IP.
+# ---------------------------------------------------------------------------
+DDM_PORT = 8000
+ANNOUNCED: dict = {}        # device ip -> time of its last announcement
+
+
+def note_announcement(source_ip: str, data: bytes) -> bool:
+    """Record a device announcing itself to 'the Domain Manager'. Returns True
+    when this address was not known (recently) before."""
+    if (len(data) < 16 or data[:2] != b"\x10\x01"
+            or int.from_bytes(data[2:4], "big") != len(data)):
+        return False
+    import time
+    is_new = time.time() - ANNOUNCED.get(source_ip, 0) > ANNOUNCE_MAX_AGE
+    ANNOUNCED[source_ip] = time.time()
+    return is_new
+
+
+ANNOUNCE_MAX_AGE = 300      # s without an announcement before a device is dropped
+
+
+def announced_devices():
+    import time
+    now = time.time()
+    return sorted(ip for ip, ts in ANNOUNCED.items() if now - ts <= ANNOUNCE_MAX_AGE)
