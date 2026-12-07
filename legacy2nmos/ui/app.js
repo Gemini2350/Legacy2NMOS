@@ -594,6 +594,8 @@ $("btn-settings").onclick = async () => {
   sel.value = cfg.interface_ip || "";
   $("cfg-sap-enabled").checked = cfg.sap_enabled !== false;
   $("cfg-dante-enabled").checked = cfg.dante_enabled !== false;
+  $("cfg-auto-rx").checked = cfg.auto_rx !== false;
+  $("cfg-auto-tx").checked = cfg.auto_tx !== false;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
@@ -609,6 +611,8 @@ $("btn-settings-save").onclick = async () => {
   const body = {
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
+    auto_rx: $("cfg-auto-rx").checked,
+    auto_tx: $("cfg-auto-tx").checked,
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),
