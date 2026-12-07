@@ -70,7 +70,8 @@ class StatusChannel:
 
     def renew(self):
         """Subscribe to every device's status channel, then ask each for its
-        clock status and AES67 state — the answers come back on the channel."""
+        clock status and AES67 state (and once for its manufacturer and model)
+        — the answers come back on the channel."""
         port = self._sock.getsockname()[1]
         devices = list(self._get_devices())
         asked = []
@@ -90,6 +91,8 @@ class StatusChannel:
             try:
                 self._sock.sendto(dante.build_probe_clock(mac), (ip, dante.SETTINGS_PORT))
                 self._sock.sendto(dante.build_probe_aes67(mac), (ip, dante.SETTINGS_PORT))
+                if ip not in dante.MODEL_INFO:       # manufacturer / model: once
+                    self._sock.sendto(dante.build_probe_model(mac), (ip, dante.SETTINGS_PORT))
             except OSError:
                 continue
 

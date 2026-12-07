@@ -1635,7 +1635,7 @@ class Engine:
             return
         # Clock status: goes straight to the device cards and the BCP-008
         # monitors, no rescan needed.
-        if dante.note_clock(src, data):
+        if dante.note_clock(src, data) or dante.note_model(src, data):
             self.receivers.update_clock()
             return
         # Configuration changes are announced as message types 0x0100..

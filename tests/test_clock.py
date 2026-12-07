@@ -59,13 +59,35 @@ QSC = H(
     "0000000400030003000000010202010000000000000900000003000700b80004006074fffeee"
     "26f6001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
 
+MODEL_NEUTRIK = H(    # make/model answer of a Neutrik NA2
+    "ffff0170001f000040d8550ca5c70000417564696e617465072f00c0000000004e6575747269"
+    "6b00000000000000001000000000000000000000000004020004000000010000000000000002"
+    "4e65757472696b2d414700000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000004e41322d494f2d4450524f00000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000001050000000000000000"
+    "0000000000000000000000000000000000000000000000000000")
+MODEL_QSC = H(    # ... of a QSC Core
+    "ffff017082470000006074fffeee26f7417564696e617465073800c000000000515343417564"
+    "696f436f72650000000000000000000000000000000000000000000000000000000000000000"
+    "5153430000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000512d53595320436f7265203820466c657800000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000002000000000000000000"
+    "0000000000000000000000000000000000000000000000000000")
 
 @pytest.fixture(autouse=True)
 def clean():
-    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE):
+    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE, dante.MODEL_INFO):
         table.clear()
     yield
-    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE):
+    for table in (dante.CLOCK_STATUS, dante.CLOCK_FIRST, dante.AES67_STATE, dante.MODEL_INFO):
         table.clear()
 
 
@@ -313,8 +335,8 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         assert sub[:2] == H("1200") and sub[6:8] == H("3010") and b"AVIO" in sub
         port = int.from_bytes(sub[-22:-20], "big")
         assert sub[-24:-22] == H("0002") and sub[-16:-12] == socket.inet_aton("127.0.0.1")
-        probes = sorted(settings.recvfrom(200)[0][26:28].hex() for _ in range(2))
-        assert probes == ["0021", "1006"]
+        probes = sorted(settings.recvfrom(200)[0][26:28].hex() for _ in range(3))
+        assert probes == ["0021", "00c1", "1006"]      # clock, model (once), AES67
         control.sendto(sub, ("127.0.0.1", port))               # the 0x1200 answer: ignored
         settings.sendto(LOCKED_AVIO, ("127.0.0.1", port))      # a status message
         end = time.time() + 2
@@ -404,3 +426,21 @@ def test_aes67_question_mark_is_settled_without_waiting_for_a_scan(tmp_path, mon
     rm.update_clock()
     assert plain.aes67_supported is False
     assert capable.aes67_supported is None       # left to the rescan its answer triggers
+
+
+def test_manufacturer_and_model(tmp_path, monkeypatch):
+    assert dante.parse_make_model(MODEL_NEUTRIK) == ("Neutrik-AG", "NA2-IO-DPRO")
+    assert dante.parse_make_model(MODEL_QSC) == ("QSC", "Q-SYS Core 8 Flex")
+    assert dante.parse_make_model(LOCKED_AVIO) is None and dante.parse_make_model(b"") is None
+    # the query as the reference tool sends it
+    assert dante.build_probe_model(H("3c07544d948c")).hex() == \
+        "ffff00200fdb00003c07544d948c0000417564696e617465073100c100000000"
+    # ... and it reaches the device card
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), lambda m: None)
+    rm.devices = [DanteDevice(name="Loop-In", ip="10.0.0.5", aes67_enabled=True, reachable=True)]
+    assert dante.note_model("10.0.0.5", MODEL_NEUTRIK) is True
+    assert dante.note_model("10.0.0.5", LOCKED_AVIO) is False
+    rm.update_clock()
+    api = rm.as_api()["devices"][0]
+    assert (api["manufacturer"], api["product"]) == ("Neutrik-AG", "NA2-IO-DPRO")

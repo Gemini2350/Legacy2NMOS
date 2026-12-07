@@ -346,9 +346,9 @@ class ReceiverManager:
         return False
 
     def update_clock(self):
-        """Put the devices' latest clock status (dante.CLOCK_STATUS) on the
-        device cards and on their receivers; tell the BCP-008 monitors when a
-        receiver's PTP state changed."""
+        """Put what the devices report on the status channel — clock status,
+        manufacturer and model — on the device cards and on their receivers;
+        tell the BCP-008 monitors when a receiver's PTP state changed."""
         from . import dante
         changed = []
         with self.lock:
@@ -360,6 +360,7 @@ class ReceiverManager:
                 d.clock_gm = clock["grandmaster_id"] if clock else ""
                 d.clock_parent = clock["parent_id"] if clock else ""
                 d.clock_domain = clock["domain"] if clock else None
+                d.manufacturer, d.product = dante.model_info(d.ip)
                 # "AES67 ?" is settled as soon as the device's status reaches
                 # us and it has stayed silent on the AES67 probe — no need to
                 # wait for the next scan.
