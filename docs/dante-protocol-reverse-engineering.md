@@ -492,3 +492,33 @@ allen gesehenen Geraeten: Kurz-IDs bei 0x20 / 0x28, dann zwei 128-Byte-Strings
 
 Dante Virtual Soundcard antwortete nicht. Das Gateway fragt einmal pro Geraet
 (`status.StatusChannel`) und zeigt beides in der Geraetekarte.
+
+## Klassischer Flow-Befehl 0x2201: Mono, Stereo und mehrere Flows (1ch2ch.pcapng, 2026-12-07)
+
+Geraete, die den AES67-Flow-Befehl `0x2601` nicht annehmen (Neutrik NA2:
+Fehlerstummel `0030`, ebenso auf die Leseabfrage `0x2600`), bekommen ihre
+Multicast-Flows mit `0x2201` (Protokoll `0x2801`). Drei Mitschnitte von Dante
+Controller: Stereo 1+2, Mono Kanal 1, danach Mono Kanal 2.
+
+```
+2801 0044 <txid> 2201 0000  0101 0010 0000 <flow-id> 0006 0000 0000 0000 0000
+0001 <anzahl> 003c <kanal …> 0028 [8021]  0a00 0000 0000 0000 0030 0000 0000 0000
+0003 0000 0802 <port> <multicast>
+```
+
+- **Flow-ID (@16) vergibt der Controller**, nicht das Geraet: 16 fuer den ersten
+  Flow, 15 fuer den naechsten — abwaerts. Antwort `… 2201 0001 0001 0000 <id>`.
+  Das Gateway nimmt die hoechste freie ID ab 16 (`dante.free_classic_flow_id`).
+- **Kanalzahl @30**, danach ab @34 je Kanal ein u16, dann `0028` (Offset des
+  Blocks bei @40). Mono: ein Kanal, `0028` bei @36, Fuellwort bei @38 (in beiden
+  Mono-Mitschnitten `8021`, ein Pufferrest; das Gateway sendet es wie
+  mitgeschnitten). @14 war einmal `8204`, sonst `0000` — wird als 0 gesendet.
+- Loeschen `0x2202` mit der Flow-ID bei @12:16, wie schon bekannt.
+
+Vor diesem Mitschnitt kannte das Gateway nur das Stereo-Muster mit fester ID 16
+und schickte es fuer jede Anfrage: "Mono" ergab einen Stereo-Flow, ein zweiter
+Flow ersetzte den ersten.
+
+Live nachgeprueft am Neutrik NA2: Mono Kanal 2 (ID 16) und Mono Kanal 1 (ID 15)
+nebeneinander angelegt, per `0x2204` mit den richtigen Kanaelen zurueckgelesen,
+wieder geloescht.
