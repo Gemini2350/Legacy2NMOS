@@ -88,12 +88,15 @@ def test_patch_moves_flow_and_keeps_sender(gw):
     assert stream["sender_id"] == "sender-1" and stream["sdp"] == new_sdp
 
 
-def test_patch_into_another_range_switches_the_device_prefix(gw):
+def test_patch_into_another_range_leaves_the_device_prefix_alone(gw):
+    # A TX flow may use any multicast address; the AES67 prefix only governs
+    # what the device receives, so it must not be touched (it would break RX).
     _, calls, base = gw
     status, _ = _req("PATCH", base + "/staged", {
         "activation": {"mode": "activate_immediate"},
         "transport_params": [{"destination_ip": "239.1.2.3", "destination_port": 5004}]})
-    assert status == 200 and calls[0] == ("prefix", DEV, 1)
+    assert status == 200
+    assert calls == [("delete", DEV, 2), ("create", DEV, [1, 2], "239.1.2.3", 5004)]
 
 
 def test_patch_without_change_or_activation_touches_nothing(gw):

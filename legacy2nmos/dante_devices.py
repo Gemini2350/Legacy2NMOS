@@ -68,6 +68,10 @@ class DanteDevice:
     aes67_supported: bool | None = False
     host: str = ""            # mDNS host name (stable id); empty for manual devices
     via_dns: bool = False     # found because it announced itself (DNS discovery)
+    # Multicast TX flows as the device reports them: {flow id: sdp}. None = the
+    # device could not be asked. flows_at = when that answer was taken.
+    flows: dict | None = None
+    flows_at: float = 0.0
 
 
 def _model(model):
@@ -166,6 +170,8 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         aes67_supported=(True if info["aes67"] is True or configured is not None
                          else None if manual else False),
         host="" if manual else fallback_name,
+        flows=info.get("flows"),
+        flows_at=time.time(),
     )
 
 

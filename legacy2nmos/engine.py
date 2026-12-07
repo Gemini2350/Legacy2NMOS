@@ -543,47 +543,59 @@ class Engine:
     # -- stream ingest / registration ------------------------------------
 
     def _ingest(self, sdp, origin):
+        """Take in a stream. Origins: "sap" (announcement), "manual" (pasted
+        SDP), "dante" (flow read from the Dante device itself — authoritative)
+        and "dante-tx" (flow the gateway just created, until the device or SAP
+        confirms it)."""
         h = sdp_hash(sdp)
         with self.lock:
             existing = self.streams.get(h)
             if existing:
                 existing["last_seen"] = time.time()
                 existing["stale"] = False
+                if origin == "dante":
+                    existing["origin"] = "dante"
                 return h
 
         parsed = parse_sdp(sdp)
-        # De-duplicate the same flow arriving from different sources: a flow we
-        # created (origin "dante-tx") is superseded by the device's own SAP
-        # announcement (real name/channel count). Key on multicast + port.
         flow_key = (parsed.get("ip"), parsed.get("port"))
-        # A flow the user deleted stays gone despite continued SAP re-announcing.
-        if flow_key in self.suppressed:
+        if origin == "dante":
+            # The device says the flow exists — that outranks an earlier delete.
+            self.suppressed.discard(flow_key)
+        elif flow_key in self.suppressed:
+            # A flow the user deleted stays gone despite SAP re-announcing it.
             return None
         if self._moved_away.get(flow_key, 0) > time.time():
-            return None      # stale announcement of an address we just left
-        # The same flow (multicast:port from the same source) re-announced with a
-        # changed SDP — typically the device or flow was renamed in Dante
-        # Controller. Update the existing stream in place so the NMOS sender
-        # keeps its id (and its connections) instead of a stale twin lingering
-        # until the stream timeout.
-        if origin == "sap" and flow_key[0]:
+            return None      # stale report of an address the flow just left
+        # The same flow (multicast:port from the same source) seen again with a
+        # different SDP: renamed in Dante Controller, or reported by another
+        # origin. Update the existing stream in place so the NMOS sender keeps
+        # its id (and its connections).
+        old = None
+        if origin in ("sap", "dante") and flow_key[0]:
             with self.lock:
                 old = next((s for s in self.streams.values()
-                            if s["origin"] in ("sap", "dante-tx")
+                            if s["origin"] in ("sap", "dante-tx", "dante")
                             and (s["mcast"], s["port"]) == flow_key
                             and s["src_ip"] == parsed.get("src_ip", "")), None)
+                if old and origin == "sap" and old["origin"] == "dante":
+                    # Read from the device already; SAP only confirms it is alive.
+                    old["last_seen"] = time.time()
+                    old["stale"] = False
+                    return old["hash"]
                 if old:
                     self.streams.pop(old["hash"], None)
                     old_name = old["name"]
                     old.update(hash=h, sdp=sdp, format=format_string(parsed),
-                               origin="sap",
+                               origin=origin,
                                name=self._flow_name(flow_key[0], flow_key[1])
                                or parsed.get("name", ""),
                                last_seen=time.time(), stale=False)
                     self.streams[h] = old
             if old:
-                self._log(f"SAP flow {flow_key[0]} updated in place "
-                          f"({old_name} -> {old['name']})")
+                if old_name != old["name"]:
+                    self._log(f"Flow {flow_key[0]} updated in place "
+                              f"({old_name} -> {old['name']})")
                 self._reregister_labels(old)
                 return h
         if flow_key[0]:
@@ -591,11 +603,7 @@ class Engine:
                 dupes = [s for s in self.streams.values()
                          if (s["mcast"], s["port"]) == flow_key]
             for dup in dupes:
-                if origin == "sap" and dup["origin"] == "dante-tx":
-                    self._log(f"SAP superseded created flow {flow_key[0]} "
-                              f"({dup['name'] or ''} -> {parsed.get('name', '')})")
-                    self.remove_stream(dup["hash"])
-                elif origin == "dante-tx" and dup["origin"] in ("sap", "dante-tx"):
+                if origin == "dante-tx" and dup["origin"] in ("sap", "dante-tx", "dante"):
                     return dup["hash"]   # already known, don't duplicate
         stream = {
             "hash": h,
@@ -919,15 +927,6 @@ class Engine:
                 return False, "cannot tell which TX channels the flow carries"
             if len(channels) > 2:
                 return False, "flows with more than 2 channels cannot be re-created yet"
-            # The device only sends inside its AES67 range 239.<prefix>.x.x. The
-            # prefix is device-wide: it also decides which flows it can RECEIVE.
-            prefix = int(new_ip.split(".")[1])
-            if dante.read_aes67_prefix(ip, timeout=1.0) != prefix:
-                if not dante.set_aes67_prefix(ip, prefix):
-                    return False, f"device did not accept AES67 prefix {prefix}"
-                self._log(f"AES67 prefix of {ip} set to 239.{prefix}.x.x for the new "
-                          f"TX address (also applies to what the device receives)")
-                time.sleep(0.5)
             # While set, a SAP deletion of the old flow must not drop the stream.
             stream["moving"] = True
             if not dante.delete_tx_flow(ip, flow_id):
@@ -1264,7 +1263,10 @@ class Engine:
         timeout = self.config["stream_timeout"]
         now = time.time()
         with self.lock:
-            sap_streams = [s for s in self.streams.values() if s["origin"] == "sap"]
+            # "dante" streams are refreshed on every device scan; one whose
+            # device stopped answering goes stale and is dropped the same way.
+            sap_streams = [s for s in self.streams.values()
+                           if s["origin"] in ("sap", "dante")]
         for s in sap_streams:
             age = now - s["last_seen"]
             if age > timeout * 5:
@@ -1370,6 +1372,7 @@ class Engine:
         while self.running:
             self.receivers.refresh_devices()
             try:
+                self._sync_dante_flows()
                 self._apply_dante_defaults()
             except Exception as e:  # noqa: BLE001 - never kill the scan loop
                 self._log(f"Dante defaults failed: {e}")
@@ -1416,6 +1419,39 @@ class Engine:
                 self._rescan.set()
         sock.close()
 
+    def refresh_dante_device(self, ip):
+        """Per-device refresh: ask the device again and take over its flows."""
+        if not self.receivers.refresh_device(ip):
+            return False
+        self._sync_dante_flows(ip)
+        return True
+
+    def _sync_dante_flows(self, only_ip=None):
+        """Make the NMOS senders follow the TX flows the Dante devices report
+        themselves (no SAP needed, works across subnets): new flows become
+        streams, flows that are gone from the device are removed."""
+        with self.lock:
+            devices = [d for d in self.receivers.devices
+                       if d.reachable and d.flows is not None
+                       and (only_ip is None or d.ip == only_ip)]
+        for d in devices:
+            keys = set()
+            for sdp in d.flows.values():
+                parsed = parse_sdp(sdp)
+                keys.add((parsed.get("ip"), parsed.get("port")))
+                self._ingest(sdp, origin="dante")
+            with self.lock:
+                # Only streams untouched since the device was asked: one created
+                # or moved after that snapshot is simply not in it yet.
+                gone = [s for s in self.streams.values()
+                        if s["origin"] in ("dante", "dante-tx") and s["src_ip"] == d.ip
+                        and (s["mcast"], s["port"]) not in keys
+                        and s["last_seen"] < d.flows_at]
+            for s in gone:
+                self._log(f"Flow {s['name'] or s['mcast']} is gone from {d.name} "
+                          f"— removing its sender")
+                self.remove_stream(s["hash"])
+
     def _apply_dante_defaults(self):
         """Create the default 2-channel receiver / TX flow for AES67 devices
         that do not have one yet (once per device, see dante_defaults.plan)."""
@@ -1444,8 +1480,11 @@ class Engine:
                     continue
                 # SAP may not have told us yet: ask the device itself whether
                 # it already sends a multicast flow before adding another one.
-                has_flow = bool(dante.list_flows(d.ip))
-                if not has_flow:
+                # SAP may be off or late: what counts is what the device reports.
+                flows = d.flows if d.flows is not None else dante.list_flows(d.ip)
+                if flows is None:
+                    continue                # device cannot be asked right now
+                if not flows:
                     ok, msg = self.create_tx_flow(d.ip, channels, mcast,
                                                   dante_defaults.DEFAULT_PORT)
                     if not ok:

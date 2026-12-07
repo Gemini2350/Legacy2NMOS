@@ -320,3 +320,17 @@ anlegen — sonst verlangt jeder Dante Controller einen Domain-Login.
 Was ueber Subnetzgrenzen nicht ankommt (Multicast): Aenderungs-Notifications,
 AVIO-Pegel im Heartbeat und die AES67-Zustandsantwort. Solche Geraete werden nur
 gepollt.
+
+## TX-Flows kommen vom Geraet, nicht aus SAP (2026-12-07)
+
+Die NMOS-Sender fuer Dante-TX-Flows haengen nicht mehr an SAP: bei jedem
+Geraete-Scan werden die Flows per `0x2204` (alle 32 Slots) direkt gelesen und als
+Streams mit Herkunft "dante" gefuehrt. Neue Flows erscheinen, auf dem Geraet
+geloeschte verschwinden, eine geaenderte SDP aktualisiert den Sender an Ort und
+Stelle. Antwortet ein Geraet auf Slot 1 gar nicht, gilt "nicht abfragbar" (kein
+Loeschen). Das Geraet ist massgeblich; SAP bestaetigt nur noch, dass der Flow lebt.
+
+Korrektur: TX-Flows sind NICHT an den AES67-Prefix gebunden — ein Neutrik sendet
+bei Prefix 66 auf 239.64.60.7 und kuendigt das per SAP an. Der Prefix regelt nur,
+was ein Geraet EMPFANGEN kann. Beim Verschieben eines Flows per IS-05 wird der
+Prefix deshalb nicht mehr angefasst.
