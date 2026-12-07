@@ -219,8 +219,14 @@ def build_create_tx_flow(channels, multicast_ip: str, rtp_port: int = 5004,
 # The AES67-flow create (0x2601 / proto 0x2809) is used by Brooklyn/AVIO-based
 # devices. Others (e.g. Neutrik) use the classic flow create (0x2201 / proto
 # 0x2801). Both echo their opcode on success. This 0x2201 template is byte-exact
-# for a 2-channel (ch1+2) flow from a real capture; only txid, port and the
-# multicast are patched, so it currently covers the stereo case.
+# for ONE case, taken from a real capture: a 2-channel flow of channels 1+2
+# with flow id 16 (0x0010 at @12 / @16 — with this opcode the controller picks
+# the id, the device answers `… 2201 0001 0001 0000 0010`). Only txid, port and
+# the multicast are patched. A mono flow or a second flow needs a packet we
+# have no sample of yet; sending this one anyway would create a stereo flow in
+# slot 16 and replace the flow that is there (seen on a Neutrik NA2,
+# 2026-12-07) — so those cases are refused instead.
+CLASSIC_FLOW_ID = 16
 TPL_2201_2CH = bytes.fromhex(
     "280100440000220100000101001000000010000600000000000000000001000200"
     "3c0001000200280a000000000000000030000000000000000300000802138cef440000"
@@ -252,12 +258,41 @@ def create_tx_flow(device_ip: str, channels, multicast_ip: str,
     pkt = build_create_tx_flow(channels, multicast_ip, rtp_port)
     if _create_ok(send(device_ip, pkt, timeout=timeout), "2601"):
         return True, "aes67"
-    # Fall back to the classic flow create (e.g. Neutrik devices).
+    # Fall back to the classic flow create (e.g. Neutrik devices) — for the one
+    # case its packet is known for, see TPL_2201_2CH. On failure the second
+    # value says why.
+    if [int(c) for c in channels] != [1, 2]:
+        return False, "classic-stereo-only"
+    if query_flow_sdp(device_ip, CLASSIC_FLOW_ID, timeout=timeout) is not None:
+        return False, "classic-one-flow"
     resp = send(device_ip, build_create_tx_flow_classic(multicast_ip, rtp_port),
                 timeout=timeout)
     if _create_ok(resp, "2201"):
         return True, "classic"
     return False, None
+
+
+def takes_aes67_flow_commands(device_ip: str, timeout: float = 1.0):
+    """Does the device speak the AES67 flow commands (0x26xx)? Asked with the
+    read-only flow query 0x2600: an AVIO answers it (status 0001), a Neutrik
+    NA2 answers with the error stub 0x0030 (measured 2026-12-07). True / False,
+    or None when the device does not answer at all."""
+    pkt = bytes.fromhex("28090022" "0095" "2600" "0000" + "00" * 6
+                        + "0001000100020002" + "00" * 10)
+    resp = _send_to(device_ip, ARC_PORT, pkt, timeout)
+    if not resp or resp[6:8] != b"\x26\x00" or len(resp) < 10:
+        return None
+    return resp[8:10] == b"\x00\x01"
+
+
+CREATE_REFUSED = {
+    "classic-stereo-only": ("this device does not take the AES67 flow command; for its "
+                            "classic one the gateway only knows a stereo flow of channels "
+                            "1+2 — a mono flow is not possible on it yet"),
+    "classic-one-flow": ("this device already has a multicast flow, and the gateway can "
+                         "only create one on it (a second one would replace it) — "
+                         "remove the existing flow first"),
+}
 
 
 # -- delete / query a multicast TX flow (confirmed via delete_flow_neutrik.pcapng)

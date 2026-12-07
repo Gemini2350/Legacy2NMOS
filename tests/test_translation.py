@@ -182,3 +182,40 @@ def test_aes67_prefix_parse():
     assert dante.parse_aes67_prefix(b"\x00" * 20) is None
 
 
+
+
+def test_classic_flow_create_is_refused_where_its_packet_does_not_fit(monkeypatch):
+    """The classic create packet is known for exactly one case: stereo 1+2 in
+    flow slot 16 (Neutrik). Sending it for a mono flow created a stereo flow,
+    sending it twice replaced the first flow."""
+    sent = []
+
+    def fake_send(ip, pkt, timeout=2.0):
+        sent.append(pkt[6:8].hex())
+        if pkt[6:8].hex() == "2601":
+            return bytes.fromhex("2809000a01252601" "0030")          # Neutrik: no AES67 command
+        if pkt[6:8].hex() == "2201":
+            return bytes.fromhex("28010010008a22010001000100000010")
+        return None
+    monkeypatch.setattr(dante, "send", fake_send)
+    slot16 = [None]
+    monkeypatch.setattr(dante, "query_flow_sdp", lambda ip, slot, timeout=1.0: slot16[0])
+    assert dante.create_tx_flow("10.0.0.2", [1], "239.69.1.1") == (False, "classic-stereo-only")
+    assert dante.create_tx_flow("10.0.0.2", [2], "239.69.1.1") == (False, "classic-stereo-only")
+    assert dante.create_tx_flow("10.0.0.2", [2, 1], "239.69.1.1") == (False, "classic-stereo-only")
+    assert "2201" not in sent                                        # nothing wrong was sent
+    assert dante.create_tx_flow("10.0.0.2", [1, 2], "239.69.1.1") == (True, "classic")
+    slot16[0] = "v=0"                                                # the device has that flow now
+    sent.clear()
+    assert dante.create_tx_flow("10.0.0.2", [1, 2], "239.69.2.2") == (False, "classic-one-flow")
+    assert "2201" not in sent
+    assert set(dante.CREATE_REFUSED) == {"classic-stereo-only", "classic-one-flow"}
+
+
+def test_aes67_flow_command_probe(monkeypatch):
+    answers = {"avio": bytes.fromhex("2809001600952600" "0001" + "00" * 12),
+               "neutrik": bytes.fromhex("2809000a00952600" "0030"), "off": None}
+    monkeypatch.setattr(dante, "_send_to", lambda ip, port, pkt, timeout: answers[ip])
+    assert dante.takes_aes67_flow_commands("avio") is True
+    assert dante.takes_aes67_flow_commands("neutrik") is False
+    assert dante.takes_aes67_flow_commands("off") is None

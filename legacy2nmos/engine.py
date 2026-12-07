@@ -1082,10 +1082,13 @@ class Engine:
             return False, str(e)
         self._log(f"Create TX flow on {ip}: ch{'+'.join(map(str, channels))} "
                   f"-> {multicast}:{port} "
-                  f"({variant + ' ACK' if ok else 'no ACK'})")
+                  + (f"({variant} ACK)" if ok
+                     else "— not sent: " + dante.CREATE_REFUSED[variant]
+                     if variant in dante.CREATE_REFUSED else "(no ACK)"))
         if not ok:
-            return False, ("no acknowledgement from device (neither AES67 nor "
-                           "classic flow create was accepted)")
+            return False, dante.CREATE_REFUSED.get(
+                variant, "no acknowledgement from device (neither AES67 nor "
+                         "classic flow create was accepted)")
         # The device confirmed the flow over ARC — register it as an NMOS sender
         # straight away, no waiting for a SAP announcement. Lift any tombstone
         # from a prior delete of the same multicast so it shows again.
@@ -1182,6 +1185,13 @@ class Engine:
                 return False, "cannot tell which TX channels the flow carries"
             if len(channels) > 2:
                 return False, "flows with more than 2 channels cannot be re-created yet"
+            # Moving means delete and create again. Check BEFORE deleting that
+            # the gateway can create this flow on this device at all — a mono
+            # flow someone made in Dante Controller on a device that only
+            # takes the classic command would otherwise be lost.
+            if channels != [1, 2] and dante.takes_aes67_flow_commands(ip) is False:
+                return False, ("this flow cannot be given a new address: "
+                               + dante.CREATE_REFUSED["classic-stereo-only"])
             # While set, a SAP deletion of the old flow must not drop the stream.
             stream["moving"] = True
             if not dante.delete_tx_flow(ip, flow_id):

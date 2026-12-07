@@ -129,3 +129,25 @@ def test_failed_create_restores_old_flow(gw, monkeypatch):
     assert calls == [("delete", DEV, 2), ("create", "239.66.10.20"), ("create", "239.66.97.144")]
     (stream,) = e.streams.values()
     assert stream["mcast"] == "239.66.97.144" and "moving" not in stream
+
+
+def test_move_is_refused_before_anything_is_deleted(monkeypatch, tmp_path):
+    """A mono flow on a device that only takes the classic create command
+    cannot be re-created — so it must not be deleted for a move."""
+    from legacy2nmos import config as config_mod, dante
+    from legacy2nmos.config import Config
+    from legacy2nmos.dante_devices import DanteDevice
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(Config({"auto_registrar": False}))
+    e.receivers.devices = [DanteDevice(name="Stagebox", ip="10.0.0.2", aes67_enabled=True,
+                                       reachable=True)]
+    deleted = []
+    monkeypatch.setattr(dante, "find_flow", lambda ip, mc: (16, "v=0\r\ni=1 channels: In 1\r\n"))
+    monkeypatch.setattr(dante, "tx_channel_numbers", lambda ip, names: [1])
+    monkeypatch.setattr(dante, "takes_aes67_flow_commands", lambda ip: False)
+    monkeypatch.setattr(dante, "delete_tx_flow", lambda ip, fid: deleted.append(fid) or True)
+    stream = {"src_ip": "10.0.0.2", "mcast": "239.69.1.1", "port": 5004, "external": False,
+              "name": "Stagebox : 16", "hash": "h", "sdp": "v=0"}
+    ok, msg = e._move_dante_flow(stream, "239.66.0.51", 5004)
+    assert not ok and "cannot be given a new address" in msg and deleted == []
