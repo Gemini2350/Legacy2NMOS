@@ -21,6 +21,7 @@ import asyncio
 import json
 import threading
 import time
+import uuid
 
 # --- class ids ---------------------------------------------------------------
 CID_BLOCK = [1, 1]
@@ -289,6 +290,7 @@ class Is12Server:
         self.lock = threading.RLock()
         self.loop = None
         self._clients = {}        # ws -> set(subscribed oids)
+        self._scopes = {}         # ws -> NMOS device id it connected for (or None)
         self._stop = None
         self._thread = None
         self.sync_monitors(notify=False)
@@ -355,7 +357,7 @@ class Is12Server:
                     del self.monitors[nmos_id]
                     added_or_removed = True
         if added_or_removed and notify:
-            self._notify(1, (2, 1), self._root_members())
+            self._notify_members()
 
     def receiver_renamed(self, nmos_id, label):
         """The receiver got a new label: its monitor's userLabel follows."""
@@ -366,7 +368,7 @@ class Is12Server:
             mon.label = label
             mon.props[(1, 6)] = f"Monitor {label}"
         self._notify(mon.oid, (1, 6), mon.props[(1, 6)])
-        self._notify(1, (2, 1), self._root_members())
+        self._notify_members()
 
     def receiver_status_changed(self, nmos_id):
         with self.lock:
@@ -380,7 +382,16 @@ class Is12Server:
         for prop_id, value in changes:
             self._notify(mon.oid, prop_id, value)
 
-    def _root_members(self):
+    def _device_of(self, nmos_id):
+        """NMOS device id a receiver (and so its monitor) belongs to."""
+        rx = self.engine.receivers.get(nmos_id)
+        return self.engine._dante_device_id(rx.dante_device_ip) if rx else None
+
+    def _root_members(self, scope=None):
+        """The root block's members. Every Dante device is its own NMOS device
+        with its own IS-12 address (…/ncp/v1.0/<device id>); a client that
+        connected there sees that device's monitors only. Without a device id
+        in the address: all of them."""
         with self.lock:
             members = [
                 {"role": "DeviceManager", "oid": 2, "constantOid": True,
@@ -390,28 +401,43 @@ class Is12Server:
                  "classId": CID_CLASS_MANAGER, "userLabel": "Class Manager",
                  "owner": 1},
             ]
-            members += [m.descriptor() for m in self.monitors.values()]
+            members += [m.descriptor() for nmos_id, m in self.monitors.items()
+                        if scope is None or self._device_of(nmos_id) == scope]
             return members
+
+    def _device_model(self, scope):
+        """Manufacturer, product and name for the device manager: those of the
+        Dante device the address stands for, else the gateway's own."""
+        manufacturer, product, name = "Gemini2350", "Legacy2NMOS", "Legacy2NMOS"
+        if scope:
+            for d in self.engine.receivers.devices:
+                if self.engine._dante_device_id(d.ip) == scope:
+                    manufacturer = d.manufacturer or manufacturer
+                    product = d.product or d.model or product
+                    name = d.name or name
+                    break
+        return manufacturer, product, name
 
     # ------------------------------------------------------------ properties
 
-    def _get_property(self, oid, level, index):
+    def _get_property(self, oid, level, index, scope=None):
         key = (level, index)
         if oid == 1:
             root = {(1, 1): CID_BLOCK, (1, 2): 1, (1, 3): True, (1, 4): None,
                     (1, 5): "root", (1, 6): "Legacy2NMOS", (1, 7): None,
-                    (1, 8): None, (2, 1): self._root_members()}
+                    (1, 8): None, (2, 1): self._root_members(scope)}
             return root.get(key, KeyError)
         if oid == 2:
+            manufacturer, product, name = self._device_model(scope)
             dm = {(1, 1): CID_DEVICE_MANAGER, (1, 2): 2, (1, 3): True,
                   (1, 4): 1, (1, 5): "DeviceManager",
                   (1, 6): "Device Manager", (1, 7): None, (1, 8): None,
                   (3, 1): "v1.0",
-                  (3, 2): {"name": "Gemini2350"},
-                  (3, 3): {"name": "Legacy2NMOS", "key": "legacy2nmos",
+                  (3, 2): {"name": manufacturer},
+                  (3, 3): {"name": product, "key": "legacy2nmos",
                            "revisionLevel": "1.0.0"},
-                  (3, 4): self.config["node_id"][:13],
-                  (3, 5): None, (3, 6): "Legacy2NMOS", (3, 7): None,
+                  (3, 4): (scope or self.config["node_id"])[:13],
+                  (3, 5): None, (3, 6): name, (3, 7): None,
                   (3, 8): {"generic": 0, "detail": None}, (3, 9): 0}
             return dm.get(key, KeyError)
         if oid == 3:
@@ -427,7 +453,7 @@ class Is12Server:
 
     # ------------------------------------------------------------ commands
 
-    def _handle_command(self, cmd):
+    def _handle_command(self, cmd, scope=None):
         handle = cmd.get("handle")
         oid = cmd.get("oid")
         method = cmd.get("methodId") or {}
@@ -445,7 +471,7 @@ class Is12Server:
         # NcObject 1m1 Get
         if (level, index) == (1, 1):
             pid = args.get("id") or {}
-            value = self._get_property(oid, pid.get("level"), pid.get("index"))
+            value = self._get_property(oid, pid.get("level"), pid.get("index"), scope)
             if value is None:
                 return result(404, error="unknown oid")
             if value is KeyError:
@@ -484,7 +510,7 @@ class Is12Server:
 
         # NcBlock 2m1 GetMemberDescriptors
         if (level, index) == (2, 1) and oid == 1:
-            return result(OK, self._root_members())
+            return result(OK, self._root_members(scope))
 
         # NcReceiverMonitor 4m3 ResetCountersAndMessages
         if (level, index) == (4, 3):
@@ -505,6 +531,8 @@ class Is12Server:
     async def _handler(self, ws):
         import websockets
         self._clients[ws] = set()
+        scope = self._scope_of(ws)
+        self._scopes[ws] = scope
         try:
             async for raw in ws:
                 try:
@@ -516,7 +544,7 @@ class Is12Server:
                     continue
                 mtype = msg.get("messageType")
                 if mtype == MT_COMMAND:
-                    responses = [self._handle_command(c)
+                    responses = [self._handle_command(c, scope)
                                  for c in msg.get("commands", [])]
                     await ws.send(json.dumps({
                         "protocolVersion": "1.0",
@@ -533,12 +561,23 @@ class Is12Server:
             pass  # normal client disconnect
         finally:
             self._clients.pop(ws, None)
+            self._scopes.pop(ws, None)
 
-    def _notify(self, oid, prop_id, value):
-        """Send a PropertyChanged notification to subscribed clients."""
-        if not self.loop:
-            return
-        payload = json.dumps({
+    @staticmethod
+    def _scope_of(ws):
+        """The NMOS device id at the end of the address a client connected to
+        (ws://…/x-nmos/ncp/v1.0/<device id>), or None."""
+        request = getattr(ws, "request", None)
+        path = getattr(request, "path", None) or getattr(ws, "path", "") or ""
+        last = path.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        try:
+            return str(uuid.UUID(last))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _property_changed(oid, prop_id, value):
+        return json.dumps({
             "protocolVersion": "1.0", "messageType": MT_NOTIFICATION,
             "notifications": [{
                 "oid": oid,
@@ -551,6 +590,26 @@ class Is12Server:
                 },
             }],
         })
+
+    def _notify_members(self):
+        """The root block's member list changed: tell every client the list as
+        it sees it (see _root_members)."""
+        if not self.loop:
+            return
+
+        def broadcast():
+            for ws, subs in list(self._clients.items()):
+                if 1 in subs:
+                    members = self._root_members(self._scopes.get(ws))
+                    asyncio.ensure_future(ws.send(self._property_changed(1, (2, 1), members)))
+
+        self.loop.call_soon_threadsafe(broadcast)
+
+    def _notify(self, oid, prop_id, value):
+        """Send a PropertyChanged notification to subscribed clients."""
+        if not self.loop:
+            return
+        payload = self._property_changed(oid, prop_id, value)
 
         def broadcast():
             for ws, subs in list(self._clients.items()):

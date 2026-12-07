@@ -1,4 +1,6 @@
 """Default RX/TX planning and the 'foreign sender vanished' registry recheck."""
+import time
+
 import pytest
 
 from legacy2nmos import config as config_mod
@@ -178,7 +180,6 @@ def registered_engine(engine, monkeypatch):
     monkeypatch.setattr(engine_mod.requests, "delete", reg.delete)
     monkeypatch.setattr(engine_mod.requests, "get", reg.get)
     engine._node, engine._device = engine._build_node(), engine._build_device()
-    engine._rx_device = engine._build_rx_device()
     return engine, reg
 
 
@@ -211,14 +212,16 @@ def test_failed_receiver_update_is_retried(registered_engine):
     reg.fail_receiver = False
     if e._node_registered and not e._receivers_synced:      # what the loop does
         e._sync_receivers()
-    assert [k for k, _ in reg.posts] == ["receiver", "device"] and e._receivers_synced
+    assert [k for k, _ in reg.posts] == ["receiver"] and e._receivers_synced
 
 
 def test_removed_receiver_is_deleted_or_cleaned_up_later(registered_engine):
     e, reg = registered_engine
     rx = e.receivers.add("rrrr", "10.0.0.1", 1, 2)
     e._heartbeat()
-    assert e.remove_receiver(rx.nmos_id) and reg.deletes == [rx.nmos_id]
+    # ... and with its last receiver the Dante device's NMOS device goes too
+    assert e.remove_receiver(rx.nmos_id)
+    assert reg.deletes == [rx.nmos_id, e._dante_device_id("10.0.0.1")]
     # removed while not registered: remembered for the orphan cleanup
     rx2 = e.receivers.add("rrrr2", "10.0.0.1", 1, 2)
     e._node_registered, e._orphans_cleaned = False, True
@@ -388,3 +391,271 @@ def test_auto_aes67_reboots_only_after_the_device_confirmed(engine, monkeypatch)
     engine._apply_dante_defaults()
     assert ("reboot", "10.0.0.2") not in sent and engine._auto_aes67_reboot == {}
     assert any("did not confirm" in line for line in engine.log)
+
+
+# ---- every Dante device is its own NMOS device
+
+def _flow_sdp(ip, mcast, name="Flow"):
+    return (f"v=0\r\no=- 1 2 IN IP4 {ip}\r\ns={name}\r\nc=IN IP4 {mcast}/32\r\nt=0 0\r\n"
+            "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+
+
+def test_each_dante_device_is_its_own_nmos_device(registered_engine):
+    e, reg = registered_engine
+    avio, neutrik = dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Neutrik")
+    neutrik.manufacturer, neutrik.product = "Neutrik-AG", "NA2-IO-DPRO"
+    e.receivers.devices = [avio, neutrik]
+    rx1 = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    rx2 = e.receivers.add("Neutrik RX", "10.0.0.2", 1, 2)
+    e._heartbeat()
+    d1, d2, own = e._dante_device_id("10.0.0.1"), e._dante_device_id("10.0.0.2"), \
+        e.config["device_id"]
+    assert len({d1, d2, own}) == 3 and d1 == e._dante_device_id("10.0.0.1")     # stable
+
+    def last(kind, rid):
+        return [data for k, data in reg.posts if k == kind and data["id"] == rid][-1]
+    # the device is posted before the receiver that belongs to it
+    order = [(k, data["id"]) for k, data in reg.posts]
+    assert order.index(("device", d1)) < order.index(("receiver", rx1.nmos_id))
+    assert last("receiver", rx1.nmos_id)["device_id"] == d1
+    assert last("receiver", rx2.nmos_id)["device_id"] == d2
+    assert last("device", d1)["label"] == "AVIO" and last("device", d1)["receivers"] == [rx1.nmos_id]
+    assert last("device", d2)["description"] == "Dante device 10.0.0.2 — Neutrik-AG NA2-IO-DPRO"
+    ncp = [c["href"] for c in last("device", d2)["controls"] if "ncp" in c["type"]]
+    assert ncp == [f"ws://{e._ip()}:{e.config['ncp_port']}/x-nmos/ncp/v1.0/{d2}"]
+
+    # a flow the AVIO sends: source, flow and sender under the AVIO's device
+    h = e._ingest(_flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2"), "dante")
+    stream = e.streams[h]
+    assert stream["registered"] and stream["device_id"] == d1
+    for kind in ("source", "flow", "sender"):
+        assert [data["device_id"] for k, data in reg.posts if k == kind] == [d1]
+    assert last("device", d1)["senders"] == [stream["sender_id"]]
+    # a SAP stream of other equipment stays with the gateway's own device
+    h2 = e._ingest(_flow_sdp("10.9.9.9", "239.1.1.1", "Elsewhere"), "sap")
+    assert e.streams[h2]["device_id"] == own
+    assert last("device", own)["senders"] == [e.streams[h2]["sender_id"]]
+    assert {d["id"] for d in e.node_resources()["devices"]} == {own, d1, d2}
+
+    # the Dante device is renamed: the NMOS device follows with the next scan
+    reg.posts.clear()
+    avio.name = "Studio A"
+    e._sync_devices()
+    assert [(k, data["label"]) for k, data in reg.posts] == [("device", "Studio A")]
+    reg.posts.clear()
+    e._sync_devices()
+    assert reg.posts == []                                  # nothing changed, nothing sent
+    # it goes offline: the device keeps its name
+    avio.reachable = False
+    e._sync_devices()
+    assert reg.posts == [] and e._devices[d1]["label"] == "Studio A"
+
+    # the Neutrik loses its only receiver: its NMOS device is removed
+    reg.deletes.clear()
+    assert e.remove_receiver(rx2.nmos_id)
+    assert reg.deletes == [rx2.nmos_id, d2] and d2 not in e._devices
+    # the AVIO keeps its device while the flow exists, then that goes too
+    e.remove_receiver(rx1.nmos_id)
+    assert d1 in e._devices and e._devices[d1]["receivers"] == []
+    e.remove_stream(h)
+    assert d1 not in e._devices and reg.deletes[-1] == d1
+
+
+def test_stream_heard_over_sap_moves_to_its_dante_device(registered_engine):
+    """With SAP on, a flow can be heard before the device was scanned."""
+    e, reg = registered_engine
+    e._heartbeat()
+    own = e.config["device_id"]
+    sdp = _flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2")
+    h = e._ingest(sdp, "sap")
+    assert e.streams[h]["device_id"] == own
+    sender_id = e.streams[h]["sender_id"]
+    e.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    e._ingest(sdp, "dante")                                  # the device reports it
+    d1 = e._dante_device_id("10.0.0.1")
+    assert e.streams[h]["device_id"] == d1 and e.streams[h]["sender_id"] == sender_id
+    sender = [data for k, data in reg.posts if k == "sender"][-1]
+    assert sender["id"] == sender_id and sender["device_id"] == d1
+    assert e._devices[d1]["senders"] == [sender_id] and e._device["senders"] == []
+
+
+def test_registry_that_lost_the_node_gets_the_devices_again(registered_engine):
+    e, reg = registered_engine
+    e.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    rx = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    e._heartbeat()
+    d1 = e._dante_device_id("10.0.0.1")
+    reg.posts.clear()
+    e._node_registered = False                               # what a 404 heartbeat does
+    e._reregister_all()
+    order = [(k, data["id"]) for k, data in reg.posts]
+    assert order[0][0] == "node" and ("device", d1) in order
+    assert order.index(("device", d1)) < order.index(("receiver", rx.nmos_id))
+
+
+def test_is12_address_per_device_shows_its_monitors_only(registered_engine):
+    from legacy2nmos import is12
+    e, reg = registered_engine
+    avio, neutrik = dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Neutrik")
+    neutrik.manufacturer, neutrik.product = "Neutrik-AG", "NA2-IO-DPRO"
+    e.receivers.devices = [avio, neutrik]
+    rx1 = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    rx2 = e.receivers.add("Neutrik RX", "10.0.0.2", 1, 2)
+    server = is12.Is12Server(e, e.config)
+    d1, d2 = e._dante_device_id("10.0.0.1"), e._dante_device_id("10.0.0.2")
+
+    def monitors(scope):
+        return [m["userLabel"] for m in server._root_members(scope) if m["oid"] >= 10]
+    assert monitors(d1) == ["Monitor AVIO RX"] and monitors(d2) == ["Monitor Neutrik RX"]
+    assert monitors(None) == ["Monitor AVIO RX", "Monitor Neutrik RX"]     # old address: all
+    assert monitors("00000000-0000-0000-0000-000000000000") == []
+
+    def get(oid, prop, scope):
+        return server._handle_command({"handle": 1, "oid": oid,
+                                       "methodId": {"level": 1, "index": 1},
+                                       "arguments": {"id": {"level": prop[0], "index": prop[1]}}},
+                                      scope)["result"]["value"]
+    # the device model names the Dante device behind the address
+    assert get(2, (3, 2), d2) == {"name": "Neutrik-AG"}
+    assert get(2, (3, 3), d2)["name"] == "NA2-IO-DPRO" and get(2, (3, 6), d2) == "Neutrik"
+    assert get(2, (3, 2), None) == {"name": "Gemini2350"}
+    assert [m["userLabel"] for m in get(1, (2, 1), d1) if m["oid"] >= 10] == ["Monitor AVIO RX"]
+
+    class _Ws:
+        def __init__(self, path):
+            self.request = type("R", (), {"path": path})()
+    assert server._scope_of(_Ws(f"/x-nmos/ncp/v1.0/{d2}")) == d2
+    assert server._scope_of(_Ws("/x-nmos/ncp/v1.0")) is None
+    assert server._scope_of(_Ws("/x-nmos/ncp/v1.0/")) is None
+
+
+def test_resource_that_changes_device_is_removed_and_registered_anew(registered_engine, monkeypatch):
+    """nmos-cpp answers 400 when an existing receiver is posted with another
+    device id — the update from a gateway with the single "Dante RX" device."""
+    e, reg = registered_engine
+    rx = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    in_registry = {rx.nmos_id: "old-rx-device"}            # as the old version left it
+    accept, delete = reg.post, reg.delete
+
+    def post(url, json=None, timeout=0):
+        if url.endswith("/resource") and json["type"] == "receiver":
+            rid, did = json["data"]["id"], json["data"]["device_id"]
+            if in_registry.get(rid, did) != did:
+                r = _Resp(400)
+                r.text = ('{"code":400,"error":"Bad Request; request for registration on '
+                          'parent device ' + did + ' conflicts with the existing registration"}')
+                return r
+            in_registry[rid] = did
+        return accept(url, json=json, timeout=timeout)
+
+    def remove(url, timeout=0):
+        in_registry.pop(url.rsplit("/", 1)[-1], None)
+        return delete(url, timeout=timeout)
+    monkeypatch.setattr(engine_mod.requests, "post", post)
+    monkeypatch.setattr(engine_mod.requests, "delete", remove)
+    e._heartbeat()
+    d1 = e._dante_device_id("10.0.0.1")
+    assert in_registry == {rx.nmos_id: d1} and reg.deletes == [rx.nmos_id]
+    assert e._receivers_synced is True
+    assert any("moved to its own NMOS device" in line for line in e.log)
+
+
+# ---- several TX flows on one device (two mono senders)
+
+def test_two_mono_flows_on_one_device(engine, monkeypatch):
+    from legacy2nmos import dante
+    created = []
+    monkeypatch.setattr(dante, "create_tx_flow",
+                        lambda ip, ch, mc, port: created.append((ip, list(ch), mc)) or (True, "aes67"))
+    avio = dev("192.168.97.144", "AVIOUSBC", mcast_prefix=66)
+    engine.receivers.devices = [avio]
+
+    def suggest():
+        return engine._with_sender_names(engine.receivers.as_api())["devices"][0]["tx_suggest"]
+    first = suggest()
+    assert first == "239.66.97.144"
+    ok, msg = engine.create_tx_flow(avio.ip, [1], first, name="Left")
+    assert ok, msg
+    # the dialog now proposes another address ...
+    second = suggest()
+    assert second == "239.66.98.144"
+    # ... and the same one again is refused instead of replacing the first flow
+    ok, msg = engine.create_tx_flow(avio.ip, [2], first, name="Right")
+    assert not ok and "already used by Left" in msg and len(created) == 1
+    ok, msg = engine.create_tx_flow(avio.ip, [2], second, name="Right")
+    assert ok, msg
+    assert sorted((s["name"], s["mcast"]) for s in engine.streams.values()) == \
+        [("Left", first), ("Right", second)]
+    assert engine.config["flow_channels"][f"{avio.ip}|{first}:5004"] == [1]
+    assert engine.config["flow_channels"][f"{avio.ip}|{second}:5004"] == [2]
+    # the same channel twice is a mistake, not a stereo flow
+    ok, msg = engine.create_tx_flow(avio.ip, [2, 2], "239.66.99.144")
+    assert not ok and "selected twice" in msg and len(created) == 2
+
+
+def test_flow_at_an_address_another_flow_just_left(engine, monkeypatch):
+    """A controller moved the flow away from its address; a new flow created at
+    that address must not be swallowed as a late report of the old one."""
+    from legacy2nmos import dante
+    monkeypatch.setattr(dante, "create_tx_flow", lambda *a, **k: (True, "aes67"))
+    avio = dev("192.168.97.144", "AVIOUSBC", mcast_prefix=66)
+    engine.receivers.devices = [avio]
+    engine._moved_away[("239.66.1.1", 5004)] = time.time() + 90
+    ok, msg = engine.create_tx_flow(avio.ip, [1], "239.66.1.1")
+    assert ok, msg
+    assert [s["mcast"] for s in engine.streams.values()] == ["239.66.1.1"]
+
+
+def test_moved_flow_keeps_the_channels_the_device_reports(engine, monkeypatch):
+    """A controller hands out addresses from a pool and reuses them. The record
+    of an earlier flow at an address must not decide which channels a flow that
+    sits there now is re-created with."""
+    from legacy2nmos import dante
+    engine.config["flow_channels"]["10.0.0.1|239.66.0.47:5004"] = [1]      # an earlier flow
+    monkeypatch.setattr(dante, "tx_channel_numbers", lambda ip, names: [2])
+    sdp = "v=0\r\ns=AVIO : 1\r\ni=1 channels: Right\r\nc=IN IP4 239.66.0.47/32\r\n"
+    assert engine._flow_channels("10.0.0.1", sdp, "239.66.0.47", 5004) == [2]
+    # the device cannot be asked for names: the record is the fallback
+    monkeypatch.setattr(dante, "tx_channel_numbers", lambda ip, names: None)
+    assert engine._flow_channels("10.0.0.1", sdp, "239.66.0.47", 5004) == [1]
+    assert engine._flow_channels("10.0.0.1", sdp, "239.9.9.9", 5004) is None
+
+
+def test_delete_asks_the_device_which_flow_it_is(engine, monkeypatch):
+    """After a move the flow has a new id while the stream still carries the
+    old name — deleting by the name would remove another flow."""
+    from legacy2nmos import dante
+    deleted = []
+    monkeypatch.setattr(dante, "find_flow_id", lambda ip, mcast, **k: {"239.66.0.47": 2}.get(mcast))
+    monkeypatch.setattr(dante, "delete_tx_flow", lambda ip, fid: deleted.append(fid) or True)
+    engine.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    engine._delete_dante_flow({"src_ip": "10.0.0.1", "origin": "dante", "name": "AVIO : 1",
+                               "mcast": "239.66.0.47"})
+    assert deleted == [2]
+    # not on the device under that address: the name is the fallback
+    engine._delete_dante_flow({"src_ip": "10.0.0.1", "origin": "dante", "name": "AVIO : 7",
+                               "mcast": "239.1.2.3"})
+    assert deleted == [2, 7]
+
+
+def test_change_notification_refreshes_that_device_only(engine, monkeypatch):
+    refreshed = []
+    monkeypatch.setattr(engine, "refresh_dante_device", lambda ip: refreshed.append(ip) or True)
+    change = (b"\xff\xff\x00\x20\x00\x01\x00\x00" + bytes(6) + b"\x00\x00" + b"Audinate"
+              + b"\x07\x38\x01\x04" + bytes(4))
+    engine._on_conmon("10.0.0.1", change)
+    engine._on_conmon("10.0.0.1", change)
+    engine._on_conmon("10.0.0.2", change)
+    assert engine._changed == {"10.0.0.1", "10.0.0.2"} and engine._rescan.is_set()
+    assert sum("reported a change" in line for line in engine.log) == 2      # once per device
+
+
+def test_node_api_lists_the_dante_devices_without_a_registry(engine):
+    engine._node, engine._device = engine._build_node(), engine._build_device()
+    engine.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    rx = engine.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    res = engine.node_resources()
+    d1 = engine._dante_device_id("10.0.0.1")
+    assert [(d["label"], d["receivers"]) for d in res["devices"]] == \
+        [("SAP Senders", []), ("AVIO", [rx.nmos_id])]
+    assert res["receivers"][0]["device_id"] == d1 == res["devices"][1]["id"]

@@ -222,7 +222,6 @@ function deviceCard(d, senders, receivers) {
           title="Rename this Dante device" aria-label="Rename this Dante device"></button>
         <span class="mono device-ip">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
-        ${d.via_dns ? badge("sap", "via DNS") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
@@ -634,10 +633,9 @@ function openCreateTx(ip, name) {
   $("tx-ch2").value = 2;
   $("tx-port").value = 5004;
   $("tx-name").value = "";
-  // prefill multicast from the device's prefix if known
+  // an address no known stream uses yet (two flows cannot share one)
   const dev = (window._lastDevices || []).find((x) => x.ip === ip);
-  $("tx-mcast").value = dev && dev.mcast_prefix
-    ? `239.${dev.mcast_prefix}.1.1` : "239.69.1.1";
+  $("tx-mcast").value = (dev && dev.tx_suggest) || "239.69.1.1";
   $("tx-error").textContent = "";
   openModal("modal-tx");
 }
@@ -654,12 +652,14 @@ $("btn-tx-confirm").onclick = async () => {
     port: parseInt($("tx-port").value, 10) || 5004,
     name: $("tx-name").value.trim(),
   };
+  $("btn-tx-confirm").disabled = true;       // one click, one flow
   const r = await fetch("/api/devices/tx", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   const res = await r.json();
+  $("btn-tx-confirm").disabled = false;
   if (!r.ok) {
     $("tx-error").textContent = res.message || "Failed to create flow.";
     return;
