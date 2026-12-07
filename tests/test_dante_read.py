@@ -134,6 +134,13 @@ def test_device_from_query_result():
     assert (d.name, d.aes67_enabled, d.rx_status, d.mcast_prefix) == \
         ("AVIO-USBC", True, {1: 14, 2: 10}, 69)
     assert d.model == "455630" and d.reachable and not d.aes67_reboot
+    assert d.aes67_supported
+    # supported but switched off -> offer "Enable AES67"
+    off = _device("10.0.0.9", dict(info, aes67=False))
+    assert off.aes67_supported and not off.aes67_enabled
+    # device reports no AES67 mode at all (e.g. QSC Core) -> nothing to enable
+    none = _device("10.0.0.9", dict(info, aes67=None))
+    assert not none.aes67_supported and not none.aes67_enabled
     # configured on the device but not running yet -> reboot required
     dante.AES67_STATE["10.0.0.9"] = 0x02
     info["aes67"] = False
@@ -143,4 +150,5 @@ def test_device_from_query_result():
     # no answer from the device
     d = _device("10.0.0.9", None, manual=True)
     assert not d.reachable and d.manual and d.name == "10.0.0.9"
+    assert not d.aes67_supported
     assert _model("DIOUSBC") == "DIOUSBC"
