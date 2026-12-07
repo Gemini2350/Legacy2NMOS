@@ -120,7 +120,8 @@ def make_server(engine, config):
                                "dns_sd_nameserver", "interface_ip", "sap_group",
                                "sap_port", "stream_timeout", "http_port",
                                "device_scan_interval", "registry_recheck_interval",
-                               "sap_enabled", "dante_enabled")
+                               "sap_enabled", "dante_enabled",
+                               "auto_rx", "auto_tx")
                     for key in allowed:
                         if key in body:
                             config[key] = body[key]

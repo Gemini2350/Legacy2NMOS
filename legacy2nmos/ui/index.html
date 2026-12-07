@@ -259,6 +259,14 @@
       <input type="checkbox" id="cfg-dante-enabled">
       Dante <small>(scan Dante devices, receivers, Create TX + Dante tab)</small>
     </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-auto-rx">
+      Default receiver <small>(a 2-channel NMOS receiver for every AES67 Dante device)</small>
+    </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-auto-tx">
+      Default TX flow <small>(creates a 2-channel multicast flow on every AES67 Dante device)</small>
+    </label>
     <label>NMOS Registration API URL <small>(manual override — leave empty to use auto-discovery)</small>
       <input type="text" id="cfg-registrar" placeholder="empty = auto-discover via DNS-SD">
     </label>

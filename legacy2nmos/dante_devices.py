@@ -55,6 +55,7 @@ class DanteDevice:
     # probe. Devices without the feature (QSC Core, AVIO analog out 455630)
     # stay silent on the probe.
     aes67_supported: bool = False
+    host: str = ""            # mDNS host name (stable id); empty for manual devices
 
 
 def _model(model):
@@ -131,7 +132,8 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
     from . import dante
     if info is None:
         return DanteDevice(name=fallback_name or ip, ip=ip, aes67_enabled=False,
-                           model=_model(model), manual=manual, reachable=False)
+                           model=_model(model), manual=manual, reachable=False,
+                           host="" if manual else fallback_name)
     running, configured = dante.aes67_state(ip)
     return DanteDevice(
         name=info["name"] or fallback_name or ip,
@@ -150,6 +152,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
         aes67_supported=info["aes67"] is True or configured is not None,
+        host="" if manual else fallback_name,
     )
 
 

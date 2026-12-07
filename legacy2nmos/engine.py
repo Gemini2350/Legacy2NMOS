@@ -13,6 +13,7 @@ from .sdp import parse_sdp, parse_sap, build_match_key, format_string
 
 HB_INTERVAL = 5
 QUERY_CACHE_TTL = 10
+EXTERNAL_RECHECK_INTERVAL = 30   # s between 'is the foreign sender still there?' checks
 
 
 def gen_id():
@@ -81,6 +82,8 @@ class Engine:
         self._rescan = threading.Event()   # set by Dante change notifications
         self._sender_names = {}     # sender id -> (timestamp, info or None)
         self._sender_lookups = set()
+        self._auto_tx_failed = set()    # device keys whose default TX failed
+        self._last_external_check = 0
         self.receivers = ReceiverManager(config, self._log)
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
@@ -887,6 +890,7 @@ class Engine:
                 self._heartbeat()
                 self._retry_pending()
                 self._recheck_registry()
+                self._recheck_external()
             self._expire_streams()
             for _ in range(HB_INTERVAL * 2):
                 if not self.running:
@@ -925,6 +929,38 @@ class Engine:
                     stream["sender_id"] = existing["id"]
                     stream["source_id"] = None
                     stream["flow_id"] = None
+
+    def _recheck_external(self):
+        """The other direction of _recheck_registry: a stream we left to a
+        native / foreign sender ("external"). If that sender has vanished from
+        the registry — its node restarted, or another gateway that had
+        registered it went away — nobody represents the stream any more, so we
+        register it ourselves again instead of staying 'external' forever."""
+        now = time.time()
+        if now - self._last_external_check < EXTERNAL_RECHECK_INTERVAL:
+            return
+        self._last_external_check = now
+        with self.lock:
+            external = [s for s in self.streams.values()
+                        if s["external"] and s.get("sender_id")]
+        if not external:
+            return
+        query = self._registrar().replace("registration", "query")
+        for stream in external:
+            try:
+                r = requests.get(f"{query}/senders/{stream['sender_id']}", timeout=2)
+            except requests.RequestException:
+                return                      # registry trouble: try again later
+            if r.status_code != 404:
+                continue
+            self._log(f"Sender {stream['sender_id'][:8]}… for "
+                      f"{stream['name'] or stream['mcast']} left the registry "
+                      f"— registering the stream ourselves")
+            with self.lock:
+                stream.update(external=False, registered=False, sender_id=None,
+                              source_id=None, flow_id=None)
+            self._query_cache_ts = 0        # the cached registry view is stale
+            self._try_register(stream)
 
     def _auto_discover(self):
         """Find the registry via unicast DNS-SD when none is reachable."""
@@ -1139,6 +1175,10 @@ class Engine:
         active = min(idle, 10)  # poll faster while a receiver is patched
         while self.running:
             self.receivers.refresh_devices()
+            try:
+                self._apply_dante_defaults()
+            except Exception as e:  # noqa: BLE001 - never kill the scan loop
+                self._log(f"Dante defaults failed: {e}")
             any_active = any(s["summary"]["active"]
                              for s in self.receivers.state.values())
             interval = active if any_active else idle
@@ -1152,6 +1192,51 @@ class Engine:
                     time.sleep(1.5)        # let the notification burst settle
                     self._rescan.clear()
                     break
+
+    def _apply_dante_defaults(self):
+        """Create the default 2-channel receiver / TX flow for AES67 devices
+        that do not have one yet (once per device, see dante_defaults.plan)."""
+        if not (self.config["auto_rx"] or self.config["auto_tx"]):
+            return
+        from . import dante, dante_defaults
+        with self.lock:
+            devices = list(self.receivers.devices)
+            receiver_ips = {r.dante_device_ip for r in self.receivers.receivers.values()}
+            sender_ips = {s["src_ip"] for s in self.streams.values()}
+        actions = dante_defaults.plan(
+            devices, receiver_ips, sender_ips,
+            set(self.config["auto_done_rx"]), set(self.config["auto_done_tx"]),
+            self.config["auto_rx"], self.config["auto_tx"])
+        changed = False
+        for action in actions:
+            kind, key = action[0], action[1]
+            if kind == "rx":
+                _, _, d, n = action
+                label = f"{d.name} RX 1-{n}" if n > 1 else f"{d.name} RX 1"
+                self.add_receiver(label, d.ip, 1, n)
+                self._log(f"Default receiver created for {d.name} ({d.ip})")
+            elif kind == "tx":
+                _, _, d, channels, mcast = action
+                if key in self._auto_tx_failed:
+                    continue
+                # SAP may not have told us yet: ask the device itself whether
+                # it already sends a multicast flow before adding another one.
+                has_flow = any(dante.query_flow_sdp(d.ip, slot, timeout=0.5)
+                               for slot in range(1, 5))
+                if not has_flow:
+                    ok, msg = self.create_tx_flow(d.ip, channels, mcast,
+                                                  dante_defaults.DEFAULT_PORT)
+                    if not ok:
+                        self._auto_tx_failed.add(key)     # retry after a restart
+                        self._log(f"Default TX flow for {d.name} ({d.ip}) failed: {msg}")
+                        continue
+                    self._log(f"Default TX flow created for {d.name}: {mcast}")
+            done = "auto_done_tx" if kind in ("tx", "done_tx") else "auto_done_rx"
+            if key not in self.config[done]:
+                self.config[done].append(key)
+                changed = True
+        if changed:
+            self.config.save()
 
     def _dante_notify_loop(self):
         """Listen for Dante conmon notifications (224.0.0.231:8702). Devices

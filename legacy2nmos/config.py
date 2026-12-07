@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -27,6 +28,10 @@ DEFAULTS = {
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "sap_enabled": True,         # run the SAP discovery listener + show its tab
     "dante_enabled": True,       # run the Dante device scan + show its tab
+    "auto_rx": True,             # default 2-ch receiver per AES67 Dante device
+    "auto_tx": True,             # default 2-ch TX flow per AES67 Dante device
+    "auto_done_rx": [],          # device keys whose default receiver was made
+    "auto_done_tx": [],          # device keys whose default TX flow was made
 }
 
 
@@ -56,7 +61,9 @@ def config_path():
 
 class Config:
     def __init__(self, data):
-        self.data = dict(DEFAULTS)
+        # deep copy: DEFAULTS holds lists/dicts that must not be shared (and
+        # mutated) across Config instances
+        self.data = copy.deepcopy(DEFAULTS)
         self.data.update(data or {})
         # Node/device IDs must survive restarts, otherwise every launch
         # leaves orphaned resources in the registry.
