@@ -167,11 +167,11 @@ function missingDeviceCard(ip, receivers) {
     </div>
     <div class="device-body">
       <div class="lane">
-        <div class="lane-title">Sending (TX) &rarr; NMOS senders</div>
+        <div class="lane-title tx">Senders</div>
         <div class="lane-empty">unknown while the device is offline</div>
       </div>
       <div class="lane">
-        <div class="lane-title">Receiving (RX) &larr; NMOS receivers <span class="count">${receivers.length}</span></div>
+        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span></div>
         <table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>
       </div>
     </div>`;
@@ -184,8 +184,8 @@ function deviceCard(d, senders, receivers) {
   const rate = d.sample_rate ? (d.sample_rate / 1000) + " kHz" : "";
   const prefix = d.mcast_prefix
     ? `<span class="mono">239.${d.mcast_prefix}.x.x</span>
-       <button class="icon" data-prefix="${esc(d.ip)}" data-pfxval="${d.mcast_prefix}"
-         title="Set AES67 multicast prefix">edit</button>`
+       <button class="pencil" data-prefix="${esc(d.ip)}" data-pfxval="${d.mcast_prefix}"
+         title="Set AES67 multicast prefix" aria-label="Set AES67 multicast prefix"></button>`
     : "";
 
   const txRows = senders.length
@@ -199,6 +199,8 @@ function deviceCard(d, senders, receivers) {
     <div class="device-head">
       <div class="device-title">
         <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
+        <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Rename this Dante device" aria-label="Rename this Dante device"></button>
         <span class="mono device-ip">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
         ${d.via_dns ? badge("sap", "via DNS") : ""}
@@ -221,8 +223,6 @@ function deviceCard(d, senders, receivers) {
           title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
         <button class="icon" data-devrefresh="${esc(d.ip)}"
           title="Ask this device again now (status, flows, AES67)">&#8635;</button>
-        <button class="icon" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
-          title="Rename this Dante device">rename</button>
         <button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device">+ Create TX</button>
         <button class="icon" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
@@ -233,11 +233,11 @@ function deviceCard(d, senders, receivers) {
     </div>
     <div class="device-body">
       <div class="lane">
-        <div class="lane-title">Sending (TX) &rarr; NMOS senders <span class="count">${senders.length}</span></div>
+        <div class="lane-title tx">Senders <span class="count">${senders.length}</span></div>
         ${txRows}
       </div>
       <div class="lane">
-        <div class="lane-title">Receiving (RX) &larr; NMOS receivers <span class="count">${receivers.length}</span></div>
+        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span></div>
         ${rxRows}
       </div>
     </div>`;
@@ -252,17 +252,18 @@ function senderRow(s, showSrc) {
   else status = badge("pending", "pending");
   const src = showSrc ? `<td class="mono">${esc(s.src_ip)}</td>` : "";
   return `<tr class="${s.stale ? "stale" : ""}">
-    <td class="name" title="${esc(s.name)}">${esc(s.name) || "<i>unnamed</i>"}</td>
-    <td class="mono">${esc(s.mcast)}:${s.port ?? ""}</td>
-    <td>${esc(s.format)}</td>
+    <td class="name" title="${esc(s.name)}"><span class="name-wrap">
+      <span class="name-text">${esc(s.name) || "<i>unnamed</i>"}</span>
+      <button class="pencil" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
+        title="Set the NMOS name" aria-label="Set the NMOS name"></button></span></td>
+    <td class="mono c-addr">${esc(s.mcast)}:${s.port ?? ""}</td>
+    <td class="c-format">${esc(s.format)}</td>
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
-    <td>${status} ${signalIcon(s.signal)}</td>
-    <td data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
+    <td class="c-status">${status}${signalIcon(s.signal)}</td>
+    <td class="c-ago" data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
-      <button class="icon" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
-        title="Set the NMOS name">name</button>
       <button class="icon" data-sdp="${s.hash}" title="View SDP">SDP</button>
       <button class="icon" data-del="${s.hash}" title="Remove stream">&#10005;</button>
     </td></tr>`;
@@ -302,15 +303,16 @@ function receiverRow(r) {
     lastCmd += ` <button class="icon" data-rxdetail="${r.nmos_id}">details</button>`;
   }
   return `<tr>
-    <td class="name" title="${esc(r.label)}">${esc(r.label)}</td>
-    <td class="mono">ch ${chRange} (${r.channels})</td>
-    <td>${patch}</td>
-    <td>${flow} ${signalIcon(r.signal)}</td>
-    <td class="mono">${esc(r.source)}${sender}</td>
-    <td>${lastCmd}</td>
+    <td class="name" title="${esc(r.label)}"><span class="name-wrap">
+      <span class="name-text">${esc(r.label)}</span>
+      <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
+        title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button></span></td>
+    <td class="mono c-chan">ch ${chRange} (${r.channels})</td>
+    <td class="c-patch">${patch}</td>
+    <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
+    <td class="mono c-source">${esc(r.source)}${sender}</td>
+    <td class="c-cmd">${lastCmd}</td>
     <td class="row-actions">
-      <button class="icon" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
-        title="Rename this NMOS receiver">name</button>
       <button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>
     </td></tr>`;
 }
@@ -459,9 +461,9 @@ async function cymaticLoad(host) {
       <td>${badge(statusCls(x.status), esc(String(x.status)))}</td></tr>`).join("")
     : `<tr><td class="lane-empty">none</td></tr>`;
   box.innerHTML = `
-    <div class="lane"><div class="lane-title">Sources (TX) &rarr; NMOS senders${ttlWarn}</div>
+    <div class="lane"><div class="lane-title tx">Sources${ttlWarn}</div>
       <table><tbody>${srcRows}</tbody></table></div>
-    <div class="lane"><div class="lane-title">Outputs (RX) &larr; NMOS receivers</div>
+    <div class="lane"><div class="lane-title rx">Outputs</div>
       <table><tbody>${outRows}</tbody></table></div>`;
 }
 
@@ -476,8 +478,8 @@ function statusCls(s) {
 // Signal indicator from the device's metering (Dante Controller's speaker
 // icon): green = signal, dim = silence, nothing = device reports no levels.
 function signalIcon(signal) {
-  if (signal === true) return '<span class="sig on" title="signal present">&#128266;</span>';
-  if (signal === false) return '<span class="sig off" title="no signal (silence)">&#128264;</span>';
+  if (signal === true) return '<span class="sig on" role="img" title="signal present" aria-label="signal present"></span>';
+  if (signal === false) return '<span class="sig off" role="img" title="no signal (silence)" aria-label="no signal"></span>';
   return "";
 }
 
