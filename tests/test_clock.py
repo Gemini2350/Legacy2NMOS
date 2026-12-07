@@ -1,0 +1,226 @@
+"""Clock status (PTP) of Dante devices and the unicast status subscription.
+All packets are real ones: the clock status messages come from the user's
+capture of 2026-12-07, which contains an AVIO boot (listening -> synchronising
+-> locked) and an AVIO that was leader for a moment."""
+import time
+
+import pytest
+
+from legacy2nmos import config as config_mod
+from legacy2nmos import dante, is12
+from legacy2nmos.dante_devices import DanteDevice, _device
+from legacy2nmos.receivers import ReceiverManager
+
+H = bytes.fromhex
+
+LISTENING = H(
+    "ffff00dc02af0000001dc1fffe52591b417564696e6174650738002000000000000100060000"
+    "009f00000000001dc152591b0000001dc152591b0000001dc152591b00000001003400040000"
+    "0294000000030d4000001802000000000000000000000000000000000008000100600c000000"
+    "000c009800200003000000681000000000010102010000000002000400070001000202020200"
+    "0000000200030003000000030202010000000002000200070003000700b80004001dc1fffe52"
+    "591b001dc1fffe52591b001dc1fffe52591b000100000001000000010000")
+SYNCING = H(
+    "ffff00dc02d70000001dc1fffe52591b417564696e6174650738002000000000000300020000"
+    "009f00001d5c001dc152591b0000006074ee26f6000020b0f70466bf00000001003400090000"
+    "0294000000030d4000000002000000000000000000000000000000000008000100600c000000"
+    "000c009800200003000000681000000000010102010000000002000900070001000202020200"
+    "0000000200030003000100030202010000000002000300070003000700b80004001dc1fffe52"
+    "591b006074fffeee26f620b0f7fffe0466bf000100000001000000010000")
+LOCKED_AVIO = H(
+    "ffff00dc02e20000001dc1fffe52591b417564696e6174650738002000000000000300030000"
+    "009f00000e71001dc152591b0000006074ee26f6000020b0f70466bf00000001003400090000"
+    "0294000000030d4000000002000000000000000000000000000000000000000100600c000000"
+    "000c009800200003000000681000000000010102010000000002000900070001000202020200"
+    "0000000200030003000100030202010000000002000300070003000700b80004001dc1fffe52"
+    "591b006074fffeee26f620b0f7fffe0466bf000100000001000000010000")
+LEADER = H(
+    "ffff012400ce0000001dc1fffe8f184c417564696e617465073e002000000000000200060000"
+    "009d00009603001dc18f184c0000001dc18f184c0000001dc18f184c00000001003400060000"
+    "02b4000000030d4000000002000000000000000000000000000000000000000000600c000000"
+    "000c009800440003000000681000000000010102010000000001000600070001000202020200"
+    "0000000100030003000100030202010000000001000300070003000f00dc0010001dc1fffe8f"
+    "184c001dc1fffe8f184c001dc1fffe8f184c00000af600000003000100010000000001010000"
+    "0000000000000000000000000001006000410000010000000000000000000000000100000000"
+    "0000000000000000000000410000100000000000000000000000")
+LOCKED_NEUTRIK = H(
+    "ffff00f0064a000040d8550ca5c70000417564696e617465072f002000000000000300030000"
+    "007b00003d0f40d8550ca5c70000006074ee26f6000020b0f70466bf00000001003400090000"
+    "02b4000000030d400000080200000000000000000000000000000000000000010060000c0000"
+    "000c00a800200004000000680010000000010102010000000002000900070000000202020100"
+    "0000000200060007000100030102020000000002000300030001000402020200000000020003"
+    "00030004000700c8000440d855fffe0ca5c7006074fffeee26f620b0f7fffe0466bf00010000"
+    "000100000001000000010000")
+QSC = H(
+    "ffff00dc691f0000006074fffeee26f7417564696e6174650738002000000000000300030000"
+    "00fe00000000006074ee26f60000001c731e000b000020b0f70466bf00000001003400060000"
+    "02b400000000000000000802000000000000000000000000000000000000000000600c000000"
+    "000c009800200003000000681000000000110102010000000004000600070001001202020200"
+    "0000000400030003000000010202010000000000000900000003000700b80004006074fffeee"
+    "26f6001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
+
+
+@pytest.fixture(autouse=True)
+def clean():
+    dante.CLOCK_STATUS.clear()
+    dante.AES67_STATE.clear()
+    yield
+    dante.CLOCK_STATUS.clear()
+    dante.AES67_STATE.clear()
+
+
+def test_clock_status_through_a_boot():
+    states = [(dante.clock_sync(dante.parse_clock_status(p)),
+               dante.PTP_PORT_STATES[dante.parse_clock_status(p)["port_state"]])
+              for p in (LISTENING, SYNCING, LOCKED_AVIO)]
+    assert states == [("unlocked", "Listening"), ("syncing", "Follower"),
+                      ("locked", "Follower")]
+
+
+def test_clock_status_identities():
+    c = dante.parse_clock_status(LOCKED_NEUTRIK)
+    assert dante.clock_sync(c) == "locked" and not c["preferred"]
+    # full EUI-64 from the list at the end of the message
+    assert c["clock_id"] == "40-d8-55-ff-fe-0c-a5-c7"
+    assert c["parent_id"] == "00-60-74-ff-fe-ee-26-f6"          # the QSC Core
+    assert c["grandmaster_id"] == "20-b0-f7-ff-fe-04-66-bf"
+    # an AVIO that took over as leader: it follows itself
+    lead = dante.parse_clock_status(LEADER)
+    assert dante.clock_sync(lead) == "leader" and lead["parent_id"] == lead["clock_id"]
+    # QSC Core: leader for Dante's PTPv1, itself locked to the house clock
+    # (whose identity is not ff-fe padded)
+    q = dante.parse_clock_status(QSC)
+    assert dante.clock_sync(q) == "locked" and dante.PTP_PORT_STATES[q["port_state"]] == "Leader"
+    assert q["parent_id"] == "00-1c-73-ff-ff-1e-00-0b"
+    # anything else is not a clock status
+    assert dante.parse_clock_status(b"") is None
+    assert dante.parse_clock_status(LOCKED_AVIO[:26] + b"\x10\x07" + LOCKED_AVIO[28:]) is None
+    assert dante.clock_sync(None) == ""
+
+
+def test_clock_status_expires():
+    assert dante.note_clock("10.0.0.5", LOCKED_AVIO) is True
+    assert dante.note_clock("10.0.0.5", b"junk") is False
+    assert dante.clock_sync(dante.clock_status("10.0.0.5")) == "locked"
+    ts, c = dante.CLOCK_STATUS["10.0.0.5"]
+    dante.CLOCK_STATUS["10.0.0.5"] = (ts - dante.CLOCK_MAX_AGE - 1, c)
+    assert dante.clock_status("10.0.0.5") is None
+
+
+def test_status_subscription_and_clock_probe():
+    mac = H("3c18a009980b")
+    meter = dante.build_metering("Neutrik2IN2OUT-2", "192.168.97.100", 0x222F, mac, 0xBB)
+    status = dante.build_subscription("Neutrik2IN2OUT-2", "192.168.97.100", 0x222F, mac,
+                                      0xBB, dante.CHANNEL_STATUS)
+    # only the channel word differs from what Dante Controller sends for metering
+    diff = [i for i in range(len(meter)) if meter[i] != status[i]]
+    assert len(meter) == len(status) and diff == [55]
+    assert meter[54:56] == H("0001") and status[54:56] == H("0002")
+    # the clock probe as the reference tool sends it: settings message 0x0021
+    # with an empty change mask
+    probe = dante.build_probe_clock(mac)
+    assert probe.hex() == ("ffff005c00210000" "3c18a009980b" "0000" "417564696e617465"
+                           "073a0021" "00000064" + "00" * 60)
+
+
+def test_remote_device_without_aes67_is_told_apart_once_status_arrives():
+    info = {"name": "AvioNeu", "tx_count": 0, "rx_count": 2, "locked": False, "rx": [],
+            "sample_rate": 48000, "aes67": False, "aes67_absent": False, "mcast_prefix": 69}
+    # other subnet, nothing heard from the device yet: unknown
+    assert _device("10.0.0.9", info, manual=True).aes67_supported is None
+    # its clock status reached us (unicast status channel) and it stayed silent
+    # on the AES67 probe: no AES67 mode
+    dante.note_clock("10.0.0.9", LOCKED_AVIO)
+    assert _device("10.0.0.9", info, manual=True).aes67_supported is False
+    # it answered the AES67 probe with "off": has the mode, can be switched on
+    dante.AES67_STATE["10.0.0.9"] = 0x00
+    assert _device("10.0.0.9", info, manual=True).aes67_supported is True
+
+
+def test_clock_reaches_devices_receivers_and_monitors(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), lambda m: None)
+    rx = rm.add("RX", "10.0.0.5", 1, 2)
+    rm.devices = [DanteDevice(name="AVIO", ip="10.0.0.5", aes67_enabled=True, reachable=True)]
+    told, registry = [], []
+    rm.add_clock_listener(told.append)
+    rm.add_status_listener(registry.append)
+    rm.update_clock()
+    assert rm.devices[0].clock_sync == "" and told == []        # nothing known yet
+    dante.note_clock("10.0.0.5", SYNCING)
+    rm.update_clock()
+    assert rm.devices[0].clock_sync == "syncing" and told == [rx.nmos_id]
+    dante.note_clock("10.0.0.5", LOCKED_AVIO)
+    rm.update_clock()
+    rm.update_clock()                                            # unchanged: no second call
+    d = rm.devices[0]
+    assert (d.clock_sync, d.clock_role, d.clock_gm) == \
+        ("locked", "Follower", "20-b0-f7-ff-fe-04-66-bf")
+    assert told == [rx.nmos_id] * 2 and registry == []          # the registry is left alone
+    assert rm.as_api()["devices"][0]["clock_sync"] == "locked"
+
+    # BCP-008: grey while the receiver is inactive, then the clock counts
+    state = rm.state[rx.nmos_id]
+    mon = is12.Monitor(10, rx.nmos_id, "RX")
+    mon.update(state)
+    assert mon.props[(4, 7)] == is12.SYNC_NOT_USED and mon.props[(4, 10)] is None
+    state["summary"]["active"] = True
+    state["last_ack"] = True
+    state["stream_health"] = "connected"
+    mon.update(state)
+    assert mon.props[(4, 7)] == is12.HEALTHY and mon.props[(4, 8)] == "PTP locked (Follower)"
+    assert mon.props[(4, 10)] == "20-b0-f7-ff-fe-04-66-bf"
+    assert mon.props[(3, 1)] == is12.HEALTHY
+    # the device loses its clock: sync and overall go red, counted once
+    dante.note_clock("10.0.0.5", LISTENING)
+    rm.update_clock()
+    changes = dict(mon.update(state))
+    assert mon.props[(4, 7)] == is12.UNHEALTHY and mon.props[(4, 9)] == 1
+    assert mon.props[(4, 10)] is None and mon.props[(3, 1)] == is12.UNHEALTHY
+    assert "PTP not locked" in changes[(3, 2)]
+    # leader: healthy, source "internal"; no report at all: not used, not a fault
+    dante.note_clock("10.0.0.5", LEADER)
+    rm.update_clock()
+    mon.update(state)
+    assert mon.props[(4, 7)] == is12.HEALTHY and mon.props[(4, 10)] == "internal"
+    dante.CLOCK_STATUS.clear()
+    rm.update_clock()
+    mon.update(state)
+    assert mon.props[(4, 7)] == is12.SYNC_NOT_USED and mon.props[(3, 1)] == is12.HEALTHY
+
+
+def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
+    """Against a stand-in device on loopback: subscription and both probes go
+    out, and what comes back on our port is handed on."""
+    import socket
+    from legacy2nmos.status import StatusChannel
+    control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    control.bind(("127.0.0.1", 0))
+    settings = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    settings.bind(("127.0.0.1", 0))
+    # the stand-in's ports instead of 8800 / 8700 (taken on a machine with Dante software)
+    monkeypatch.setattr(dante, "METERING_PORT", control.getsockname()[1])
+    monkeypatch.setattr(dante, "SETTINGS_PORT", settings.getsockname()[1])
+    for s in (control, settings):
+        s.settimeout(2)
+    got = []
+    ch = StatusChannel(lambda: [("127.0.0.1", "AVIO")], lambda ip, data: got.append((ip, data)),
+                       lambda m: None)
+    ch.start()
+    try:
+        sub, _ = control.recvfrom(200)
+        assert sub[:2] == H("1200") and sub[6:8] == H("3010") and b"AVIO" in sub
+        port = int.from_bytes(sub[-22:-20], "big")
+        assert sub[-24:-22] == H("0002") and sub[-16:-12] == socket.inet_aton("127.0.0.1")
+        probes = sorted(settings.recvfrom(200)[0][26:28].hex() for _ in range(2))
+        assert probes == ["0021", "1006"]
+        control.sendto(sub, ("127.0.0.1", port))               # the 0x1200 answer: ignored
+        settings.sendto(LOCKED_AVIO, ("127.0.0.1", port))      # a status message
+        end = time.time() + 2
+        while not got and time.time() < end:
+            time.sleep(0.05)
+        assert got == [("127.0.0.1", LOCKED_AVIO)] and ch.delivers("127.0.0.1")
+    finally:
+        ch.stop()
+        control.close()
+        settings.close()

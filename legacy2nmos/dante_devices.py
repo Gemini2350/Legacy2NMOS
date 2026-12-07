@@ -72,6 +72,10 @@ class DanteDevice:
     # device could not be asked. flows_at = when that answer was taken.
     flows: dict | None = None
     flows_at: float = 0.0
+    clock_sync: str = ""      # 'locked' | 'syncing' | 'leader' | 'unlocked' | '' unknown
+    clock_role: str = ""      # PTP port state as a word ("Follower", "Leader", ...)
+    clock_gm: str = ""        # grandmaster identity (EUI-64)
+    clock_parent: str = ""    # the clock this device follows
 
 
 def _model(model):
@@ -168,11 +172,13 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         aes67_reboot=(running is not None and configured is not None
                       and running != configured),
         # on, or it answered the AES67 probe -> yes. The device says it has no
-        # AES67 mode -> no. Otherwise "no" in our subnet (it stayed silent on
-        # the probe) and unknown across subnets, where the probe's multicast
-        # answer cannot arrive.
+        # AES67 mode -> no. Silent on the probe -> no, provided its status
+        # answers reach us at all: always in our subnet; in another subnet
+        # once a clock status has arrived over the unicast status
+        # subscription. Until then: unknown.
         aes67_supported=(True if info["aes67"] is True or configured is not None
-                         else False if info.get("aes67_absent") or not manual
+                         else False if (info.get("aes67_absent") or not manual
+                                        or dante.clock_status(ip) is not None)
                          else None),
         host="" if manual else fallback_name,
         flows=info.get("flows"),

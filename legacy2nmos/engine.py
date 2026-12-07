@@ -93,6 +93,10 @@ class Engine:
                      for d in self.receivers.devices if d.reachable],
             self._log)
         self.receivers = ReceiverManager(config, self._log)
+        from .status import StatusChannel
+        self.status = StatusChannel(
+            lambda: [(d.ip, d.name) for d in self.receivers.devices if d.reachable],
+            self._on_conmon, self._log)
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
         from .cymatic import CymaticManager
@@ -148,6 +152,7 @@ class Engine:
             self._threads.append(t4)
             t4.start()
             self.metering.start()
+            self.status.start()
             if self.config["dns_discovery"]:
                 t5 = threading.Thread(target=self._announce_listen_loop, daemon=True,
                                       name="danteannounce")
@@ -162,6 +167,7 @@ class Engine:
             t.join(timeout=3)
         self._threads = []
         self.metering.stop()
+        self.status.stop()
         self._log("Engine stopped")
 
     def restart(self):
@@ -1577,31 +1583,42 @@ class Engine:
                 continue
             except OSError:
                 break
-            i = data.find(b"Audinate")
-            if i < 0:
-                continue
-            # AES67 state messages: mostly answers to the probe every scan
-            # sends, so they only count as a change when the state differs
-            # from what we last saw (otherwise scan -> probe -> answer ->
-            # scan would loop).
-            previous = dante.AES67_STATE.get(src)
-            if dante.note_conmon(src, data):
-                if dante.AES67_STATE.get(src) != previous and not self._rescan.is_set():
-                    self._rescan.set()
-                continue
-            # Configuration changes are announced as message types 0x0100..
-            # 0x01fd (seen on AVIO and Neutrik: 0102/0105 = RX subscription,
-            # 0104/010c/010d = TX flow). Everything else on this group is status
-            # traffic — clock/model/AES67 answers to whichever controller asked,
-            # metering (0x01fe) — and says nothing about a change.
-            msg_type = int.from_bytes(data[i + 10:i + 12], "big")
-            if not 0x0100 <= msg_type <= 0x01FD:
-                continue
-            if not self._rescan.is_set():
-                self._log(f"Dante device {src} reported a change "
-                          f"(0x{msg_type:04x}) — rescanning")
-                self._rescan.set()
+            self._on_conmon(src, data)
         sock.close()
+
+    def _on_conmon(self, src, data):
+        """One Dante status message — from the multicast group or, for any
+        subnet, from the unicast status subscription (status.StatusChannel)."""
+        from . import dante
+        i = data.find(b"Audinate")
+        if i < 0:
+            return
+        # AES67 state messages: mostly answers to the probe every scan
+        # sends, so they only count as a change when the state differs
+        # from what we last saw (otherwise scan -> probe -> answer ->
+        # scan would loop).
+        previous = dante.AES67_STATE.get(src)
+        if dante.note_conmon(src, data):
+            if dante.AES67_STATE.get(src) != previous and not self._rescan.is_set():
+                self._rescan.set()
+            return
+        # Clock status: goes straight to the device cards and the BCP-008
+        # monitors, no rescan needed.
+        if dante.note_clock(src, data):
+            self.receivers.update_clock()
+            return
+        # Configuration changes are announced as message types 0x0100..
+        # 0x01fd (seen on AVIO and Neutrik: 0102/0105 = RX subscription,
+        # 0104/010c/010d = TX flow). Everything else is status traffic —
+        # model/AES67 answers to whichever controller asked, metering
+        # (0x01fe) — and says nothing about a change.
+        msg_type = int.from_bytes(data[i + 10:i + 12], "big")
+        if not 0x0100 <= msg_type <= 0x01FD:
+            return
+        if not self._rescan.is_set():
+            self._log(f"Dante device {src} reported a change "
+                      f"(0x{msg_type:04x}) — rescanning")
+            self._rescan.set()
 
     def _build_source(self, sid, stream):
         parsed = parse_sdp(stream["sdp"])
