@@ -298,8 +298,14 @@ mit; Neutrik liefert dagegen nur per Abo.
 
 Dante-Geraete suchen per Unicast-DNS nach einem Dante Domain Manager:
 `default._dante-ddm-d._udp.<DNS-Suchdomain>` (SRV, UDP 8000). Zeigt der Eintrag auf
-das Gateway, schickt jedes Geraet — aus jedem Subnetz, alle paar Sekunden, solange
-es niemand einbucht — ein Paket an UDP 8000:
+das Gateway, schickt jedes Geraet — aus jedem Subnetz, alle paar Sekunden — ein
+Paket an UDP 8000. Aber nur einige Minuten lang (gemessen 2026-12-07 am
+Produktiv-Gateway: rund fuenfeinhalb Minuten nach dem Aufloesen des Eintrags,
+danach Stille). Die Meldung ist also der Fund, kein Lebenszeichen: Das Gateway
+behaelt ein einmal gemeldetes Geraet, solange es die ARC-Abfrage beantwortet
+(`dante.note_alive`, bis 24 h ohne Antwort), und merkt es sich ueber Neustarts
+(`dns_devices` in der Konfiguration). Frueher wurde es 5 Minuten nach der
+letzten Meldung gestrichen — die Geraete "kamen und gingen".
 
 `1001 <len:2> <4 B> <Geraete-ID: 8 B> …` (148 B AVIO, 156 B QSC Core)
 

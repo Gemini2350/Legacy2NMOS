@@ -49,6 +49,9 @@ class ReceiverManager:
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
+        if config["dns_discovery"]:
+            from . import dante
+            dante.remember_announced(config["dns_devices"])
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
         for r in config["receivers"]:
@@ -259,8 +262,15 @@ class ReceiverManager:
         found = {d.ip for d in devices}
         names = {d.name for d in devices}
         unanswered = {}
-        for ip in dante.announced_devices():
+        known = dante.announced_devices() if self.config["dns_discovery"] else []
+        for ip in known:
             if ip in found:
+                continue
+            # Devices announce themselves only for a few minutes. One that
+            # reported in earlier is kept by asking it; if it is silent now,
+            # a single short query per scan is enough.
+            announcing = dante.announcing_now(ip)
+            if not announcing and dante.control_port_state(ip, timeout=0.5) != "open":
                 continue
             try:
                 dev = query_announced_device(ip)
@@ -270,10 +280,11 @@ class ReceiverManager:
             if dev is None:
                 # It reaches us but cannot be asked: say why instead of
                 # silently leaving it out.
-                why = dante.control_port_state(ip)
+                why = dante.control_port_state(ip) if announcing else "open"
                 if why != "open":
                     unanswered[ip] = why
                 continue
+            dante.note_alive(ip)
             # A multi-homed device announces from an address mDNS did not pick.
             if dev.name in names:
                 continue
@@ -288,6 +299,9 @@ class ReceiverManager:
                             if why == "refused" else
                             "does not answer on UDP 4440 (no reply at all — "
                             "routing or firewall towards the device)"))
+        if self.config["dns_discovery"] and self.config["dns_devices"] != known:
+            self.config["dns_devices"] = known       # found again after a restart
+            self.config.save()
         with self.lock:
             self.unanswered = unanswered
             self.devices = devices
