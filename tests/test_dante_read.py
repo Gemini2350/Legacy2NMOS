@@ -173,3 +173,37 @@ def test_stream_health_uses_rx_status_for_aes67_flows():
     assert stream_health(0, 0) == "none" and stream_health(None) == "none"
     assert stream_health(15, 0x0101) == "no_audio"
     assert stream_health(8) == "warning"
+
+
+def test_metering_packets():
+    # subscribe: byte-exact with Dante Controller (delete_flow_neutrik.pcapng)
+    assert dante.build_metering("Neutrik2IN2OUT-2", "192.168.97.100", 0x222F,
+                                H("3c18a009980b"), 0xB8).hex() == (
+        "1200004e00b83010000000003c18a009980b00000004001c0002001e000a4e65757472696b"
+        "32494e324f55542d3200000000000100220001222f00010000c0a86164222f000000000000"
+        "222f0000")
+    off = dante.build_metering("AVIO-USBC", "10.0.0.1", 5000, H("3c18a009980b"),
+                               1, enable=False)
+    assert off.endswith(b"\x00" * 20) and len(off) == int.from_bytes(off[2:4], "big")
+    # levels as sent by a Neutrik NA2 (2 TX, 2 RX, all silent)
+    silent = H("ffff00222b92000040d8550ca5c70000417564696e617465030000020002fefefefe")
+    assert dante.parse_metering(silent) == ([254, 254], [254, 254])
+    loud = silent[:-4] + bytes([0x20, 0xFE, 0xFE, 0x35])
+    assert dante.parse_metering(loud) == ([0x20, 0xFE], [0xFE, 0x35])
+    assert dante.parse_metering(silent[:-1]) is None       # truncated
+    assert dante.parse_metering(b"\x12\x00\x00\x2e") is None
+
+
+def test_metering_signal_lookup():
+    import time
+    from legacy2nmos.metering import Metering
+    m = Metering(lambda: [])
+    assert m.signal("10.0.0.1", "rx") is None               # nothing reported
+    m._levels["10.0.0.1"] = (time.time(), [0x20, 0xFE], [0xFE, 0xFE, 0x40])
+    assert m.signal("10.0.0.1", "tx") is True
+    assert m.signal("10.0.0.1", "tx", [2]) is False
+    assert m.signal("10.0.0.1", "rx", [1, 2]) is False
+    assert m.signal("10.0.0.1", "rx", [3]) is True
+    assert m.signal("10.0.0.1", "rx", [9]) is None          # channel not reported
+    m._levels["10.0.0.1"] = (time.time() - 60, [0x20], [0x20])
+    assert m.signal("10.0.0.1", "tx") is None                # stale

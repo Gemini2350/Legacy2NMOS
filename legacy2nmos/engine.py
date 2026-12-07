@@ -86,6 +86,10 @@ class Engine:
         self._auto_tx_failed = set()    # device keys whose default TX failed
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
+        from .metering import Metering
+        self.metering = Metering(
+            lambda: [(d.ip, d.name) for d in self.receivers.devices if d.reachable],
+            self._log)
         self.receivers = ReceiverManager(config, self._log)
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
@@ -141,6 +145,7 @@ class Engine:
                                   name="dantenotify")
             self._threads.append(t4)
             t4.start()
+            self.metering.start()
         self._log("Engine started")
 
     def stop(self):
@@ -149,6 +154,7 @@ class Engine:
         for t in self._threads:
             t.join(timeout=3)
         self._threads = []
+        self.metering.stop()
         self._log("Engine stopped")
 
     def restart(self):
@@ -187,7 +193,8 @@ class Engine:
                 "auto_registrar": bool(self.config["auto_registrar"]),
                 "sap_packets": self.sap_packets,
                 "streams": [
-                    {k: v for k, v in s.items() if k != "sdp"} for s in streams
+                    dict({k: v for k, v in s.items() if k != "sdp"},
+                         signal=self._stream_signal(s)) for s in streams
                 ],
                 "dante": self._with_sender_names(self.receivers.as_api()),
                 "lawo": self.lawo.as_api(),
@@ -200,7 +207,28 @@ class Engine:
             info = self._sender_info(r.get("sender_id")) or {}
             r["sender_name"] = info.get("label", "")
             r["sender_device"] = info.get("device", "")
+            # signal on the receiver's own channels (None = device reports no levels)
+            r["signal"] = self.metering.signal(
+                r["dante_device_ip"], "rx",
+                [r["dante_base_channel"] + i for i in range(r["channels"])])
         return dante_state
+
+    def _stream_signal(self, stream):
+        """Signal on the TX channels a Dante flow carries (the device's levels),
+        None when unknown."""
+        ip = stream.get("src_ip")
+        if not ip:
+            return None
+        channels = self.config["flow_channels"].get(
+            f"{ip}|{stream['mcast']}:{stream['port'] or 5004}")
+        if not channels:
+            # Only a Dante flow ("Device : <flow id>") maps onto the device's
+            # Dante TX meters — a QSC's native AES67 stream from the same IP
+            # does not. Without recorded channels: any TX channel of the device.
+            from . import dante
+            if dante.flow_id_from_name(parse_sdp(stream["sdp"]).get("name", "")) is None:
+                return None
+        return self.metering.signal(ip, "tx", channels)
 
     def _sender_info(self, sender_id):
         """Human names for a connected sender: its label and the device it
