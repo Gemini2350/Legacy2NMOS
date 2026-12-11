@@ -40,6 +40,11 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   across restarts
 - Registers streams as NMOS Node/Device/Source/Flow/Sender (IS-04 v1.3), serves the
   SDP manifest and an IS-05 connection API for controllers
+- IS-13 Annotation API: a controller can set label, description and user tags of the
+  node, its devices, senders and receivers. A new label on a Dante device's NMOS device
+  renames the Dante device itself
+- A Dante device that stops answering leaves the registry (device, receivers, senders)
+  and returns with the same device and receiver ids when it is back
 - For streams known only from SAP: detects senders that are already in the registry
   (multicast + source IP match) and does not register duplicates. Flows a Dante device
   reports itself and SDPs entered by hand are always registered

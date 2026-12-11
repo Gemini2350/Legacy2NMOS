@@ -26,6 +26,7 @@ DEFAULTS = {
     "lawo_devices": [],          # Lawo devices controlled over Ember+
     "cymatic_devices": [],       # Cymatic/Archwave devices (HTTP+JSON)
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
+    "annotations": {},           # IS-13: "<kind>:<id>" -> {label, description, tags}
     "sap_enabled": True,         # run the SAP discovery listener + show its tab
     "dante_enabled": True,       # run the Dante device scan + show its tab
     "dns_discovery": True,       # listen on UDP 8000 for devices that look for a
