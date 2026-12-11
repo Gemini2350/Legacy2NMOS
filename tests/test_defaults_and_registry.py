@@ -761,3 +761,80 @@ def test_dante_stream_left_to_another_node_earlier_is_taken_over(registered_engi
     e._recheck_external()
     assert not stream["external"] and stream["registered"]
     assert stream["sender_id"] != "aaaaaaaa-0000"
+
+
+# ---- offline Dante devices are not in the registry
+
+def test_offline_device_leaves_the_registry_and_comes_back(registered_engine, monkeypatch):
+    from legacy2nmos import dante
+    e, reg = registered_engine
+    avio, box = dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Stagebox")
+    e.receivers.devices = [avio, box]
+    e.receivers.devices_updated = time.time()
+    rx1 = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    rx2 = e.receivers.add("Stagebox RX", "10.0.0.2", 1, 2)
+    e._heartbeat()
+    h = e._ingest(_flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2"), "dante")
+    sender = e.streams[h]["sender_id"]
+    d1, d2 = e._dante_device_id("10.0.0.1"), e._dante_device_id("10.0.0.2")
+    probes = []
+    answers = {"10.0.0.1": "silent"}
+    monkeypatch.setattr(dante, "control_port_state",
+                        lambda ip, **k: probes.append(ip) or answers.get(ip, "open"))
+
+    # everything answers: nothing happens, nobody is asked
+    e._update_presence()
+    assert e._offline == set() and probes == [] and reg.deletes == []
+
+    # the AVIO is missing from one scan but answers when asked directly: stays
+    e.receivers.devices = [box]
+    answers["10.0.0.1"] = "open"
+    e._update_presence()
+    assert e._offline == set() and probes == ["10.0.0.1"] and reg.deletes == []
+
+    # it really is gone: sender, receiver and device leave the registry
+    answers["10.0.0.1"] = "silent"
+    e._update_presence()
+    assert e._offline == {"10.0.0.1"}
+    assert {sender, rx1.nmos_id, d1} <= set(reg.deletes) and reg.deletes[-1] == d1
+    assert rx2.nmos_id not in reg.deletes and d2 not in reg.deletes      # the other one stays
+    assert d1 not in e._devices and h not in e.streams
+    assert rx1.nmos_id in e.receivers.receivers                          # still configured
+    res = e.node_resources()
+    assert [r["id"] for r in res["receivers"]] == [rx2.nmos_id]
+    assert d1 not in {d["id"] for d in res["devices"]}
+    assert any("taken out of the registry" in line for line in e.log)
+    # while it is offline nothing of it is posted, whatever happens
+    reg.posts.clear()
+    probes.clear()
+    e._update_presence()                         # still offline: not asked again
+    e._on_receiver_status(rx1.nmos_id)
+    e._sync_receivers()
+    assert probes == []
+    assert not [1 for k, data in reg.posts if data["id"] in (rx1.nmos_id, d1)]
+
+    # it is back in the scan: device and receiver return with the ids they had
+    reg.posts.clear()
+    e.receivers.devices = [avio, box]
+    e._update_presence()
+    assert e._offline == set()
+    posted = [(k, data["id"]) for k, data in reg.posts]
+    assert ("device", d1) in posted and ("receiver", rx1.nmos_id) in posted
+    assert posted.index(("device", d1)) < posted.index(("receiver", rx1.nmos_id))
+    assert any("back in the registry" in line for line in e.log)
+
+
+def test_offline_is_only_judged_after_a_scan(registered_engine, monkeypatch):
+    from legacy2nmos import dante
+    e, reg = registered_engine
+    rx = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    e._heartbeat()
+    monkeypatch.setattr(dante, "control_port_state", lambda ip, **k: "silent")
+    e.receivers.devices_updated = 0              # gateway just started, no scan yet
+    e._update_presence()
+    assert e._offline == set() and reg.deletes == []
+    # a refresh of one device judges that device only
+    e.receivers.add("Other RX", "10.0.0.2", 1, 2)
+    e.receivers.devices_updated = time.time()
+    e._update_presence("10.0.0.1")
+    assert e._offline == {"10.0.0.1"}

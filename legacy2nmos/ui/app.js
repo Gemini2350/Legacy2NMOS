@@ -178,8 +178,8 @@ function missingDeviceCard(ip, receivers) {
         <span class="device-name">Device not found</span>
         <span class="mono device-ip">${esc(ip)}</span>
         ${badge("stale", "offline")}
-        <span class="device-meta note">not answering — its receivers stay registered
-          in NMOS until you remove them</span>
+        <span class="device-meta note">not answering — its receivers are out of the
+          NMOS registry until it is back</span>
       </div>
     </div>
     <div class="device-body">
