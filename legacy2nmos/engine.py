@@ -986,7 +986,7 @@ class Engine:
         label = (dev.name if dev and dev.reachable and dev.name
                  else known["label"] if known else ip)
         kind = " ".join(x for x in ((dev.manufacturer, dev.product) if dev else ()) if x)
-        return {
+        resource = {
             "id": did,
             "version": now_ts(),
             "label": label,
@@ -1005,6 +1005,7 @@ class Engine:
                 "type": "urn:x-nmos:control:ncp/v1.0",
             }],
         }
+        return self._annotate("device:" + did, resource)
 
     def _ensure_device_registered(self, did, ip):
         """Make sure the NMOS device exists in the registry before a sender or
@@ -1118,7 +1119,7 @@ class Engine:
         self._log(f"Reboot sent to Dante device {ip}")
         return True, "reboot sent"
 
-    def rename_device(self, ip, name):
+    def rename_device(self, ip, name, refresh=True):
         """Rename a Dante device (confirmed by the device's ARC ack)."""
         if not self._known_dante_ip(ip):
             return False, "unknown Dante device"
@@ -1133,7 +1134,11 @@ class Engine:
             return False, str(e)
         self._log(f"Rename Dante device {ip} -> {name} "
                   f"({'device confirmed' if ok else 'NO ack'})")
-        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        if refresh:
+            threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        else:
+            self._changed.add(ip)        # the scan loop asks this device again
+            self._rescan.set()
         return ok, ("device acknowledged" if ok else "no acknowledgement from device")
 
     def create_tx_flow(self, ip, channels, multicast, port=5004, name=""):
@@ -1311,6 +1316,9 @@ class Engine:
             old_key, new_key = self._flow_key(old_ip, old_port), self._flow_key(new_ip, new_port)
             if old_key in names:
                 names[new_key] = names.pop(old_key)
+            notes = self.config["annotations"]
+            if "sender:" + old_key in notes:         # IS-13 notes move with the flow
+                notes["sender:" + new_key] = notes.pop("sender:" + old_key)
             chans.pop(f"{ip}|{old_ip}:{old_port}", None)
             chans[f"{ip}|{new_ip}:{new_port}"] = list(channels)
             self.config.save()
@@ -1677,10 +1685,50 @@ class Engine:
 
     # -- NMOS resource builders ---------------------------------------------
 
+    # -- IS-13 annotations ---------------------------------------------------
+
+    def _sender_notes_key(self, stream):
+        """A sender's notes are kept per multicast:port like its name: sender
+        ids are new after every registration, the address is what stays."""
+        return "sender:" + self._flow_key(stream.get("mcast"), stream.get("port"))
+
+    def _annotate(self, key, resource):
+        """Put the label, description and tags a controller set over IS-13
+        (annotation.py) on an IS-04 resource."""
+        notes = self.config["annotations"].get(key) or {}
+        if notes.get("label"):
+            resource["label"] = notes["label"]
+        if notes.get("description"):
+            resource["description"] = notes["description"]
+        if notes.get("tags"):
+            resource["tags"] = {**resource.get("tags", {}), **notes["tags"]}
+        return resource
+
+    def republish(self, kind, rid, context=None):
+        """After an IS-13 change: the IS-04 resource gets a new version and
+        goes to the registry, so every controller sees it."""
+        if kind == "self":
+            self._node = self._build_node()
+            if self._node_registered:
+                self._post("node", self._node)
+        elif kind == "devices" and rid == self.config["device_id"]:
+            fresh = self._build_device()
+            with self.lock:
+                self._device.update({k: fresh[k] for k in
+                                     ("label", "description", "tags", "version")})
+            if self._node_registered:
+                self._post("device", self._device)
+        elif kind == "devices":
+            self._sync_devices()
+        elif kind == "senders":
+            self._reregister_labels(context)
+        elif kind == "receivers":
+            self._on_receiver_status(rid)
+
     def _build_node(self):
         ip = self._ip()
         port = self.config["http_port"]
-        return {
+        resource = {
             "id": self.config["node_id"],
             "version": now_ts(),
             "label": "Legacy2NMOS",
@@ -1693,7 +1741,11 @@ class Engine:
                 "endpoints": [{"host": ip, "port": port, "protocol": "http"}],
             },
             "caps": {},
-            "services": [],
+            # IS-13: the Annotation API is advertised as a service of the Node
+            "services": [{
+                "href": f"http://{ip}:{port}/x-nmos/annotation/v1.0/",
+                "type": "urn:x-nmos:service:annotation/v1.0",
+            }],
             "clocks": [{"name": "clk0", "ref_type": "internal"}],
             "interfaces": [{
                 "name": "eth0",
@@ -1701,11 +1753,12 @@ class Engine:
                 "port_id": "00-00-00-00-00-00",
             }],
         }
+        return self._annotate("node", resource)
 
     def _build_device(self):
         ip = self._ip()
         port = self.config["http_port"]
-        return {
+        resource = {
             "id": self.config["device_id"],
             "version": now_ts(),
             "label": "SAP Senders",
@@ -1724,9 +1777,10 @@ class Engine:
                 "type": "urn:x-nmos:control:ncp/v1.0",
             }],
         }
+        return self._annotate("device:" + self.config["device_id"], resource)
 
     def _build_receiver(self, rx):
-        return {
+        resource = {
             "id": rx.nmos_id,
             "version": now_ts(),
             "label": rx.label,
@@ -1747,6 +1801,7 @@ class Engine:
             "subscription": self.receivers.subscription(rx.nmos_id),
             "interface_bindings": ["eth0"],
         }
+        return self._annotate("receiver:" + rx.nmos_id, resource)
 
     def _device_scan_loop(self):
         idle = max(10, int(self.config["device_scan_interval"]))
@@ -2060,7 +2115,7 @@ class Engine:
     def _build_sender(self, seid, fid, stream):
         ip = self._ip()
         port = self.config["http_port"]
-        return {
+        resource = {
             "id": seid,
             "version": now_ts(),
             "label": stream["name"] or f"SAP Sender {seid[:8]}",
@@ -2073,3 +2128,4 @@ class Engine:
             "interface_bindings": ["eth0"],
             "subscription": {"active": True, "receiver_id": None},
         }
+        return self._annotate(self._sender_notes_key(stream), resource)

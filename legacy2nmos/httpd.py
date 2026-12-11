@@ -5,6 +5,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from . import annotation
 from .engine import list_interfaces
 
 
@@ -259,8 +260,66 @@ def make_server(engine, config):
                 return self.send_json({"ok": ok}, 200 if ok else 404)
             return self.send_json({"error": "not found"}, 404)
 
+        # ---- IS-13 annotation API ----
+
+        ANNOTATION = "/x-nmos/annotation/v1.0"
+
+        def annotation_target(self, path):
+            """-> (kind, id) for a resource path below the Annotation API, else None."""
+            parts = path[len(self.ANNOTATION):].strip("/").split("/")
+            if parts == ["node", "self"]:
+                return "self", None
+            if len(parts) == 3 and parts[0] == "node" and parts[1] in annotation.KINDS:
+                return parts[1], parts[2]
+            return None
+
+        def annotation_get(self, path):
+            rest = path[len("/x-nmos/annotation"):].strip("/")
+            if rest == "":
+                return self.send_json(["v1.0/"])
+            if rest == "v1.0":
+                return self.send_json(["node/"])
+            if rest == "v1.0/node":
+                return self.send_json(["self/", "sources/", "flows/", "devices/",
+                                       "senders/", "receivers/"])
+            parts = rest.split("/")
+            if len(parts) == 3 and parts[:2] == ["v1.0", "node"] and parts[2] in annotation.KINDS:
+                return self.send_json(annotation.listing(engine, parts[2]))
+            target = self.annotation_target(path) if rest.startswith("v1.0/") else None
+            found = annotation.resource(engine, *target) if target else None
+            if found is None:
+                return self.send_json({"code": 404, "error": "not found", "debug": None}, 404)
+            return self.send_json(found)
+
+        def annotation_patch(self, path):
+            target = self.annotation_target(path)
+            if target is None:
+                return self.send_json({"code": 404, "error": "not found", "debug": None}, 404)
+            try:
+                try:
+                    body = json.loads(self.read_body() or b"null")
+                except ValueError:
+                    raise annotation.AnnotationError(400, "the request body is not JSON")
+                return self.send_json(annotation.patch(engine, target[0], target[1], body))
+            except annotation.AnnotationError as e:
+                return self.send_json(e.body(), e.status)
+            except Exception as e:  # noqa: BLE001
+                return self.send_json({"code": 500, "error": str(e), "debug": None}, 500)
+
+        def do_OPTIONS(self):
+            path = self.path.split("?")[0].rstrip("/")
+            if path.startswith(self.ANNOTATION) and self.annotation_target(path):
+                self.send_response(200)
+                self.send_header("Allow", "GET, PATCH, OPTIONS")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self.send_json({"error": "not found"}, 404)
+
         def do_PATCH(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path.startswith(self.ANNOTATION + "/"):
+                return self.annotation_patch(path)
             rx_prefix = "/x-nmos/connection/v1.1/single/receivers/"
             if path.startswith(rx_prefix) and path.endswith("/staged"):
                 rid = path[len(rx_prefix):-len("/staged")]
@@ -290,6 +349,8 @@ def make_server(engine, config):
         # ---- NMOS node + connection API ----
 
         def nmos_get(self, path):
+            if path == "/x-nmos/annotation" or path.startswith("/x-nmos/annotation/"):
+                return self.annotation_get(path)
             res = engine.node_resources()
 
             if path == "/x-nmos/node/v1.3":
