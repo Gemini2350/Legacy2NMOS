@@ -40,8 +40,9 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   across restarts
 - Registers streams as NMOS Node/Device/Source/Flow/Sender (IS-04 v1.3), serves the
   SDP manifest and an IS-05 connection API for controllers
-- Detects senders that are already in the registry (multicast + source IP match) and
-  does not register duplicates
+- For streams known only from SAP: detects senders that are already in the registry
+  (multicast + source IP match) and does not register duplicates. Flows a Dante device
+  reports itself and SDPs entered by hand are always registered
 - Handles SAP deletion packets and stream timeouts (stale streams are greyed out,
   expired streams are unregistered)
 - Persistent node/device IDs + orphan cleanup: restarting the app never leaves stale
