@@ -683,3 +683,81 @@ def test_flows_of_more_than_two_channels(engine, monkeypatch):
     ok, msg = engine.create_tx_flow(glensound.ip, list(range(1, 10)), "239.66.1.3")
     assert not ok and "1 to 8 channels" in msg
     assert len(created) == 2
+
+
+# ---- only SAP streams step back for a sender that is already in the registry
+
+def test_only_sap_streams_defer_to_a_sender_in_the_registry(registered_engine, monkeypatch):
+    """Seen 2026-12-11: a second, old gateway had registered the Dante flows it
+    heard over SAP; this gateway found those senders, took them for native ones
+    and registered none itself."""
+    e, reg = registered_engine
+    e._heartbeat()
+    asked = []
+    foreign = {"id": "ffffffff-0000-0000-0000-000000000001"}
+    monkeypatch.setattr(e, "_find_existing_sender", lambda sdp: asked.append(sdp) or foreign)
+    e.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    d1 = e._dante_device_id("10.0.0.1")
+
+    # a flow the Dante device reports: registered here, the registry is not asked
+    h = e._ingest(_flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2"), "dante")
+    s = e.streams[h]
+    assert asked == [] and s["registered"] and not s["external"]
+    assert s["sender_id"] != foreign["id"] and e._devices[d1]["senders"] == [s["sender_id"]]
+    # a flow the gateway created itself, and an SDP entered by hand: the same
+    h2 = e._ingest(e._dante_tx_sdp("10.0.0.1", "239.69.1.2", 5004, 2), "dante-tx")
+    h3 = e._ingest(_flow_sdp("10.7.7.7", "239.1.2.3", "By hand"), "manual")
+    assert asked == [] and not e.streams[h2]["external"] and not e.streams[h3]["external"]
+    # a stream only known from SAP steps back, as before
+    h4 = e._ingest(_flow_sdp("10.9.9.9", "239.1.1.1", "Elsewhere"), "sap")
+    assert len(asked) == 1 and e.streams[h4]["external"]
+    assert e.streams[h4]["sender_id"] == foreign["id"]
+
+    # the periodic "has it become native?" check leaves non-SAP streams alone
+    asked.clear()
+    e._last_recheck = 0
+    e._recheck_registry()
+    assert asked == [] and not s["external"] and s["registered"]
+
+
+def test_sap_stream_is_taken_over_once_the_dante_device_reports_it(registered_engine, monkeypatch):
+    e, reg = registered_engine
+    e._heartbeat()
+    foreign = {"id": "ffffffff-0000-0000-0000-000000000002"}
+    monkeypatch.setattr(e, "_find_existing_sender", lambda sdp: foreign)
+    e.receivers.devices = [dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Stagebox")]
+
+    # heard over SAP first: left to the sender that is in the registry ...
+    sdp = _flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2")
+    h = e._ingest(sdp, "sap")
+    assert e.streams[h]["external"] and e.streams[h]["sender_id"] == foreign["id"]
+    # ... until the device itself reports the flow (same SDP)
+    e._ingest(sdp, "dante")
+    s = e.streams[h]
+    assert s["origin"] == "dante" and not s["external"] and s["registered"]
+    assert s["sender_id"] != foreign["id"]
+    assert e._devices[e._dante_device_id("10.0.0.1")]["senders"] == [s["sender_id"]]
+    assert any("registering it here" in line for line in e.log)
+
+    # the same when the device's SDP differs from the announced one
+    e._ingest(_flow_sdp("10.0.0.2", "239.69.2.2", "Stagebox : 16"), "sap")
+    h2 = e._ingest(_flow_sdp("10.0.0.2", "239.69.2.2", "Stagebox : 16 renamed"), "dante")
+    s2 = e.streams[h2]
+    assert s2["origin"] == "dante" and not s2["external"] and s2["sender_id"] != foreign["id"]
+    assert e._devices[e._dante_device_id("10.0.0.2")]["senders"] == [s2["sender_id"]]
+
+
+def test_dante_stream_left_to_another_node_earlier_is_taken_over(registered_engine, monkeypatch):
+    """State as an earlier version left it in a running gateway: a Dante flow
+    marked as belonging to another node. The periodic check corrects it without
+    asking whether that other sender still exists."""
+    e, reg = registered_engine
+    e._heartbeat()
+    e.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    stream = _external_stream(e)
+    stream.update(origin="dante", sdp=_flow_sdp("10.0.0.1", "239.1.1.1", "AVIO : 2"))
+    monkeypatch.setattr(engine_mod.requests, "get",
+                        lambda url, timeout=0: pytest.fail("the registry must not be asked"))
+    e._recheck_external()
+    assert not stream["external"] and stream["registered"]
+    assert stream["sender_id"] != "aaaaaaaa-0000"

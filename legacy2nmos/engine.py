@@ -638,7 +638,9 @@ class Engine:
                 if origin == "dante":
                     existing["origin"] = "dante"
         if existing:
-            if moved and existing.get("device_id") == self.config["device_id"]:
+            if moved and existing.get("external"):
+                self._take_over(existing)             # no longer SAP-only knowledge
+            elif moved and existing.get("device_id") == self.config["device_id"]:
                 self._reregister_labels(existing)     # now under its Dante device
             return h
 
@@ -681,7 +683,10 @@ class Engine:
                 if old_name != old["name"]:
                     self._log(f"Flow {flow_key[0]} updated in place "
                               f"({old_name} -> {old['name']})")
-                self._reregister_labels(old)
+                if old.get("external") and not self._defers_to_registry(old):
+                    self._take_over(old)
+                else:
+                    self._reregister_labels(old)
                 return h
         if flow_key[0]:
             with self.lock:
@@ -719,13 +724,36 @@ class Engine:
         self._try_register(stream)
         return h
 
+    @staticmethod
+    def _defers_to_registry(stream):
+        """Only a stream the gateway knows from a SAP announcement steps back
+        when the registry already has a sender for it — SAP is the lowest
+        source. What a Dante device reports itself, what the gateway created
+        there and what the user entered by hand is always registered."""
+        return stream.get("origin") == "sap"
+
+    def _take_over(self, stream):
+        """A stream left to a sender of another node is ours after all (the
+        Dante device reports the flow): register it ourselves."""
+        with self.lock:
+            if not stream.get("external"):
+                return
+            other = stream.get("sender_id") or ""
+            stream.update(external=False, registered=False, sender_id=None,
+                          source_id=None, flow_id=None)
+        self._log(f"{stream['name'] or stream['mcast']} comes from a Dante device — "
+                  f"registering it here instead of using sender {other[:8]}… of another node")
+        self._try_register(stream)
+
     def _try_register(self, stream):
         if not self._registrar():
             return
-        try:
-            existing = self._find_existing_sender(stream["sdp"])
-        except requests.RequestException:
-            existing = None
+        existing = None
+        if self._defers_to_registry(stream):
+            try:
+                existing = self._find_existing_sender(stream["sdp"])
+            except requests.RequestException:
+                existing = None
         if existing:
             with self.lock:
                 stream["sender_id"] = existing["id"]
@@ -1376,9 +1404,10 @@ class Engine:
                 time.sleep(0.5)
 
     def _recheck_registry(self):
-        """Periodically check whether streams we registered ourselves have
+        """Periodically check whether SAP streams we registered ourselves have
         meanwhile appeared natively in the registry (device gained NMOS). If so,
-        step back: unregister our duplicate and defer to the real sender."""
+        step back: unregister our duplicate and defer to the real sender.
+        Only for SAP streams, see _defers_to_registry."""
         interval = int(self.config["registry_recheck_interval"])
         if interval <= 0:
             return
@@ -1388,7 +1417,8 @@ class Engine:
         self._last_recheck = now
         with self.lock:
             owned = [s for s in self.streams.values()
-                     if s["registered"] and not s["external"]]
+                     if s["registered"] and not s["external"]
+                     and self._defers_to_registry(s)]
         if not owned:
             return
         self._query_cache_ts = 0  # force a fresh registry read
@@ -1425,6 +1455,9 @@ class Engine:
             return
         query = self._registrar().replace("registration", "query")
         for stream in external:
+            if not self._defers_to_registry(stream):
+                self._take_over(stream)     # not SAP: never left to another node
+                continue
             try:
                 r = requests.get(f"{query}/senders/{stream['sender_id']}", timeout=2)
             except requests.RequestException:
