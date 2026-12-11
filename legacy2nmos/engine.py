@@ -85,6 +85,7 @@ class Engine:
         self._reg_lock = threading.RLock()   # registry writes, one at a time
         self._flow_lock = threading.RLock()  # create / move / delete of TX flows, one at a time
         self._changed = set()           # device ips that reported a change: refresh just those
+        self._offline = set()           # Dante device ips that do not answer: not in the registry
         self._cached_ip = None   # resolved advertised IP, kept stable per run
         self._rescan = threading.Event()   # set by Dante change notifications
         self._sender_names = {}     # sender id -> (timestamp, info or None)
@@ -494,7 +495,8 @@ class Engine:
                 "flows": list(self._flows.values()),
                 "senders": list(self._senders.values()),
                 "receivers": [self._build_receiver(rx)
-                              for rx in self.receivers.receivers.values()],
+                              for rx in self.receivers.receivers.values()
+                              if rx.dante_device_ip not in self._offline],
             }
 
     def sender_sdp(self, sender_id):
@@ -866,7 +868,8 @@ class Engine:
         under the NMOS device of its Dante device."""
         with self._reg_lock:
             with self.lock:
-                receivers = list(self.receivers.receivers.values())
+                receivers = [rx for rx in self.receivers.receivers.values()
+                             if rx.dante_device_ip not in self._offline]
             ok = True
             for rx in receivers:
                 ok = self._ensure_device_registered(
@@ -909,10 +912,71 @@ class Engine:
                     members.setdefault(did, {"ip": s.get("src_ip"), "senders": [],
                                              "receivers": []})["senders"].append(s["sender_id"])
             for rx in self.receivers.receivers.values():
+                if rx.dante_device_ip in self._offline:
+                    continue                    # an offline device is not in the registry
                 did = self._dante_device_id(rx.dante_device_ip)
                 members.setdefault(did, {"ip": rx.dante_device_ip, "senders": [],
                                          "receivers": []})["receivers"].append(rx.nmos_id)
         return members
+
+    # -- offline Dante devices are not in the registry ----------------------
+
+    def _update_presence(self, only_ip=None):
+        """After a device scan: a Dante device that has receivers or flows here
+        and does not answer is taken out of the registry — its NMOS device, its
+        receivers and its senders. When it answers again they come back, the
+        device and the receivers with the ids they had.
+
+        A device missing from the scan is asked once more directly before it
+        counts as offline, so a single lost answer does not unregister it."""
+        from . import dante
+        if not self.receivers.devices_updated:
+            return                              # no scan yet: nothing is known
+        with self.lock:
+            present = {d.ip for d in self.receivers.devices if d.reachable}
+            wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
+            wanted |= {s["src_ip"] for s in self.streams.values()
+                       if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
+        if only_ip is not None:
+            wanted &= {only_ip}
+        offline = set(self._offline) if only_ip is not None else set()
+        offline -= present
+        for ip in wanted - present:
+            if ip in self._offline or dante.control_port_state(ip) != "open":
+                offline.add(ip)
+        gone, back = offline - self._offline, self._offline - offline
+        self._offline = offline
+        for ip in gone:
+            self._log(f"Dante device {ip} does not answer — taken out of the registry "
+                      f"until it is back")
+            self._unregister_device(ip)
+        if back:
+            for ip in back:
+                self._log(f"Dante device {ip} answers again — back in the registry")
+            if self._node_registered:
+                self._sync_receivers()
+
+    def _unregister_device(self, ip):
+        """Remove everything of one Dante device from the registry. Receivers
+        stay configured; flows are read from the device again when it is back."""
+        with self.lock:
+            streams = [s for s in self.streams.values()
+                       if s["origin"] in ("dante", "dante-tx") and s.get("src_ip") == ip]
+            receivers = [rx.nmos_id for rx in self.receivers.receivers.values()
+                         if rx.dante_device_ip == ip]
+        for s in streams:
+            self.remove_stream(s["hash"])
+        if not (self._node_registered and self._registrar()):
+            return
+        did = self._dante_device_id(ip)
+        with self._reg_lock:
+            for rtype, rid in [("receivers", r) for r in receivers] + [("devices", did)]:
+                try:
+                    requests.delete(f"{self._registrar()}/resource/{rtype}/{rid}", timeout=2)
+                except requests.RequestException:
+                    self._orphans_cleaned = False     # the next heartbeat cleans up
+            self._devices.pop(did, None)
+            self._sync_devices()
 
     def _build_dante_device(self, did, ip, senders=(), receivers=()):
         host = self._ip()
@@ -1276,7 +1340,7 @@ class Engine:
         """A receiver's connection changed — update its IS-04 subscription
         (sender_id / active) in the registry so controllers see the link."""
         rx = self.receivers.get(nmos_id)
-        if not rx or not self._registrar():
+        if not rx or not self._registrar() or rx.dante_device_ip in self._offline:
             return
         if not (self._node_registered
                 and self._post("receiver", self._build_receiver(rx))):
@@ -1561,7 +1625,8 @@ class Engine:
             with self.lock:
                 known = {"senders": set(self._senders), "flows": set(self._flows),
                          "sources": set(self._sources),
-                         "receivers": set(self.receivers.receivers)}
+                         "receivers": {rid for rid, rx in self.receivers.receivers.items()
+                                       if rx.dante_device_ip not in self._offline}}
             wanted = {self.config["device_id"]} | set(self._devices) | set(self._device_members())
             try:
                 r = requests.get(f"{query}/devices?node_id={self.config['node_id']}", timeout=2)
@@ -1689,6 +1754,7 @@ class Engine:
         while self.running:
             self.receivers.refresh_devices()
             try:
+                self._update_presence()
                 self._sync_dante_flows()
                 self._sync_devices()        # device names may have changed
                 self._apply_dante_defaults()
@@ -1757,6 +1823,7 @@ class Engine:
         """Per-device refresh: ask the device again and take over its flows."""
         if not self.receivers.refresh_device(ip):
             return False
+        self._update_presence(ip)
         self._sync_dante_flows(ip)
         return True
 
