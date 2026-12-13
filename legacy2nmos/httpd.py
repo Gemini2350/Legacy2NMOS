@@ -16,6 +16,13 @@ def ui_dir():
     return os.path.join(os.path.dirname(__file__), "ui")
 
 
+ROOT_ICONS = {
+    "/favicon.ico": "favicon.ico",
+    "/apple-touch-icon.png": "apple-touch-icon.png",
+    "/apple-touch-icon-precomposed.png": "apple-touch-icon.png",
+}
+
+
 def make_server(engine, config):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -67,6 +74,10 @@ def make_server(engine, config):
                 return self.send_file("index.html")
             if path.startswith("/ui/"):
                 return self.send_file(path[len("/ui/"):])
+            # browsers and phones ask for these at the root, whatever the page says
+            if path in ("/favicon.ico", "/apple-touch-icon.png",
+                        "/apple-touch-icon-precomposed.png"):
+                return self.send_file(ROOT_ICONS[path])
 
             if path == "/api/state":
                 return self.send_json(engine.state())
