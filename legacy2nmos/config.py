@@ -25,6 +25,8 @@ DEFAULTS = {
     "manual_devices": [],        # device IPs to query by unicast (cross-subnet)
     "lawo_devices": [],          # Lawo devices controlled over Ember+
     "cymatic_devices": [],       # Cymatic/Archwave devices (HTTP+JSON)
+    "device_names": {},          # "<device ip>" -> name the Dante device last reported;
+                                 # shown on its card while it does not answer
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "annotations": {},           # IS-13: "<kind>:<id>" -> {label, description, tags}
     "sap_enabled": True,         # run the SAP discovery listener + show its tab

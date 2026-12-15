@@ -890,3 +890,44 @@ def test_offline_manual_device_is_removed_with_its_entry(registered_engine):
     e.receivers.devices_updated = time.time()
     assert e.remove_device("10.0.5.5") == (True, "removed")
     assert e.config["manual_devices"] == [] and e.receivers.devices == []
+
+
+def test_offline_device_keeps_the_name_it_had(registered_engine, monkeypatch):
+    from legacy2nmos import dante
+    e, reg = registered_engine
+    monkeypatch.setattr(dante, "control_port_state", lambda ip, **k: "silent")
+    avio, box, bare = dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Stagebox"), dev("10.0.0.3", "Bare")
+    e.config["manual_devices"].append("10.0.5.5")
+    e.receivers.devices = [avio, box, bare, dev("10.0.5.5", "FarAway", manual=True)]
+    e.receivers.devices_updated = time.time()
+    rx1 = e.receivers.add("AVIO RX", "10.0.0.1", 1, 2)
+    e.receivers.add("Stagebox RX", "10.0.0.2", 1, 2)
+    e._heartbeat()
+
+    # only devices that would get an offline card are remembered
+    e._update_presence()
+    assert e.config["device_names"] == {"10.0.0.1": "AVIO", "10.0.0.2": "Stagebox",
+                                        "10.0.5.5": "FarAway"}
+    # a new name on the device is followed
+    avio.name = "AVIO-Studio"
+    e._update_presence()
+    assert e.config["device_names"]["10.0.0.1"] == "AVIO-Studio"
+
+    # offline: the name stays, the card and the log can say which device it is;
+    # a hand-added device that does not answer reports its address as name
+    e.receivers.devices = [box, dev("10.0.5.5", "10.0.5.5", manual=True, reachable=False)]
+    e._update_presence()
+    assert e._offline == {"10.0.0.1"}
+    assert e.state()["dante"]["device_names"] == {
+        "10.0.0.1": "AVIO-Studio", "10.0.0.2": "Stagebox", "10.0.5.5": "FarAway"}
+    assert any("AVIO-Studio (10.0.0.1) does not answer" in line for line in e.log)
+
+    # gone with the device, and with the last receiver of a device
+    assert e.remove_device("10.0.0.1") == (True, "removed")
+    assert "10.0.0.1" not in e.config["device_names"]
+    assert any("AVIO-Studio (10.0.0.1) removed with 1 receiver(s)" in line for line in e.log)
+    for rid in list(e.receivers.receivers):
+        e.remove_receiver(rid)
+    e._update_presence()
+    assert e.config["device_names"] == {"10.0.5.5": "FarAway"}
+    assert rx1.nmos_id not in e.receivers.receivers

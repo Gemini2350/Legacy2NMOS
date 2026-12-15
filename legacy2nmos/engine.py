@@ -278,6 +278,7 @@ class Engine:
                 self._aes67_pending.pop(d["ip"], None)     # applied, or given up
             else:
                 d["aes67_reboot"] = True
+        dante_state["device_names"] = dict(self.config["device_names"])
         for r in dante_state["receivers"]:
             info = self._sender_info(r.get("sender_id")) or {}
             r["sender_name"] = info.get("label", "")
@@ -932,6 +933,7 @@ class Engine:
         from . import dante
         if not self.receivers.devices_updated:
             return                              # no scan yet: nothing is known
+        self._remember_device_names()
         with self.lock:
             present = {d.ip for d in self.receivers.devices if d.reachable}
             wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
@@ -947,14 +949,30 @@ class Engine:
         gone, back = offline - self._offline, self._offline - offline
         self._offline = offline
         for ip in gone:
-            self._log(f"Dante device {ip} does not answer — taken out of the registry "
-                      f"until it is back")
+            name = self.config["device_names"].get(ip)
+            self._log(f"Dante device {name + ' (' + ip + ')' if name else ip} does not "
+                      f"answer — taken out of the registry until it is back")
             self._unregister_device(ip)
         if back:
             for ip in back:
                 self._log(f"Dante device {ip} answers again — back in the registry")
             if self._node_registered:
                 self._sync_receivers()
+
+    def _remember_device_names(self):
+        """Keep the name each device with receivers here (or added by hand)
+        reports, so that its card can still say which device it is while it does
+        not answer. For display only: nothing is found or asked through it."""
+        with self.lock:
+            keep = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
+            keep |= set(self.config["manual_devices"])
+            names = {ip: n for ip, n in self.config["device_names"].items() if ip in keep}
+            for d in self.receivers.devices:
+                if d.reachable and d.ip in keep and d.name and d.name != d.ip:
+                    names[d.ip] = d.name
+            if names != self.config["device_names"]:
+                self.config["device_names"] = names
+                self.config.save()
 
     def _unregister_device(self, ip):
         """Remove everything of one Dante device from the registry. Receivers
@@ -1091,8 +1109,9 @@ class Engine:
             for key in [k for k in chans if k.startswith(ip + "|")]:
                 del chans[key]
             self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
+            name = self.config["device_names"].pop(ip, None)
             self.config.save()
-        self._log(f"Dante device {ip} removed"
+        self._log(f"Dante device {name + ' (' + ip + ')' if name else ip} removed"
                   + (f" with {len(receivers)} receiver(s)" if receivers else ""))
         return True, "removed"
 

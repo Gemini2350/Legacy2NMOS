@@ -122,7 +122,7 @@ function renderDante(dante) {
   $("empty-dante").hidden = devices.length > 0 || receivers.length > 0
     || (dante.unanswered || []).length > 0;
 
-  const sig = JSON.stringify([devices, receivers, dante.unanswered || [],
+  const sig = JSON.stringify([devices, receivers, dante.unanswered || [], dante.device_names || {},
     (window._lastStreams || []).map((s) => [s.hash, s.name, s.mcast, s.src_ip,
       s.registered, s.external, s.stale, s.signal])]);
   if (sig === lastDanteSig) {
@@ -158,6 +158,7 @@ function renderDante(dante) {
 
   const list = $("device-list");
   list.innerHTML = "";
+  const lastName = dante.device_names || {};
   // A device added by hand that does not answer is an offline device too.
   const silent = (d) => d.manual && d.reachable === false;
   for (const d of devices) {
@@ -168,20 +169,22 @@ function renderDante(dante) {
   // receivers here and the ones added by hand. They stay visible and removable.
   const known = new Set(devices.map((d) => d.ip));
   for (const d of devices) {
-    if (silent(d)) list.appendChild(missingDeviceCard(d.ip, rxByIp[d.ip] || [], true));
+    if (silent(d)) list.appendChild(missingDeviceCard(d.ip, rxByIp[d.ip] || [], true, lastName[d.ip]));
   }
   for (const ip of Object.keys(rxByIp)) {
-    if (!known.has(ip)) list.appendChild(missingDeviceCard(ip, rxByIp[ip], false));
+    if (!known.has(ip)) list.appendChild(missingDeviceCard(ip, rxByIp[ip], false, lastName[ip]));
   }
 }
 
-function missingDeviceCard(ip, receivers, manual) {
+// name = what the device called itself when it last answered ("" = never seen)
+function missingDeviceCard(ip, receivers, manual, name) {
   const card = document.createElement("div");
   card.className = "device-card";
   card.innerHTML = `
     <div class="device-head">
       <div class="device-title">
-        <span class="device-name">Device not found</span>
+        <span class="device-name"${name ? ` title="Name the device had when it last answered"` : ""}>${
+          esc(name) || "Device not found"}</span>
         <span class="mono device-ip">${esc(ip)}</span>
         ${manual ? badge("manual", "manual") : ""}
         ${badge("stale", "offline")}
@@ -190,7 +193,7 @@ function missingDeviceCard(ip, receivers, manual) {
       </div>
       <div class="device-actions">
         <button class="icon" data-devforget="${esc(ip)}" data-rxcount="${receivers.length}"
-          data-manual="${manual ? "1" : ""}"
+          data-manual="${manual ? "1" : ""}" data-devname="${esc(name || "")}"
           title="Remove this device and its receivers from the gateway">Remove device</button>
       </div>
     </div>
@@ -868,7 +871,8 @@ async function handleAction(e) {
   } else if (d.devforget) {
     const n = Number(d.rxcount);
     const what = n ? ` and its ${n} receiver${n === 1 ? "" : "s"}` : "";
-    if (!confirm(`Remove device ${d.devforget}${what} from this gateway?\n` +
+    const who = d.devname ? `${d.devname} (${d.devforget})` : d.devforget;
+    if (!confirm(`Remove device ${who}${what} from this gateway?\n` +
       (d.manual ? `Its address is no longer asked.`
         : `If the device comes back it is found again, without receivers.`))) return;
     const r = await fetch("/api/devices/" + d.devforget, { method: "DELETE" });
