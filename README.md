@@ -57,8 +57,9 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
 - **Registry auto-discovery via unicast DNS-SD** (IS-04 `_nmos-register._tcp` /
   `_nmos-registration._tcp` PTR/SRV/TXT lookup) — **on by default**: leave the registrar
   URL empty and the app finds the registry itself (configurable search domain, optional
-  DNS server override, *Discover* button in the settings). Entering a URL manually
-  always overrides discovery.
+  DNS server override, *Discover* button in the settings). The header names the search
+  domain the registry was found in — or says that the host has none. Entering a URL
+  manually always overrides discovery.
 - Selectable network interface for the SAP listener
 - Works without a registry too — discovery keeps running, registration resumes when
   the registry becomes reachable

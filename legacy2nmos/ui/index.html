@@ -17,6 +17,7 @@
   </div>
   <div class="header-status">
     <span id="registry-chip" class="chip">registry</span>
+    <span id="domain-chip" class="chip neutral" hidden></span>
     <span id="sap-chip" class="chip neutral" title="SAP packets received">SAP: 0</span>
   </div>
   <div class="header-actions">
@@ -285,6 +286,7 @@
         <button type="button" id="btn-discover">Discover</button>
       </span>
     </label>
+    <div id="search-domains" class="note"></div>
     <div id="discover-results"></div>
     <label class="checkline">
       <input type="checkbox" id="cfg-autoreg">

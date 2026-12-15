@@ -65,6 +65,7 @@ async function refresh() {
     setChip(chip, "err",
       "registry " + where + auto + " — " + (state.registry_error || "unreachable"));
   }
+  renderSearchDomain(state);
   $("sap-chip").textContent = "SAP: " + state.sap_packets;
 
   const dante = state.dante || { receivers: [], devices: [] };
@@ -86,6 +87,34 @@ async function refresh() {
 // "registrar1.office.int:8010" out of the Registration API URL
 function registryHost(url) {
   try { return new URL(url).host; } catch { return url || ""; }
+}
+
+// The DNS search domain the registry is looked up in — and was found in.
+function renderSearchDomain(state) {
+  const chip = $("domain-chip");
+  const domains = state.search_domains || [];
+  const found = state.registrar_domain || "";
+  const manual = state.registrar_source === "manual";
+  const from = state.search_domain_source === "settings"
+    ? "set in Settings" : "the DNS search domains of this host";
+  chip.hidden = manual || !state.auto_registrar;     // only while DNS-SD is in use
+  if (!domains.length) {
+    setChip(chip, "warn", "no search domain");
+    chip.title = "This host has no DNS search domain, so a registry cannot be found " +
+      "by DNS-SD. Set a domain in Settings or give the host a search domain.";
+  } else {
+    setChip(chip, "neutral", "search domain " + (found || domains.join(", ")));
+    chip.title = (found ? `Registry found by DNS-SD in ${found}. ` : "") +
+      `Searched: ${domains.join(", ")} (${from}).`;
+  }
+  const line = $("search-domains");
+  if (line) {
+    line.textContent = domains.length
+      ? `Searched now: ${domains.join(", ")} (${from})` +
+        (found ? ` — registry found in ${found}` : "") +
+        (manual ? " — not used while a registry URL is set by hand" : "")
+      : "This host has no DNS search domain — enter a domain to search in.";
+  }
 }
 
 function setChip(el, cls, text) {
