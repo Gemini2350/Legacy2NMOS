@@ -1070,6 +1070,32 @@ class Engine:
     def remove_manual_device(self, ip):
         return self.receivers.remove_manual_device(ip)
 
+    def remove_device(self, ip):
+        """Forget a Dante device that does not answer: its receivers, a manual
+        entry and what is kept under its address. -> (ok, message).
+
+        Refused while the device answers — it would only be found again."""
+        with self.lock:
+            if any(d.ip == ip and d.reachable for d in self.receivers.devices):
+                return False, "the device is answering — only an offline device can be removed"
+            receivers = [rx.nmos_id for rx in self.receivers.receivers.values()
+                         if rx.dante_device_ip == ip]
+            if not (receivers or ip in self.config["manual_devices"] or ip in self._offline):
+                return False, "no such device"
+        for rid in receivers:
+            self.remove_receiver(rid)
+        self.receivers.remove_manual_device(ip)
+        with self.lock:
+            self._offline.discard(ip)
+            chans = self.config["flow_channels"]
+            for key in [k for k in chans if k.startswith(ip + "|")]:
+                del chans[key]
+            self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
+            self.config.save()
+        self._log(f"Dante device {ip} removed"
+                  + (f" with {len(receivers)} receiver(s)" if receivers else ""))
+        return True, "removed"
+
     def set_device_prefix(self, ip, prefix):
         """Write a device's AES67 multicast prefix."""
         if not 0 <= prefix <= 255:
@@ -1393,6 +1419,8 @@ class Engine:
         rx = self.receivers.remove(nmos_id)
         if not rx:
             return False
+        if self.config["annotations"].pop("receiver:" + nmos_id, None) is not None:
+            self.config.save()                # its IS-13 notes go with it
         deleted = False
         if self._node_registered and self._registrar():
             try:

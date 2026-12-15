@@ -838,3 +838,55 @@ def test_offline_is_only_judged_after_a_scan(registered_engine, monkeypatch):
     e.receivers.devices_updated = time.time()
     e._update_presence("10.0.0.1")
     assert e._offline == {"10.0.0.1"}
+
+
+def test_offline_device_can_be_removed_with_its_receivers(registered_engine, monkeypatch):
+    from legacy2nmos import dante
+    e, reg = registered_engine
+    avio, box = dev("10.0.0.1", "AVIO"), dev("10.0.0.2", "Stagebox")
+    e.receivers.devices = [avio, box]
+    e.receivers.devices_updated = time.time()
+    rx1 = e.receivers.add("AVIO RX 1-2", "10.0.0.1", 1, 2)
+    rx1b = e.receivers.add("AVIO RX 3-4", "10.0.0.1", 3, 2)
+    rx2 = e.receivers.add("Stagebox RX", "10.0.0.2", 1, 2)
+    e._heartbeat()
+    d1 = e._dante_device_id("10.0.0.1")
+    e.config["annotations"]["device:" + d1] = {"description": "rack 3"}
+    e.config["annotations"]["receiver:" + rx1.nmos_id] = {"description": "left"}
+    e.config["flow_channels"]["10.0.0.1|239.69.1.1:5004"] = [1, 2]
+    e.config["flow_channels"]["10.0.0.2|239.69.2.1:5004"] = [1, 2]
+
+    # while it answers it stays: removing it would only find it again
+    assert e.remove_device("10.0.0.1") == (
+        False, "the device is answering — only an offline device can be removed")
+    assert e.remove_device("10.9.9.9") == (False, "no such device")
+
+    monkeypatch.setattr(dante, "control_port_state", lambda ip, **k: "silent")
+    e.receivers.devices = [box]
+    e._update_presence()
+    assert e._offline == {"10.0.0.1"}
+
+    assert e.remove_device("10.0.0.1") == (True, "removed")
+    assert set(e.receivers.receivers) == {rx2.nmos_id}
+    assert [r["nmos_id"] for r in e.config["receivers"]] == [rx2.nmos_id]
+    assert e._offline == set()
+    assert "device:" + d1 not in e.config["annotations"]
+    assert "receiver:" + rx1.nmos_id not in e.config["annotations"]
+    assert list(e.config["flow_channels"]) == ["10.0.0.2|239.69.2.1:5004"]
+    assert rx1b.nmos_id not in e.receivers.receivers
+    assert any("10.0.0.1 removed with 2 receiver(s)" in line for line in e.log)
+    # nothing of it comes back by itself, the other device is untouched
+    reg.posts.clear()
+    e._update_presence()
+    e._sync_receivers()
+    assert not any(rx1.nmos_id in str(p) or d1 in str(p) for p in reg.posts)
+    assert e.remove_device("10.0.0.1") == (False, "no such device")
+
+
+def test_offline_manual_device_is_removed_with_its_entry(registered_engine):
+    e, reg = registered_engine
+    e.config["manual_devices"].append("10.0.5.5")
+    e.receivers.devices = [dev("10.0.5.5", "10.0.5.5", manual=True, reachable=False)]
+    e.receivers.devices_updated = time.time()
+    assert e.remove_device("10.0.5.5") == (True, "removed")
+    assert e.config["manual_devices"] == [] and e.receivers.devices == []
