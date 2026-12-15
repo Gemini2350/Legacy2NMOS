@@ -45,7 +45,7 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   renames the Dante device itself
 - A Dante device that stops answering leaves the registry (device, receivers, senders)
   and returns with the same device and receiver ids when it is back. Its card stays
-  on the Dante tab marked offline; **Remove device** there deletes it for good, with its
+  on the Dante tab marked offline, under the name the device last reported; **Remove device** there deletes it for good, with its
   receivers
 - For streams known only from SAP: detects senders that are already in the registry
   (multicast + source IP match) and does not register duplicates. Flows a Dante device
