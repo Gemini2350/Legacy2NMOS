@@ -39,8 +39,8 @@ def parse_aes67_sdp(sdp: str) -> SdpParams:
             m = re.search(r"L(?:16|24)/(\d+)(?:/(\d+))?", line)
             if m:
                 p.sample_rate = int(m.group(1))
-                if m.group(2):
-                    p.channels = int(m.group(2))
+                # no channel count in the rtpmap means one (RFC 8866 6.6)
+                p.channels = int(m.group(2) or 1)
         elif line.startswith("a=ptime:"):
             try:
                 p.ptime = float(line.split(":", 1)[1])

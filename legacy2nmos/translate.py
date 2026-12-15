@@ -30,10 +30,22 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
     PLUS ein 0x3201-Mapping (Quell-Stream-Kanal i+1 -> selber Ziel-Kanal). Dante
     Controller bindet jeden Kanal einzeln; frueher banden wir nur den Basiskanal,
     darum wurde nur Kanal 1 empfangen.
+
+    Hat der Stream weniger Kanaele als der Receiver, werden die uebrigen
+    Dante-Kanaele abgemeldet, sonst spielen sie den vorherigen Stream weiter.
     """
     n = min(rx.channels, sdp.channels)
-    packets = []
+    out = []
     txid = 0x20
+    for i in range(n, rx.channels):
+        dante_ch = rx.dante_base_channel + i
+        txid += 5
+        e = {"step": "clear dante-ch %d (stream has %d ch)" % (dante_ch, sdp.channels),
+             "hex": dante.build_unsubscribe(dante_ch, txid).hex(), "required": False}
+        if send:
+            e["ack"] = dante.clear_subscription(rx.dante_device_ip, dante_ch, txid)
+        out.append(e)
+    packets = []
     for i in range(n):
         dante_ch = rx.dante_base_channel + i
         txid += 5
@@ -46,8 +58,8 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
         packets.append((
             "map stream-ch %d -> dante-ch %d" % (stream_ch, dante_ch),
             dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
-                                    stream_ch, dante_ch, txid), 0x3201, True))
-    out = []
+                                    stream_ch, dante_ch, txid,
+                                    stream_channels=sdp.channels), 0x3201, True))
     for label, pkt, opcode, required in packets:
         # The 0x3410 bind is AES67-family only: Neutrik answers it with error
         # 0x0030 and still subscribes through the 0x3201 map. So only the map
@@ -61,13 +73,14 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
     return out
 
 
-def params_to_sdp(transport_params) -> SdpParams:
-    """Fallback, wenn IS-05 nur transport_params (kein SDP) liefert."""
+def params_to_sdp(transport_params, channels: int = 2) -> SdpParams:
+    """Fallback, wenn IS-05 nur transport_params (kein SDP) liefert. Die sagen
+    nichts ueber die Kanalzahl (die Liste sind die Legs): `channels` annehmen."""
     tp = transport_params or [{}]
     leg0 = tp[0] if tp else {}
     return SdpParams(
         multicast_ip=leg0.get("multicast_ip", ""),
         source_ip=leg0.get("source_ip", ""),
         port=int(leg0.get("destination_port", 5004)),
-        channels=len(tp),
+        channels=channels,
     )
