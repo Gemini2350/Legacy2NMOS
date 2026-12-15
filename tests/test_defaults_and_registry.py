@@ -931,3 +931,41 @@ def test_offline_device_keeps_the_name_it_had(registered_engine, monkeypatch):
     e._update_presence()
     assert e.config["device_names"] == {"10.0.5.5": "FarAway"}
     assert rx1.nmos_id not in e.receivers.receivers
+
+
+# ---- the DNS search domain the registry is looked up in
+
+def test_state_names_the_search_domains_and_where_the_registry_was_found(tmp_path, monkeypatch):
+    from legacy2nmos import discovery
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    system = ["office.int", "lan"]
+    monkeypatch.setattr(discovery, "system_search_domains", lambda: list(system))
+    found = [{"name": "reg._nmos-register._tcp.office.int", "priority": 10, "domain": "office.int",
+              "url": "http://registrar1.office.int:8010/x-nmos/registration/v1.3"}]
+    asked = []
+    monkeypatch.setattr(discovery, "discover_registries",
+                        lambda domain="", nameserver="": asked.append(domain) or found)
+    e = Engine(Config({}))
+
+    s = e.state()
+    assert (s["search_domains"], s["search_domain_source"], s["registrar_domain"]) == (
+        ["office.int", "lan"], "system", "")
+    e._auto_discover()
+    s = e.state()
+    assert s["registrar_domain"] == "office.int" and s["registrar_source"] == "discovered"
+    assert any("discovered registry in office.int" in line for line in e.log)
+
+    # a domain from Settings replaces the system's, at once
+    e.config["dns_sd_domain"] = "media.example."
+    s = e.state()
+    assert (s["search_domains"], s["search_domain_source"]) == (["media.example"], "settings")
+
+    # a registry set by hand was not found in any domain
+    e.config["registrar"] = "http://10.0.0.9:8010/x-nmos/registration/v1.3"
+    assert e.state()["registrar_domain"] == ""
+
+    # no search domain at all: said, not hidden
+    e.config["dns_sd_domain"] = ""
+    system.clear()
+    e._domains = (None, 0.0, [])
+    assert e.state()["search_domains"] == []

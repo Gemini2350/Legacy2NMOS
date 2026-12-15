@@ -77,6 +77,8 @@ class Engine:
         self.registry_ok = False
         self.registry_error = ""
         self.discovered_registrar = ""
+        self.discovered_domain = ""     # the search domain the registry was found in
+        self._domains = (None, 0.0, [])  # (configured domain, read at, search domains)
         self.sap_packets = 0
         self._threads = []
         self._node = None
@@ -240,6 +242,11 @@ class Engine:
                 "registrar_source": "manual" if self.config["registrar"]
                                     else ("discovered" if self.discovered_registrar else "none"),
                 "auto_registrar": bool(self.config["auto_registrar"]),
+                "search_domains": self._search_domains(),
+                "search_domain_source": "settings" if self.config["dns_sd_domain"].strip()
+                                        else "system",
+                "registrar_domain": "" if self.config["registrar"]
+                                    else self.discovered_domain,
                 "sap_packets": self.sap_packets,
                 "streams": [
                     dict({k: v for k, v in s.items() if k != "sdp"},
@@ -1592,6 +1599,24 @@ class Engine:
             self._query_cache_ts = 0        # the cached registry view is stale
             self._try_register(stream)
 
+    def _search_domains(self):
+        """The domains a registry is looked up in: the one set in Settings,
+        else the DNS search domains of this host. Read again every 30 s."""
+        configured = self.config["dns_sd_domain"].strip().rstrip(".")
+        was, at, domains = self._domains
+        if was == configured and time.time() - at < 30:
+            return list(domains)
+        if configured:
+            domains = [configured]
+        else:
+            try:
+                from .discovery import system_search_domains
+                domains = system_search_domains()
+            except ImportError:
+                domains = []
+        self._domains = (configured, time.time(), domains)
+        return list(domains)
+
     def _auto_discover(self):
         """Find the registry via unicast DNS-SD when none is reachable."""
         if self.config["registrar"]:
@@ -1617,8 +1642,10 @@ class Engine:
             return
         best = candidates[0]
         if best["url"] != self.discovered_registrar:
-            self._log(f"DNS-SD discovered registry: {best['name']} -> {best['url']}")
+            self._log(f"DNS-SD discovered registry in {best['domain']}: "
+                      f"{best['name']} -> {best['url']}")
             self.discovered_registrar = best["url"]
+            self.discovered_domain = best["domain"]
             self._node_registered = False
             self._orphans_cleaned = False
             self._query_cache_ts = 0
