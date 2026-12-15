@@ -269,6 +269,10 @@ def make_server(engine, config):
             if path.startswith("/api/devices/manual/"):
                 ok = engine.remove_manual_device(path[len("/api/devices/manual/"):])
                 return self.send_json({"ok": ok}, 200 if ok else 404)
+            if path.startswith("/api/devices/"):       # an offline device, with its receivers
+                ok, msg = engine.remove_device(path[len("/api/devices/"):])
+                return self.send_json({"ok": ok, "message": msg},
+                                      200 if ok else 404 if msg == "no such device" else 409)
             return self.send_json({"error": "not found"}, 404)
 
         # ---- IS-13 annotation API ----
