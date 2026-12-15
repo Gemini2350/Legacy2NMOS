@@ -56,9 +56,9 @@ def test_stereo_sequence_binds_and_maps_each_channel():
 
 
 def test_map_matches_capture_channel_fields():
-    # Byte-exact against rx_stereo #100 except the flow-level @52:54 field.
     pkt = dante.build_map_channel("192.168.1.100", "239.1.1.1", 5004,
-                                  stream_channel=1, dante_channel=1, txid=0x2a)
+                                  stream_channel=1, dante_channel=1, txid=0x2a,
+                                  stream_channels=2)
     assert pkt[dante.O_DESTCH:dante.O_DESTCH + 2] == b"\x00\x01"
     assert pkt[dante.O_STREAMCH] == 1
     assert pkt[dante.O_MCAST:dante.O_MCAST + 4] == bytes([239, 1, 1, 1])
@@ -296,3 +296,54 @@ def test_aes67_flow_create_one_to_four_channels_matches_captures():
         dante.build_create_tx_flow(range(1, 10), "239.69.1.1")
     with pytest.raises(ValueError):
         dante.build_create_tx_flow([], "239.69.1.1")
+
+
+# Dante Controller subscribing to an 8-channel stream (Dante3.pcapng, SDP
+# L24/48000/8): @52:54 is 8 whichever Dante channel is the target.
+MAP_8CH_TO_DANTE_2 = bytes.fromhex(
+    "28090070%s320100000101001000000000420200000000000000000001000000"
+    "0000680000000000000000000300400000000000080060000000000000000010"
+    "00000bc0a80164000000000001e2400000000000000000000000000000000000"
+    "020002000003000802138cef010101" % "0020")
+
+
+def test_map_carries_the_channel_count_of_the_stream():
+    assert dante.build_map_channel("192.168.1.100", "239.1.1.1", 5004, 3, 2, 0x20,
+                                   stream_channels=8) == MAP_8CH_TO_DANTE_2
+
+    def maps(sdp_channels, rx_channels=2):
+        rx = ReceiverMap("RX", "10.0.0.1", 1, rx_channels)
+        sdp = parse_aes67_sdp(SDP.replace("L24/48000/2", "L24/48000" + sdp_channels))
+        return [bytes.fromhex(s["hex"]) for s in translate(rx, sdp) if s["required"]]
+
+    assert "L24/48000/2" in SDP
+    for text, count, used in (("/1", 1, 1), ("", 1, 1), ("/2", 2, 2), ("/8", 8, 2)):
+        pkts = maps(text)
+        assert len(pkts) == used
+        assert all(p[52:54] == count.to_bytes(2, "big") for p in pkts)
+
+
+def test_mono_stream_clears_the_rest_of_a_stereo_receiver(monkeypatch):
+    # otherwise Dante channel 2 keeps playing the stream that was there before
+    rx = ReceiverMap("RX", "10.0.0.1", 3, 2)
+    sdp = SdpParams(multicast_ip="239.69.1.1", source_ip="10.0.0.2", channels=1)
+    sent = []
+
+    def answer(ip, pkt, **kw):
+        sent.append(pkt)
+        return pkt[:8] + b"\x00\x01"
+
+    monkeypatch.setattr(dante, "send", answer)
+    steps = translate(rx, sdp, send=True)
+    assert [s["step"] for s in steps] == [
+        "clear dante-ch 4 (stream has 1 ch)", "bind -> dante-ch 3",
+        "map stream-ch 1 -> dante-ch 3"]
+    assert all(s["ack"] for s in steps)
+    assert [p[6:8].hex() for p in sent] == ["3014", "3410", "3201"]
+
+
+def test_transport_params_do_not_tell_the_channel_count():
+    from legacy2nmos.translate import params_to_sdp
+    two_legs = [{"multicast_ip": "239.69.1.1"}, {"multicast_ip": "239.69.1.2"}]
+    assert params_to_sdp(two_legs[:1], 2).channels == 2
+    assert params_to_sdp(two_legs, 1).channels == 1

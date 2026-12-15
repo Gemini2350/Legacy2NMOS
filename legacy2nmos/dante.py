@@ -6,16 +6,16 @@ Original.
 
 Feldkarte 0x3201 (112 B) "Quellkanal -> Ziel-Dante-Kanal mappen":
      @4:6    Transaction-ID
-     @52:54  Begleitfeld des Ziel-Dante-Kanals   [bestaetigt fuer ch1/ch2, s.u.]
+     @52:54  Kanalzahl des Streams (SDP rtpmap)  [bestaetigt: 8 bei L24/48000/8]
      @68:72  Source-IP (Sender, unicast)          [bestaetigt]
      @96:98  Ziel-Dante-RX-Kanal                  [BESTAETIGT via Dante3.pcapng]
      @102    Quell-Stream-Kanal (1 Byte)          [bestaetigt: 1..6 beobachtet]
      @106:108 RTP-Port                            [bestaetigt]
      @108:112 Multicast-Adresse                   [bestaetigt]
 
-Das @52:54-Begleitfeld korreliert mit dem Ziel-Kanal:
-     Dante-ch 1 -> 0x0002,  Dante-ch 2 -> 0x0008   (byte-genau aus Captures).
-Fuer Kanaele >2 ist der Wert extrapoliert (1 << (2*ch-1)) und UNVERIFIZIERT.
+@52:54 sagt dem Geraet, wie viele Kanaele im RTP-Paket verschachtelt sind. Ein
+falscher Wert verteilt die Samples falsch: verzerrter Ton (bis v1.24.0 stand dort
+immer 2, Mono-Streams klangen darum verzerrt).
 
 0x3410 (28 B) "Flow-Bindung": @20:22 Ziel-Dante-RX-Kanal [HYPOTHESE]. In
 Dante3.pcapng tauchte 0x3410 nicht auf (nur 0x3400-Queries), die Rolle des Bind
@@ -45,8 +45,7 @@ assert len(TPL_3201) == 112 and len(TPL_3410) == 36
 O_TXID, O_SRC, O_STREAMCH, O_PORT, O_MCAST = 4, 68, 102, 106, 108
 O_DESTCH = 96                        # 16-bit dest Dante RX channel in 0x3201
 O_TXID2, O_DANTECH = 4, 20           # 0x3410 target channel @20:22
-# @52:54 in 0x3201 is a flow-level field (constant across the flow's channels,
-# NOT the dest channel) — left at the template value.
+O_STREAMCHS = 52                     # 16-bit channel count of the stream in 0x3201
 
 
 def build_bind(dante_channel: int, txid: int = 0x20) -> bytes:
@@ -59,9 +58,13 @@ def build_bind(dante_channel: int, txid: int = 0x20) -> bytes:
 
 def build_map_channel(source_ip: str, multicast_ip: str, rtp_port: int,
                       stream_channel: int, dante_channel: int = 1,
-                      txid: int = 0x20) -> bytes:
-    """0x3201: mappt einen Quell-Stream-Kanal auf einen Ziel-Dante-RX-Kanal."""
+                      txid: int = 0x20, *, stream_channels: int) -> bytes:
+    """0x3201: mappt einen Quell-Stream-Kanal auf einen Ziel-Dante-RX-Kanal.
+    stream_channels = Kanalzahl des ganzen Streams laut SDP."""
+    if not 1 <= stream_channels <= 0xFFFF:
+        raise ValueError("stream_channels muss 1..65535 sein")
     p = bytearray(TPL_3201)
+    p[O_STREAMCHS:O_STREAMCHS + 2] = stream_channels.to_bytes(2, "big")
     p[O_TXID:O_TXID + 2] = txid.to_bytes(2, "big")
     p[O_SRC:O_SRC + 4] = socket.inet_aton(source_ip)
     if not 0 <= stream_channel <= 0xFF:

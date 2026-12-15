@@ -194,7 +194,7 @@ class ReceiverManager:
     def _activate(self, rx, st):
         sdp_text = (st.get("transport_file") or {}).get("data") or ""
         sdp = parse_aes67_sdp(sdp_text) if sdp_text \
-            else params_to_sdp(st.get("transport_params"))
+            else params_to_sdp(st.get("transport_params"), rx.channels)
         self.log(f"IS-05 activate {rx.label}: {sdp.source_ip} -> "
                  f"{sdp.multicast_ip}:{sdp.port} ({sdp.channels}ch)")
         # The Dante device only receives an AES67 multicast whose prefix matches

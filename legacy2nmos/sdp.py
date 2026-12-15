@@ -30,8 +30,8 @@ def parse_sdp(sdp):
             if m and "bit" not in data:
                 data["bit"] = int(m.group(1))
                 data["rate"] = int(m.group(2))
-                if m.group(3):
-                    data["ch"] = int(m.group(3))
+                # no channel count in the rtpmap means one (RFC 8866 6.6)
+                data["ch"] = int(m.group(3) or 1)
     return data
 
 

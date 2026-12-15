@@ -61,6 +61,13 @@ konsistent die **AES67-Empfangs-Konfiguration**.
 > `@96:98`=0x0001), Kanal 2 → (0x0008, 0x0002). Der Bug „nur Kanal 1 geschaltet"
 > kam daher, dass beide Zielfelder ungepatcht auf Kanal 1 blieben.
 
+> **Korrektur 2 (2026-12-16):** `@52:54` ist **kein** Begleitwert des Zielkanals,
+> sondern die **Kanalzahl des Streams**. In Dante3.pcapng steht im SAP-SDP
+> `L24/48000/8`, und alle zwölf `0x3201` tragen dort 8, für Ziel-Kanal 1 wie 2.
+> Wir liessen den Template-Wert 2 stehen: Mono-Streams (und solche mit mehr als
+> 2 Kanälen) wurden falsch zerlegt und klangen verzerrt. Der Wert 1 für Mono ist
+> daraus abgeleitet, ein Dante-Controller-Mitschnitt mit Mono fehlt noch.
+
 Diff der frühen Captures (#509, #681, #794): dort änderte sich nur Transaction-ID
 und Offset 102 — weil alle denselben Ziel-Kanal hatten und nur der Quellkanal
 variierte.
@@ -73,7 +80,7 @@ Offset  Bytes           Bedeutung (bestätigt / vermutet)
   6:8   3201            Opcode                           [bestätigt]
  8:10   0000            Trenner                          [bestätigt]
    16   4202            ? Flow-/Format-Kennung           [vermutet]
- 52:54  00 02 / 00 08   Ziel-Dante-Kanal (Begleitwert)   [BESTÄTIGT ch1/ch2; >2 extrapoliert]
+ 52:54  00 02 / 00 08   Kanalzahl des Streams (SDP rtpmap)  [BESTÄTIGT, siehe Korrektur 2]
    68   c0 a8 01 64     Source-IP 192.168.1.100 (Sender, unicast)  [BESTÄTIGT]
    76   0001e240        0x1E240 (=123456) Session-/Stream-Feld     [offen]
  96:98  00 01 / 00 02   >> ZIEL-Dante-RX-Kanal <<                   [BESTÄTIGT via Dante3]
