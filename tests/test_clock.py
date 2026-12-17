@@ -1,7 +1,8 @@
 """Clock status (PTP) of Dante devices and the unicast status subscription.
-All packets are real ones: the clock status messages come from the user's
-capture of 2026-12-07, which contains an AVIO boot (listening -> synchronising
--> locked) and an AVIO that was leader for a moment."""
+Except where a test changes a byte, the packets are real ones: the clock
+status messages come from the user's capture of 2026-12-07, which contains an
+AVIO boot (listening -> synchronising -> locked) and an AVIO that was leader
+for a moment."""
 import time
 
 import pytest
@@ -347,6 +348,15 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         ch.stop()
         control.close()
         settings.close()
+
+
+def test_ptp_domain_number():
+    """Byte 0x55 of the clock status is the PTP domain number."""
+    made_up = LISTENING[:0x55] + b"\x05" + LISTENING[0x56:]
+    assert dante.parse_clock_status(made_up)["domain"] == 5
+    assert dante.clock_sync(dante.parse_clock_status(made_up)) == "unlocked"   # listening
+    for unmanaged in (LOCKED_AVIO, LOCKED_NEUTRIK, QSC, LEADER):
+        assert dante.parse_clock_status(unmanaged)["domain"] == 0
 
 
 def test_dante_keyword_is_dropped_from_served_sdp():

@@ -800,7 +800,7 @@ def parse_aes67_absent(resp):
 #   0x26 u8  preferred leader
 #   0x2c own clock id (6 B) · 0x34 the clock it follows · 0x3c grandmaster
 #   0x48 u16 PTP port state (4 listening, 6 leader, 9 follower)
-#   0x55 u8  PTP domain number (0 on unmanaged devices)
+#   0x55 u8  PTP domain number (0 unless the device is told otherwise)
 # The states were read off an AVIO boot (noreach capture): 1/6 listening ->
 # 3/2 following, synchronising -> 3/3 locked two seconds later.
 CLOCK_STATUS: dict = {}      # device ip -> (time, parsed clock status)
