@@ -1,7 +1,8 @@
 """Clock status (PTP) of Dante devices and the unicast status subscription.
-All packets are real ones: the clock status messages come from the user's
-capture of 2026-12-07, which contains an AVIO boot (listening -> synchronising
--> locked) and an AVIO that was leader for a moment."""
+Except where a test changes a byte, the packets are real ones: the clock
+status messages come from the user's capture of 2026-12-07, which contains an
+AVIO boot (listening -> synchronising -> locked) and an AVIO that was leader
+for a moment."""
 import time
 
 import pytest
@@ -59,13 +60,6 @@ QSC = H(
     "0000000400030003000000010202010000000000000900000003000700b80004006074fffeee"
     "26f6001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
 
-MANAGED = H(    # same message inside a Dante Domain Manager session, domain set to 102
-    "ffff00dc05840000001dc1fffe52591b417564696e6174650738002000000000000100060000"
-    "00ff00000000001dc152591b0000001dc152591b0000001dc152591b00000001003400030000"
-    "0294000000030d4000661806000000000000000000000000000000000008000100600c000000"
-    "000c009800200003000000681000000100010102010000000002000300070001000202020200"
-    "0000000200030003000000030202010000000002000200070003000700b80004001dc1fffe52"
-    "591b001dc1fffe52591b001dc1fffe52591b000100000001000000010000")
 MODEL_NEUTRIK = H(    # make/model answer of a Neutrik NA2
     "ffff0170001f000040d8550ca5c70000417564696e617465072f00c0000000004e6575747269"
     "6b00000000000000001000000000000000000000000004020004000000010000000000000002"
@@ -357,10 +351,10 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
 
 
 def test_ptp_domain_number():
-    """The domain number a Domain Manager sets shows up in the clock status
-    (decrypted capture of 2026-12-07: 100, 101, 102, 103, 104 in turn)."""
-    assert dante.parse_clock_status(MANAGED)["domain"] == 102
-    assert dante.clock_sync(dante.parse_clock_status(MANAGED)) == "unlocked"   # listening
+    """Byte 0x55 of the clock status is the PTP domain number."""
+    made_up = LISTENING[:0x55] + b"\x05" + LISTENING[0x56:]
+    assert dante.parse_clock_status(made_up)["domain"] == 5
+    assert dante.clock_sync(dante.parse_clock_status(made_up)) == "unlocked"   # listening
     for unmanaged in (LOCKED_AVIO, LOCKED_NEUTRIK, QSC, LEADER):
         assert dante.parse_clock_status(unmanaged)["domain"] == 0
 
