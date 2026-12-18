@@ -127,8 +127,11 @@ def strip_txid(pkt: bytes) -> bytes:
 # AES67 multicast address prefix (per device): the range is 239.<prefix>.x.x.
 # Reverse engineered from Dante Controller (prefix_l.pcap, 2026-07-16):
 #   WRITE 0x1101 (20 B): byte @17 = prefix, preceded by 0xEF (=239).
-#   READ  0x1100 query -> response ends in "ef <prefix> 00 00 00 1e 84 80";
-#         prefix is the byte at len-7 (guarded by the 0xEF + trailer).
+#   READ  0x1100 query -> setting 0x8060 holds the offset of "ef <prefix> 00 00".
+#         (Until v1.24.1 the prefix was taken by its position from the end,
+#         guarded by the last bytes 1e 84 80. Those are setting 0x8321,
+#         2 000 000 ns, which can be changed — on a device set to 3 ms the
+#         prefix was not found.)
 # ---------------------------------------------------------------------------
 
 TPL_1101_PREFIX = bytes.fromhex("2809001400e211010000010180600010ef450000")  # ef,69
@@ -137,7 +140,6 @@ TPL_1100_INFO_QUERY = bytes.fromhex(
     "2809003e00df1100000000190201820482050210021182188219830183028306"
     "031003110303802100f08060002200630064006502220212832100660214"
 )
-_PREFIX_TRAILER = b"\x1e\x84\x80"
 
 
 def build_set_aes67_prefix(prefix: int, txid: int = 0xE2) -> bytes:
@@ -151,10 +153,12 @@ def build_set_aes67_prefix(prefix: int, txid: int = 0xE2) -> bytes:
 
 
 def parse_aes67_prefix(response: bytes):
-    """Prefix aus einer 0x1100-Info-Antwort lesen (None wenn nicht enthalten)."""
-    if len(response) >= 8 and response[-8] == 0xEF \
-            and response[-3:] == _PREFIX_TRAILER:
-        return response[-7]
+    """Prefix aus einer 0x1100-Info-Antwort lesen (None wenn nicht enthalten).
+    Setting 0x8060 points at the four bytes `ef <prefix> 00 00`; a device
+    without AES67 does not list the setting."""
+    for code, offset in _info_pairs(response):
+        if code == 0x8060 and offset + 2 <= len(response) and response[offset] == 0xEF:
+            return response[offset + 1]
     return None
 
 
