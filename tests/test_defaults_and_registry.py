@@ -1097,3 +1097,22 @@ def test_global_disable_ptpv1_applies_once_per_device(engine, monkeypatch):
     # second scan does not repeat it
     engine._apply_ptpv1_policy()
     assert sent == [("10.0.0.5", {"ptpv1": False})]
+
+
+def test_ptpv1_change_refused_on_a_locked_device(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent = []
+    monkeypatch.setattr(dante, "set_ptp_version", lambda ip, **kw: sent.append(ip) or True)
+    monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
+    engine.receivers.devices = [dev("10.0.0.5", "Locked", locked=True)]
+    ok, msg = engine.set_device_ptpv1("10.0.0.5", False)
+    assert not ok and "locked" in msg.lower() and sent == []   # nothing sent to a locked device
+    # global policy skips the locked device and does not mark it done
+    engine.config["disable_ptpv1"] = True
+    engine._apply_ptpv1_policy()
+    assert sent == []
+    assert "Locked-aabbcc" not in engine._ptpv1_disabled
+    # once unlocked, the next scan applies it
+    engine.receivers.devices = [dev("10.0.0.5", "Locked", locked=False)]
+    engine._apply_ptpv1_policy()
+    assert sent == ["10.0.0.5"]
