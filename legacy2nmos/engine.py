@@ -99,6 +99,7 @@ class Engine:
                                           # could not be written for in this run
         self._ptpv1_disabled = set()      # device keys the global "disable PTPv1"
                                           # was already applied to this run
+        self._ptpv1_locked_warned = set()  # locked device keys warned about once
         self._auto_aes67_reboot = {}    # device ip -> when its reboot became due
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
@@ -1182,6 +1183,9 @@ class Engine:
             dev = next((d for d in self.receivers.devices if d.ip == ip), None)
         if dev is None or not dev.reachable:
             return False, "no such device, or it does not answer"
+        if dev.locked:
+            return False, ("the device is locked (Dante Device Lock) — it ignores "
+                           "config changes. Unlock it in Dante Controller first.")
         from . import dante
         try:
             ok = dante.set_ptp_version(ip, ptpv1=bool(enabled))
@@ -2158,6 +2162,14 @@ class Engine:
                 continue
             key = dante_defaults.device_key(d)
             if key in self._ptpv1_disabled:
+                continue
+            if d.locked:
+                # a locked device ignores the change; say it once, and do NOT
+                # mark it done so it is retried once the lock is removed
+                if key not in self._ptpv1_locked_warned:
+                    self._ptpv1_locked_warned.add(key)
+                    self._log(f"Global PTPv1-off: {d.name} ({d.ip}) is locked "
+                              f"(Dante Device Lock) — skipped. Unlock it to apply.")
                 continue
             self._ptpv1_disabled.add(key)
             ok, msg = self.set_device_ptpv1(d.ip, False)
