@@ -73,6 +73,13 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
 - The gateway operates live: on an IS-05 patch it sends the Dante control commands
   directly and aligns the device's AES67 prefix to the patched multicast. ⚠️ Parts
   of the receive path are still reverse-engineered — verify against a test device.
+- **Link offset**: the receivers carry the IS-05 transport parameter
+  `ext_link_offset_delay` (NMOS parameter register, microseconds). It is the Dante
+  device's AES67 receive latency: a staged value is written to the device before the
+  stream is connected, `/constraints` gives the range the device takes, and `/active`
+  shows the delay the running connection was made with. `"auto"` is not offered. The
+  latency belongs to the device, so it is shared by all receivers on it. It can also
+  be set per device in the UI and as a default for all devices in the settings.
 - **BCP-008-01 receiver monitoring via IS-12**: one NcReceiverMonitor per receiver
   (WebSocket control endpoint `urn:x-nmos:control:ncp/v1.0`, port 8086). Connection
   status is fed from the Dante command ACKs, so NMOS controllers can see whether a

@@ -181,6 +181,10 @@ Wert dabei gerade auf der Grenze stand.)
 Builder/Parser: `dante.build_set_aes67_latency`, `parse_set_aes67_latency`,
 `set_aes67_latency`, `parse_aes67_latency`; im UI der Stift hinter der Latenz.
 
+In NMOS ist das der IS-05-Transportparameter `ext_link_offset_delay`
+(Parameterregister, Mikrosekunden) der Receiver: ein gestagter Wert wird bei der
+Aktivierung vor Bind und Map geschrieben (`ReceiverManager._sync_link_offset`).
+
 Builder/Parser: `dante.build_set_aes67_prefix`, `read_aes67_prefix`,
 `set_aes67_prefix`, `parse_aes67_prefix`. Schreiben geht direkt aufs Geraet (immer live).
 

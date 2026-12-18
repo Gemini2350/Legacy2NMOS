@@ -363,7 +363,8 @@ def make_server(engine, config):
                     return self.send_json({"error": "unknown receiver"}, 404)
                 try:
                     body = json.loads(self.read_body() or b"{}")
-                    staged = engine.receivers.patch_staged(rid, body)
+                    engine.receivers.patch_staged(rid, body)
+                    staged = engine.receivers.staged_view(rid)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 except Exception as e:
@@ -420,11 +421,11 @@ def make_server(engine, config):
                 if rid not in engine.receivers.receivers:
                     return self.send_json({"error": "unknown receiver"}, 404)
                 if sub == "constraints":
-                    return self.send_json([{}])
+                    return self.send_json(engine.receivers.constraints(rid))
                 if sub == "staged":
-                    return self.send_json(engine.receivers.staged(rid))
+                    return self.send_json(engine.receivers.staged_view(rid))
                 if sub == "active":
-                    return self.send_json(engine.receivers.active(rid))
+                    return self.send_json(engine.receivers.active_view(rid))
                 if sub == "transporttype":
                     return self.send_json("urn:x-nmos:transport:rtp.mcast")
                 if sub == "":

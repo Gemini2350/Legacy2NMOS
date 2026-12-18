@@ -207,6 +207,12 @@ def parse_aes67_latency(resp):
     return latency, _info_u32(resp, SET_LATENCY_MIN) or 0, _info_u32(resp, SET_LATENCY_MAX) or 0
 
 
+def read_aes67_latency(device_ip: str, timeout: float = 1.0):
+    """Ask the device: -> (latency, smallest, largest) in ns, or None."""
+    resp = send(device_ip, TPL_1100_INFO_QUERY, timeout=timeout)
+    return parse_aes67_latency(resp) if resp else None
+
+
 def build_set_aes67_latency(ns: int, txid: int = 0xE4) -> bytes:
     if not 0 <= ns <= 0xFFFFFFFF:
         raise ValueError("latency out of range")
