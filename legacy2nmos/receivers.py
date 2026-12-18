@@ -13,6 +13,15 @@ from .dante_sdp import parse_aes67_sdp
 from .translate import ReceiverMap, translate, params_to_sdp
 
 
+# IS-05 transport parameter from the NMOS parameter register (ST 2110-10 /
+# VSF TR-10-8): the delay a receiver plays a stream out with, in microseconds.
+# For a Dante device that is its AES67 receive latency. The register also
+# allows "auto" = "the minimum achievable delay is selected"; the gateway
+# cannot tell what a Dante device can achieve for a given stream, so it does
+# not offer that — the constraints say minimum and maximum instead.
+LINK_OFFSET = "ext_link_offset_delay"
+
+
 def empty_staged():
     return {
         "receiver_id": None,
@@ -35,6 +44,8 @@ def _fresh_state():
         "stream_health": "none",  # 'connected' | 'no_audio' | 'none'
         "rx_status_codes": [],     # raw per-channel Dante subscription codes
         "clock": {"sync": "", "role": "", "gm": ""},   # PTP state of the device
+        "link_offset_us": None,   # AES67 latency the device had when the running
+                                  # connection was made (it keeps that one)
     }
 
 
@@ -136,6 +147,88 @@ class ReceiverManager:
         with self.lock:
             return self.state[nmos_id]["active"]
 
+    # ---- ext_link_offset_delay: the device's AES67 receive latency
+
+    def _device_of(self, rx):
+        return next((d for d in self.devices if d.ip == rx.dante_device_ip), None)
+
+    def _link_offset_of(self, rx):
+        """(latency, smallest, largest) in µs as the device last reported them,
+        or None when it reports no latency (offline, no AES67)."""
+        dev = self._device_of(rx)
+        if dev is None or not dev.reachable or not dev.aes67_latency_us:
+            return None
+        return dev.aes67_latency_us, dev.aes67_latency_min_us, dev.aes67_latency_max_us
+
+    def _with_link_offset(self, rx, resource, running_us=None):
+        """A copy of a staged / active resource whose legs carry the link
+        offset: what a controller staged, else the delay of the running
+        connection, else what the device is set to right now."""
+        current = self._link_offset_of(rx)
+        fallback = running_us if running_us else (current[0] if current else None)
+        out = dict(resource)
+        legs = []
+        for leg in resource.get("transport_params") or [{}]:
+            leg = dict(leg or {})
+            if running_us:
+                leg[LINK_OFFSET] = running_us
+            elif LINK_OFFSET not in leg and fallback:
+                leg[LINK_OFFSET] = fallback
+            legs.append(leg)
+        out["transport_params"] = legs
+        return out
+
+    def staged_view(self, nmos_id):
+        """IS-05 /staged as served."""
+        with self.lock:
+            return self._with_link_offset(self.receivers[nmos_id],
+                                          self.state[nmos_id]["staged"])
+
+    def active_view(self, nmos_id):
+        """IS-05 /active as served: a running connection shows the delay it
+        was made with, whatever the device has been set to since."""
+        with self.lock:
+            state = self.state[nmos_id]
+            running = state["link_offset_us"] if state["summary"]["active"] else None
+            return self._with_link_offset(self.receivers[nmos_id], state["active"], running)
+
+    def constraints(self, nmos_id):
+        """IS-05 /constraints: one entry per leg with the parameters /staged
+        shows; the link offset is limited to what the device takes."""
+        with self.lock:
+            rx = self.receivers[nmos_id]
+            current = self._link_offset_of(rx)
+            legs = self._with_link_offset(rx, self.state[nmos_id]["staged"])["transport_params"]
+        out = []
+        for leg in legs:
+            entry = {key: {} for key in leg}
+            if LINK_OFFSET in entry and current and current[1] and current[2]:
+                entry[LINK_OFFSET] = {"minimum": current[1], "maximum": current[2]}
+            out.append(entry)
+        return out
+
+    def _check_link_offset(self, rx, legs):
+        """Refuse a staged link offset the device cannot be given (-> 400)."""
+        for leg in legs or []:
+            if not isinstance(leg, dict) or LINK_OFFSET not in leg:
+                continue
+            value = leg[LINK_OFFSET]
+            with self.lock:
+                current = self._link_offset_of(rx)
+            if current is None:
+                raise ValueError(f"{LINK_OFFSET}: the Dante device of this receiver reports "
+                                 "no AES67 latency (offline, or AES67 is off)")
+            low, high = current[1], current[2]
+            limits = f"{low} to {high} microseconds" if low and high else "microseconds"
+            if value == "auto":
+                raise ValueError(f"{LINK_OFFSET}: \"auto\" is not offered by this receiver "
+                                 f"— give the delay as a number, {limits}")
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{LINK_OFFSET} must be a whole number of microseconds")
+            if (low and value < low) or (high and value > high) or value <= 0:
+                raise ValueError(f"{LINK_OFFSET} {value} is outside what the device takes: "
+                                 f"{limits}")
+
     def patch_staged(self, nmos_id, body):
         """Apply an IS-05 PATCH; activate immediately if requested.
 
@@ -143,6 +236,8 @@ class ReceiverManager:
         and sends the commands to the device (always live).
         """
         rx = self.receivers[nmos_id]
+        if "transport_params" in body:
+            self._check_link_offset(rx, body["transport_params"])
         with self.lock:
             st = self.state[nmos_id]["staged"]
             if body.get("transport_file"):
@@ -200,7 +295,12 @@ class ReceiverManager:
         # The Dante device only receives an AES67 multicast whose prefix matches
         # its configured AES67 range — so align the prefix BEFORE the mapping.
         self._sync_prefix(rx, sdp.multicast_ip)
+        # The latency has to be in the device BEFORE the stream is connected:
+        # a running stream keeps the one it was connected with.
+        latency_step, running_us = self._sync_link_offset(rx, st)
         steps = translate(rx, sdp, send=True)
+        if latency_step:
+            steps.insert(0, latency_step)
         acks = [s.get("ack") for s in steps if "ack" in s and s.get("required", True)]
         with self.lock:
             state = self.state[rx.nmos_id]
@@ -208,6 +308,7 @@ class ReceiverManager:
             state["last_ack"] = all(acks) if acks else None
             state["last_activation"] = time.time()
             state["active"] = dict(st, master_enable=True)
+            state["link_offset_us"] = running_us
             state["summary"] = {
                 "active": True,
                 "sender_id": st.get("sender_id"),
@@ -221,6 +322,38 @@ class ReceiverManager:
             self.log(f"  -> {s['step']}"
                      + ("" if "ack" not in s else f" ack={s['ack']}"))
         self._notify_status(rx.nmos_id)
+
+    def _sync_link_offset(self, rx, st):
+        """Write a staged ext_link_offset_delay to the device as its AES67
+        receive latency. -> (step for the activation result or None, the
+        latency in µs the connection is made with or None if unknown).
+        Without a staged value the device keeps what it is set to."""
+        from . import dante
+        leg = (st.get("transport_params") or [{}])[0] or {}
+        wanted = leg.get(LINK_OFFSET)
+        try:
+            now = dante.read_aes67_latency(rx.dante_device_ip)
+        except OSError:
+            now = None
+        current_ns = now[0] if now else None
+        if not isinstance(wanted, int) or isinstance(wanted, bool):
+            return None, (round(current_ns / 1000) if current_ns else None)
+        asked = wanted * 1000
+        text = f"AES67 latency {wanted / 1000:g} ms"
+        if current_ns == asked:
+            return {"step": f"{text} (already set)", "hex": "", "ack": True}, wanted
+        pkt = dante.build_set_aes67_latency(asked)
+        try:
+            got = dante.set_aes67_latency(rx.dante_device_ip, asked)
+        except OSError:
+            got = None
+        ok = got == asked
+        self.log(f"IS-05 activate {rx.label}: {text} "
+                 + ("set" if ok else "NOT taken by the device"
+                    + (f", it stays at {got / 1e6:g} ms" if got else "")))
+        in_force = got if got else current_ns
+        return ({"step": f"set {text}", "hex": pkt.hex(), "ack": ok},
+                round(in_force / 1000) if in_force else None)
 
     def _sync_prefix(self, rx, multicast_ip):
         """Align the device's AES67 prefix to the patched multicast's second
