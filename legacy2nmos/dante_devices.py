@@ -48,6 +48,11 @@ class DanteDevice:
     model: str = ""
     # AES67 multicast address prefix: the device's flows use 239.<prefix>.x.x
     mcast_prefix: int = 0
+    # AES67 receive latency in microseconds, with the limits the device
+    # reports (0 = not reported). Applies to streams connected afterwards.
+    aes67_latency_us: int = 0
+    aes67_latency_min_us: int = 0
+    aes67_latency_max_us: int = 0
     # rx channel number -> subscription status_code (RTP flow monitor)
     rx_status: dict = field(default_factory=dict)
     # rx channel number -> rx status word (0x0101 seen with the flow present,
@@ -151,6 +156,17 @@ def _zeroconf(Zeroconf):
         return Zeroconf(unicast=True, **kwargs)
 
 
+def _latency_fields(latency):
+    """(latency, smallest, largest) in ns -> the device's fields in µs. The
+    largest value is rounded down so that it stays inside the limit."""
+    if not latency:
+        return {}
+    value, low, high = latency
+    return {"aes67_latency_us": round(value / 1000),
+            "aes67_latency_min_us": -(-low // 1000),
+            "aes67_latency_max_us": high // 1000}
+
+
 def _device(ip, info, model="", manual=False, fallback_name=""):
     """Build a DanteDevice from a ``dante.query_device`` result (or None)."""
     from . import dante
@@ -168,6 +184,7 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         sample_rate=info["sample_rate"],
         model=_model(model),
         mcast_prefix=info["mcast_prefix"] or 0,
+        **_latency_fields(info.get("aes67_latency")),
         rx_status={r["number"]: r["status"] for r in info["rx"]},
         rx_flow={r["number"]: r["rx_status"] for r in info["rx"]},
         manual=manual,

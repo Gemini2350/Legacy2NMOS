@@ -95,6 +95,8 @@ class Engine:
         self._auto_tx_failed = set()    # device keys whose default TX failed
         self._aes67_pending = {}        # device ip -> when AES67 was switched on
         self._auto_aes67_tried = set()  # device keys AES67 was auto-enabled for
+        self._auto_latency_tried = set()  # (device key, µs) the default latency
+                                          # could not be written for in this run
         self._auto_aes67_reboot = {}    # device ip -> when its reboot became due
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
@@ -1136,6 +1138,39 @@ class Engine:
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return ok, ("device acknowledged" if ok else "no acknowledgement from device")
 
+    def set_device_latency(self, ip, latency_us):
+        """Write a device's AES67 receive latency (microseconds). The device
+        ignores a value outside its limits and says what is in force; only
+        that answer counts."""
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        if not 0 < latency_us <= 4_000_000:
+            return False, "latency must be a positive number of microseconds"
+        from . import dante
+        asked = latency_us * 1000
+        try:
+            got = dante.set_aes67_latency(ip, asked)
+        except OSError as e:
+            return False, str(e)
+        who = f"{dev.name} ({ip})"
+        if got is None:
+            self._log(f"Set AES67 latency of {who} to {asked / 1e6:g} ms: "
+                      "not confirmed by the device")
+            return False, "no acknowledgement from device"
+        if got != asked:
+            limits = (f" — it takes {dev.aes67_latency_min_us / 1000:g} to "
+                      f"{dev.aes67_latency_max_us / 1000:g} ms"
+                      if dev.aes67_latency_min_us and dev.aes67_latency_max_us else "")
+            self._log(f"AES67 latency of {who}: the device did not take {asked / 1e6:g} ms, "
+                      f"it stays at {got / 1e6:g} ms")
+            return False, (f"the device did not take {asked / 1e6:g} ms{limits}. "
+                           f"It stays at {got / 1e6:g} ms.")
+        self._log(f"Set AES67 latency of {who} to {got / 1e6:g} ms")
+        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        return True, f"{got / 1e6:g} ms — applies to streams connected from now on"
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 
@@ -1985,6 +2020,7 @@ class Engine:
     def _apply_dante_defaults(self):
         """Create the default 2-channel receiver / TX flow for AES67 devices
         that do not have one yet (once per device, see dante_defaults.plan)."""
+        self._apply_default_latency()
         if not (self.config["auto_rx"] or self.config["auto_tx"]
                 or self.config["auto_aes67"] or self._auto_aes67_reboot):
             return
@@ -2040,6 +2076,47 @@ class Engine:
             if key not in self.config[done]:
                 self.config[done].append(key)
                 changed = True
+        if changed:
+            self.config.save()
+
+    def _apply_default_latency(self):
+        """Write the default AES67 receive latency from the settings to every
+        AES67 device that has not had it yet (see dante_defaults.plan_latency)."""
+        try:
+            default_us = int(self.config["default_aes67_latency_us"] or 0)
+        except (TypeError, ValueError):
+            default_us = 0
+        if default_us <= 0:
+            return
+        from . import dante_defaults
+        with self.lock:
+            devices = list(self.receivers.devices)
+        done = self.config["auto_done_latency"]
+        changed = False
+        for action in dante_defaults.plan_latency(devices, default_us, done):
+            kind, key = action[0], action[1]
+            if kind == "done_latency":
+                done[key] = default_us
+                changed = True
+                continue
+            if (key, default_us) in self._auto_latency_tried:
+                continue
+            d = action[2]
+            if kind == "latency_range":
+                self._auto_latency_tried.add((key, default_us))     # say it once
+                self._log(f"Default AES67 latency {default_us / 1000:g} ms not set on "
+                          f"{d.name} ({d.ip}): the device takes "
+                          f"{d.aes67_latency_min_us / 1000:g} to "
+                          f"{d.aes67_latency_max_us / 1000:g} ms")
+                continue
+            ok, msg = self.set_device_latency(d.ip, default_us)
+            if ok:
+                done[key] = default_us
+                changed = True
+                self._log(f"Default AES67 latency set on {d.name} ({d.ip})")
+            else:
+                self._auto_latency_tried.add((key, default_us))     # retry after a restart
+                self._log(f"Default AES67 latency for {d.name} ({d.ip}) failed: {msg}")
         if changed:
             self.config.save()
 

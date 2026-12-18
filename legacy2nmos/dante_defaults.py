@@ -1,6 +1,7 @@
 """Defaults per Dante device: AES67 mode switched on where the device has the
-mode but it is off (optional), and one 2-channel receiver and one 2-channel
-multicast TX flow, created once for every AES67-enabled device.
+mode but it is off (optional), one 2-channel receiver and one 2-channel
+multicast TX flow, created once for every AES67-enabled device, and an AES67
+receive latency written once to every such device (optional).
 
 ``plan`` is pure (no I/O) so the rules can be tested; the engine executes the
 returned actions after each device scan.
@@ -61,4 +62,34 @@ def plan(devices, receiver_ips, sender_ips, done_rx, done_tx,
                 n = min(DEFAULT_CHANNELS, d.tx_channels)
                 actions.append(("tx", key, d, list(range(1, n + 1)),
                                 default_multicast(d)))
+    return actions
+
+
+def plan_latency(devices, default_us, done):
+    """The default AES67 receive latency, written once per device and value.
+    Returns a list of actions:
+        ("latency", key, device, default_us)     write it
+        ("done_latency", key)                    the device has it already
+        ("latency_range", key, device)           outside what the device takes
+    ``done``: device key -> the default last applied there. A device the
+    default was applied to is left alone from then on, so a value set by hand
+    afterwards stays — until the default itself is changed."""
+    actions = []
+    if not default_us:
+        return actions
+    for d in devices:
+        key = device_key(d)
+        # The latency is read from the device: without a value it is not known
+        # to have the setting. A locked device takes no changes; it is tried
+        # again once it is unlocked.
+        if (not d.reachable or not d.aes67_enabled or d.locked
+                or not d.aes67_latency_us or done.get(key) == default_us):
+            continue
+        if d.aes67_latency_us == default_us:
+            actions.append(("done_latency", key))
+        elif (d.aes67_latency_min_us and d.aes67_latency_max_us
+              and not d.aes67_latency_min_us <= default_us <= d.aes67_latency_max_us):
+            actions.append(("latency_range", key, d))
+        else:
+            actions.append(("latency", key, d, default_us))
     return actions

@@ -38,6 +38,9 @@ DEFAULTS = {
     "auto_aes67": False,         # switch AES67 mode on (and reboot) where it is off
     "auto_done_rx": [],          # device keys whose default receiver was made
     "auto_done_tx": [],          # device keys whose default TX flow was made
+    "default_aes67_latency_us": 0,   # AES67 receive latency written once to every
+                                 # AES67 Dante device (µs); 0 = leave the devices alone
+    "auto_done_latency": {},     # device key -> the default latency applied there
     "flow_channels": {},         # "<device ip>|<mcast>:<port>" -> TX channels of
                                  # flows the gateway created (to re-create them)
 }

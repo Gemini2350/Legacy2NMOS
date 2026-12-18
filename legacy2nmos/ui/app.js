@@ -241,6 +241,11 @@ function missingDeviceCard(ip, receivers, manual, name) {
   return card;
 }
 
+// microseconds as milliseconds without trailing zeros (2, 2.5, 10.979)
+function fmtMs(us) {
+  return String(Math.round(us) / 1000);
+}
+
 function deviceCard(d, senders, receivers) {
   const card = document.createElement("div");
   card.className = "device-card";
@@ -249,6 +254,14 @@ function deviceCard(d, senders, receivers) {
     ? `<span class="mono">239.${d.mcast_prefix}.x.x</span>
        <button class="pencil" data-prefix="${esc(d.ip)}" data-pfxval="${d.mcast_prefix}"
          title="Set AES67 multicast prefix" aria-label="Set AES67 multicast prefix"></button>`
+    : "";
+
+  const latency = d.aes67_enabled && d.aes67_latency_us
+    ? `<span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">latency ${fmtMs(d.aes67_latency_us)} ms</span>
+       <button class="pencil" data-latency="${esc(d.ip)}" data-devname="${esc(d.name)}"
+         data-latval="${d.aes67_latency_us}" data-latmin="${d.aes67_latency_min_us || 0}"
+         data-latmax="${d.aes67_latency_max_us || 0}"
+         title="Set AES67 receive latency" aria-label="Set AES67 receive latency"></button>`
     : "";
 
   const txRows = senders.length
@@ -276,6 +289,7 @@ function deviceCard(d, senders, receivers) {
         ${d.locked ? badge("pending", "🔒 locked") : ""}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
         <span class="device-meta">${prefix}</span>
+        ${latency ? `<span class="device-meta">${latency}</span>` : ""}
         <span class="device-meta note"><span title="${esc(d.model ? "Dante model " + d.model : "")}">${esc(deviceType(d))}</span> · ${rate}
           · ${d.tx_channels}tx/${d.rx_channels}rx</span>
       </div>
@@ -744,6 +758,8 @@ $("btn-settings").onclick = async () => {
   $("cfg-dns-discovery").checked = cfg.dns_discovery !== false;
   $("cfg-auto-tx").checked = cfg.auto_tx !== false;
   $("cfg-auto-aes67").checked = cfg.auto_aes67 === true;
+  $("cfg-default-latency").value = cfg.default_aes67_latency_us
+    ? fmtMs(cfg.default_aes67_latency_us) : "";
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
@@ -756,7 +772,14 @@ $("btn-settings").onclick = async () => {
 };
 
 $("btn-settings-save").onclick = async () => {
+  const latencyText = $("cfg-default-latency").value.trim().replace(",", ".");
+  const latencyMs = latencyText === "" ? 0 : parseFloat(latencyText);
+  if (isNaN(latencyMs) || latencyMs < 0) {
+    alert("Default AES67 latency must be a number of milliseconds, or empty.");
+    return;
+  }
   const body = {
+    default_aes67_latency_us: Math.round(latencyMs * 1000),
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
     auto_rx: $("cfg-auto-rx").checked,
@@ -927,6 +950,26 @@ async function handleAction(e) {
     });
     const res = await r.json();
     if (!r.ok) alert(res.message || "Failed to set prefix.");
+    refresh();
+  } else if (d.latency) {
+    const min = Number(d.latmin), max = Number(d.latmax);
+    const range = min && max ? ` (${fmtMs(min)}–${fmtMs(max)} ms)` : "";
+    const val = prompt(`AES67 receive latency for ${d.devname || d.latency} in ms${range}\n` +
+      `Writes to the device immediately. Applies to streams connected from now on — ` +
+      `a running stream keeps its latency until it is connected again.`,
+      fmtMs(Number(d.latval)));
+    if (val === null) return;
+    const ms = parseFloat(val.replace(",", "."));
+    if (isNaN(ms) || ms <= 0) {
+      alert("Latency must be a number of milliseconds.");
+      return;
+    }
+    const r = await fetch("/api/devices/latency", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: d.latency, latency_us: Math.round(ms * 1000) }),
+    });
+    const res = await r.json();
+    if (!r.ok) alert("Latency: " + (res.message || "failed to set."));
     refresh();
   }
 }

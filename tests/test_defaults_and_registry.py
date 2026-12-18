@@ -685,6 +685,95 @@ def test_flows_of_more_than_two_channels(engine, monkeypatch):
     assert len(created) == 2
 
 
+def test_set_device_latency(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent, state = [], {"ns": 2_000_000}
+
+    def device(ip, ns, **k):
+        """The AVIO: a value outside 1 ms .. 10 979 167 ns is ignored, and the
+        reply (status OK) carries the value in force."""
+        sent.append((ip, ns))
+        if 1_000_000 <= ns <= 10_979_167:
+            state["ns"] = ns
+        return state["ns"]
+    monkeypatch.setattr(dante, "set_aes67_latency", device)
+    monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
+    avio = dev("192.168.5.8", "AVIO", aes67_latency_us=2000,
+               aes67_latency_min_us=1000, aes67_latency_max_us=10979)
+    engine.receivers.devices = [avio, dev("192.168.5.9", "Off", reachable=False)]
+    ok, msg = engine.set_device_latency(avio.ip, 3000)
+    assert ok and msg.startswith("3 ms") and "connected from now on" in msg
+    # above the limit: the device keeps its value, and that is reported as a failure
+    ok, msg = engine.set_device_latency(avio.ip, 20000)
+    assert not ok
+    assert msg == "the device did not take 20 ms — it takes 1 to 10.979 ms. It stays at 3 ms."
+    assert sent == [(avio.ip, 3_000_000), (avio.ip, 20_000_000)]
+    # no confirmation, nonsense values, unknown or silent device: nothing claimed
+    monkeypatch.setattr(dante, "set_aes67_latency", lambda ip, ns, **k: None)
+    assert engine.set_device_latency(avio.ip, 3000) == \
+        (False, "no acknowledgement from device")
+    assert not engine.set_device_latency(avio.ip, 0)[0]
+    assert not engine.set_device_latency("192.168.5.9", 3000)[0]
+    assert not engine.set_device_latency("10.9.9.9", 3000)[0]
+    assert len(sent) == 2
+
+
+def lat(ip, name, us=2000, **kw):
+    return dev(ip, name, aes67_latency_us=us, aes67_latency_min_us=1000,
+               aes67_latency_max_us=10979, **kw)
+
+
+def test_default_latency_plan():
+    a, same = lat("10.0.0.1", "A"), lat("10.0.0.2", "Same", us=3000)
+    locked = lat("10.0.0.3", "Locked", locked=True)
+    off = lat("10.0.0.4", "Off", aes67_enabled=False)
+    gone = lat("10.0.0.5", "Gone", reachable=False)
+    unknown = dev("10.0.0.6", "Unknown")                 # reports no latency
+    devices = [a, same, locked, off, gone, unknown]
+    # nothing set in the settings: the devices are left alone
+    assert dante_defaults.plan_latency(devices, 0, {}) == []
+    # written where it differs, remembered where the device has it already;
+    # never on a locked, switched-off, silent device or one without the setting
+    assert dante_defaults.plan_latency(devices, 3000, {}) == \
+        [("latency", "A-aabbcc", a, 3000), ("done_latency", "Same-aabbcc")]
+    # once per device: a value set by hand afterwards stays ...
+    by_hand = lat("10.0.0.1", "A", us=5000)
+    assert dante_defaults.plan_latency([by_hand], 3000, {"A-aabbcc": 3000}) == []
+    # ... until the default itself is changed
+    assert dante_defaults.plan_latency([by_hand], 4000, {"A-aabbcc": 3000}) == \
+        [("latency", "A-aabbcc", by_hand, 4000)]
+    # a default the device cannot do is not sent
+    assert dante_defaults.plan_latency([a], 20000, {}) == [("latency_range", "A-aabbcc", a)]
+
+
+def test_default_latency_is_applied_once(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent = []
+    monkeypatch.setattr(dante, "set_aes67_latency",
+                        lambda ip, ns, **k: sent.append((ip, ns)) or ns)
+    monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
+    engine.config["auto_rx"] = engine.config["auto_tx"] = False
+    a, b = lat("10.0.0.1", "A"), lat("10.0.0.2", "B", us=3000)
+    engine.receivers.devices = [a, b]
+    engine._apply_dante_defaults()                       # no default: nothing
+    assert sent == []
+    engine.config["default_aes67_latency_us"] = 3000
+    engine._apply_dante_defaults()
+    assert sent == [("10.0.0.1", 3_000_000)]
+    assert engine.config["auto_done_latency"] == {"A-aabbcc": 3000, "B-aabbcc": 3000}
+    # the next scans, also with the device set to something else by hand
+    a.aes67_latency_us = 5000
+    engine._apply_dante_defaults()
+    assert len(sent) == 1
+    # a device that does not confirm is tried once per run, and not remembered
+    monkeypatch.setattr(dante, "set_aes67_latency", lambda ip, ns, **k: None)
+    engine.config["default_aes67_latency_us"] = 4000
+    engine._apply_dante_defaults()
+    engine._apply_dante_defaults()
+    assert engine.config["auto_done_latency"] == {"A-aabbcc": 3000, "B-aabbcc": 3000}
+    assert sum("Default AES67 latency for" in line for line in engine.log) == 2
+
+
 # ---- only SAP streams step back for a sender that is already in the registry
 
 def test_only_sap_streams_defer_to_a_sender_in_the_registry(registered_engine, monkeypatch):

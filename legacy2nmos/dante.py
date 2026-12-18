@@ -177,6 +177,64 @@ def set_aes67_prefix(device_ip: str, prefix: int, timeout: float = 2.0):
 
 
 # ---------------------------------------------------------------------------
+# AES67 receive latency (per device) — settings of the 0x1100 answer, values
+# in nanoseconds. Worked out on an AVIO, 2026-12-18:
+#   0x8321  the latency a received AES67 stream is played out with; 2 ms from
+#           the factory. Dante Controller shows the value written here. It
+#           applies to streams connected afterwards; a running one keeps its.
+#   0x8306 / 0x8302  smallest and largest value the device takes (AVIO: 1 ms
+#           and 10 979 167 ns, both included). A write outside is ignored:
+#           the value stays as it was. The reply still says OK — it carries
+#           the value in force, so that is what has to be compared.
+#   WRITE 0x1101 (20 B): 2809 0014 <txid> 1101 0000 0101 8321 0010 <ns:4>
+# ---------------------------------------------------------------------------
+SET_AES67_LATENCY, SET_LATENCY_MIN, SET_LATENCY_MAX = 0x8321, 0x8306, 0x8302
+
+
+def _info_u32(resp, wanted: int):
+    for code, offset in _info_pairs(resp):
+        if code == wanted and offset + 4 <= len(resp):
+            return int.from_bytes(resp[offset:offset + 4], "big")
+    return None
+
+
+def parse_aes67_latency(resp):
+    """-> (latency, smallest, largest) in nanoseconds from a 0x1100 answer;
+    None when the device does not report the setting."""
+    latency = _info_u32(resp, SET_AES67_LATENCY)
+    if not latency:
+        return None
+    return latency, _info_u32(resp, SET_LATENCY_MIN) or 0, _info_u32(resp, SET_LATENCY_MAX) or 0
+
+
+def build_set_aes67_latency(ns: int, txid: int = 0xE4) -> bytes:
+    if not 0 <= ns <= 0xFFFFFFFF:
+        raise ValueError("latency out of range")
+    return (b"\x28\x09\x00\x14" + txid.to_bytes(2, "big") + b"\x11\x01\x00\x00"
+            + b"\x01\x01" + SET_AES67_LATENCY.to_bytes(2, "big") + b"\x00\x10"
+            + ns.to_bytes(4, "big"))
+
+
+def parse_set_aes67_latency(resp):
+    """The latency in force after the write (ns), from the device's reply;
+    None when it did not answer with OK. A value outside its limits is not
+    taken: the reply then carries the old value."""
+    if (not resp or len(resp) < 20 or resp[6:8] != b"\x11\x01"
+            or resp[8:10] != b"\x00\x01"
+            or resp[12:14] != SET_AES67_LATENCY.to_bytes(2, "big")):
+        return None
+    return int.from_bytes(resp[16:20], "big")
+
+
+def set_aes67_latency(device_ip: str, ns: int, timeout: float = 2.0):
+    """Write the AES67 receive latency. Returns the value in force afterwards
+    (unchanged when the device did not take the new one), or None without a
+    confirmation."""
+    return parse_set_aes67_latency(send(device_ip, build_set_aes67_latency(ns),
+                                        timeout=timeout))
+
+
+# ---------------------------------------------------------------------------
 # AES67 multicast TX flow creation (0x2601) — RE'd from tx_ch.pcap (2026-07-16,
 # Dante Controller creating flows on an AVIO USB). Controlled captures with the
 # same multicast (239.69.236.153:5004): CH1, CH2 and CH1+2.
@@ -1003,6 +1061,8 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
         "aes67": parse_aes67_mode(info),
         "aes67_absent": parse_aes67_absent(info),
         "mcast_prefix": parse_aes67_prefix(info) if info else None,
+        # (latency, smallest, largest) in ns, or None
+        "aes67_latency": parse_aes67_latency(info) if info else None,
         # TX flows as the device itself reports them (None = it cannot be asked)
         "flows": list_flows(device_ip, timeout=min(timeout, 0.5)) if tx_count else {},
         # TX channel names ("Left", "MIC / LINE Input 1") for the Create TX dialog
