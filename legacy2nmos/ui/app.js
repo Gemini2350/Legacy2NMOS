@@ -251,9 +251,9 @@ function deviceCard(d, senders, receivers) {
   card.className = "device-card";
   const rate = d.sample_rate ? (d.sample_rate / 1000) + " kHz" : "";
   const prefix = d.mcast_prefix
-    ? `<span class="mono">239.${d.mcast_prefix}.x.x</span>
+    ? `<span class="mono" title="AES67 range of the device — only the prefix of the last activation is persisted. A running receiver keeps its address even when the prefix changes, so several receivers with different /16 can run at once. After a device reboot the gateway re-activates all receivers to restore each prefix.">last 239.${d.mcast_prefix}.x.x</span>
        <button class="pencil" data-prefix="${esc(d.ip)}" data-pfxval="${d.mcast_prefix}"
-         title="Set AES67 multicast prefix" aria-label="Set AES67 multicast prefix"></button>`
+         title="Set AES67 multicast prefix (only the last one is persisted)" aria-label="Set AES67 multicast prefix"></button>`
     : "";
 
   const latency = d.aes67_enabled && d.aes67_latency_us
@@ -936,7 +936,9 @@ async function handleAction(e) {
     refresh();
   } else if (d.prefix) {
     const val = prompt(`AES67 multicast prefix for ${d.prefix}\n` +
-      `Address range becomes 239.<prefix>.x.x (0–255).\nWrites to the device immediately.`,
+      `The device only accepts a new stream from 239.<prefix>.x.x (0–255). A running\n` +
+      `receiver keeps its address even when the prefix changes afterwards — on a take,\n` +
+      `the gateway sets the prefix to whatever /16 that stream is on. Writes immediately.`,
       d.pfxval);
     if (val === null) return;
     const prefix = parseInt(val, 10);

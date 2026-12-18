@@ -65,6 +65,7 @@ class ReceiverManager:
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
         self._clock_listeners = []   # fns(nmos_id) — IS-12 monitors
+        self._reachable = {}         # device ip -> last reachable state (None at start)
         for r in config["receivers"]:
             rx = ReceiverMap(**r)
             self.receivers[rx.nmos_id] = rx
@@ -477,8 +478,40 @@ class ReceiverManager:
             self.unanswered = unanswered
             self.devices = devices
             self.devices_updated = time.time()
+        self._reactivate_after_reboot(devices)
         self.update_clock()
         self._update_stream_health()
+
+    def _reactivate_after_reboot(self, devices):
+        """Re-run the Dante setup for every active receiver on a device that
+        went from unreachable to reachable (or appeared for the first time
+        with its subscriptions empty). The device's AES67 prefix only matters
+        at the moment of the 0x3201 setup — once a subscription is in place it
+        survives a prefix change, but it does NOT survive a reboot. So when
+        the device comes back we re-activate each receiver with the staged
+        state it had, which also sets the prefix each time."""
+        to_reactivate = []
+        with self.lock:
+            for d in devices:
+                prev = self._reachable.get(d.ip)
+                self._reachable[d.ip] = d.reachable
+                if not d.reachable or prev is True:
+                    continue
+                # Reachable now, and either was not reachable before, or we
+                # have no record at all: its subscriptions are gone.
+                for rx_id, rx in self.receivers.items():
+                    if rx.dante_device_ip != d.ip:
+                        continue
+                    state = self.state[rx_id]
+                    if state["summary"]["active"]:
+                        to_reactivate.append((rx, copy.deepcopy(state["active"])))
+        for rx, st in to_reactivate:
+            self.log(f"Device of {rx.label} came back — re-activating the connection "
+                     f"(new prefix set for this receiver)")
+            try:
+                self._activate(rx, st)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"Re-activate of {rx.label} failed: {e}")
 
     def refresh_device(self, ip):
         """Re-query a single device right now. Returns False if it is unknown."""
