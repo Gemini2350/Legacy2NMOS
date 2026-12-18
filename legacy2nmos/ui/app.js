@@ -143,6 +143,20 @@ function renderSap(streams) {
 // ---------------------------------------------------------------- Dante tab (device-centric)
 
 let lastDanteSig = "";
+let openMenu = "";        // ip of the device whose "more" menu is open
+
+// One menu at a time; any click closes it, a click on its button toggles it.
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-menu]");
+  const next = btn && btn.dataset.menu !== openMenu ? btn.dataset.menu : "";
+  if (next === openMenu) return;
+  openMenu = next;
+  document.querySelectorAll("button[data-menu]").forEach((b) => {
+    const open = b.dataset.menu === openMenu;
+    b.setAttribute("aria-expanded", open);
+    b.nextElementSibling.hidden = !open;
+  });
+});
 
 function renderDante(dante) {
   const devices = dante.devices || [];
@@ -250,28 +264,32 @@ function deviceCard(d, senders, receivers) {
   const card = document.createElement("div");
   card.className = "device-card";
   const rate = d.sample_rate ? (d.sample_rate / 1000) + " kHz" : "";
-  const prefix = d.mcast_prefix
-    ? `<span class="mono" title="AES67 range of the device — only the prefix of the last activation is persisted. A running receiver keeps its address even when the prefix changes, so several receivers with different /16 can run at once. After a device reboot the gateway re-activates all receivers to restore each prefix.">last 239.${d.mcast_prefix}.x.x</span>
-       <button class="pencil" data-prefix="${esc(d.ip)}" data-pfxval="${d.mcast_prefix}"
-         title="Set AES67 multicast prefix (only the last one is persisted)" aria-label="Set AES67 multicast prefix"></button>`
-    : "";
-
   const latency = d.aes67_enabled && d.aes67_latency_us
-    ? `<span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">latency ${fmtMs(d.aes67_latency_us)} ms</span>
+    ? ` <span class="nowrap">· <span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">latency ${fmtMs(d.aes67_latency_us)} ms</span>
        <button class="pencil" data-latency="${esc(d.ip)}" data-devname="${esc(d.name)}"
          data-latval="${d.aes67_latency_us}" data-latmin="${d.aes67_latency_min_us || 0}"
          data-latmax="${d.aes67_latency_max_us || 0}"
-         title="Set AES67 receive latency" aria-label="Set AES67 receive latency"></button>`
+         title="Set AES67 receive latency" aria-label="Set AES67 receive latency"></button></span>`
     : "";
 
-  const txRows = senders.length
-    ? `<table><tbody>${senders.map((s) => senderRow(s, false)).join("")}</tbody></table>`
-    : `<div class="lane-empty">${d.aes67_enabled ? "no transmitted flows"
-        : "none — senders need AES67 mode"}</div>`;
-  const rxRows = receivers.length
-    ? `<table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>`
-    : `<div class="lane-empty">${d.aes67_enabled ? "no receivers — add one with “+ Add RX”"
-        : "none — receivers need AES67 mode"}</div>`;
+  // the lane's "+" sits in its title line; an empty lane is that line alone
+  const lane = (kind, label, rows, add) => `
+      <div class="lane${rows.length ? "" : " empty"}">
+        <div class="lane-title ${kind}">${label} <span class="count">${rows.length}</span>
+          ${d.aes67_enabled ? add : `<span class="lane-hint">needs AES67 mode</span>`}</div>
+        ${rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : ""}
+      </div>`;
+
+  // rarely used actions live behind the "more" button
+  const menuItems = [
+    d.aes67_enabled && d.clock_ptpv1 !== "off"
+      ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : "",
+    !d.aes67_reboot ? `<button data-reboot="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Reboot this device">Reboot device</button>` : "",
+    d.manual ? `<button data-devdel="${esc(d.ip)}"
+          title="Remove this manually added device">Remove device</button>` : "",
+  ].filter(Boolean);
 
   card.innerHTML = `
     <div class="device-head">
@@ -285,13 +303,10 @@ function deviceCard(d, senders, receivers) {
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
-        ${clockBadge(d)}
-        ${d.locked ? badge("pending", "🔒 locked") : ""}
+        ${clockBadges(d)}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
-        <span class="device-meta">${prefix}</span>
-        ${latency ? `<span class="device-meta">${latency}</span>` : ""}
-        <span class="device-meta note"><span title="${esc(d.model ? "Dante model " + d.model : "")}">${esc(deviceType(d))}</span> · ${rate}
-          · ${d.tx_channels}tx/${d.rx_channels}rx</span>
+        <span class="device-sub"><span title="${esc(d.model ? "Dante model " + d.model : "")}">${esc(deviceType(d))}</span> · ${rate}
+          · ${d.tx_channels}tx/${d.rx_channels}rx${latency}</span>
       </div>
       <div class="device-actions">
         ${!d.aes67_enabled && d.aes67_supported !== false ? `<button class="icon" data-aes67on="${esc(d.ip)}"
@@ -302,25 +317,18 @@ function deviceCard(d, senders, receivers) {
           title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
         <button class="icon" data-devrefresh="${esc(d.ip)}"
           title="Ask this device again now (status, flows, AES67)">&#8635;</button>
-        ${d.aes67_enabled ? `<button class="icon" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
-          title="Create a multicast TX flow (NMOS sender) on this device">+ Create TX</button>
-        <button class="icon" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
-          title="Add an NMOS receiver on this device">+ Add RX</button>` : ""}
-        ${d.aes67_enabled ? `<button class="icon" data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
-          title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : ""}
-        ${d.manual ? `<button class="icon" data-devdel="${esc(d.ip)}"
-          title="Remove this manually added device">&#10005;</button>` : ""}
+        ${menuItems.length ? `<button class="icon" data-menu="${esc(d.ip)}" aria-haspopup="true"
+          aria-expanded="${openMenu === d.ip}" title="More actions" aria-label="More actions">&#8943;</button>
+        <div class="menu" ${openMenu === d.ip ? "" : "hidden"}>${menuItems.join("")}</div>` : ""}
       </div>
     </div>
     <div class="device-body">
-      <div class="lane">
-        <div class="lane-title tx">Senders <span class="count">${senders.length}</span></div>
-        ${txRows}
-      </div>
-      <div class="lane">
-        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span></div>
-        ${rxRows}
-      </div>
+      ${lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
+        `<button class="icon add" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
+          title="Create a multicast TX flow (NMOS sender) on this device" aria-label="Create TX flow">+</button>`)}
+      ${lane("rx", "Receivers", receivers.map((r) => receiverRow(r)),
+        `<button class="icon add" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
+          title="Add an NMOS receiver on this device" aria-label="Add receiver">+</button>`)}
     </div>`;
   return card;
 }
@@ -368,20 +376,24 @@ function receiverRow(r) {
       + `(257=receiving, 256=no audio)">`
       + `${badge(cls, label)}</span>`;
   }
-  let sender = "";
+  // one line for where the audio comes from: the NMOS sender when it is known
+  // (the raw source stays in the tooltip), else what the device reports
+  let source = esc(r.source);
   if (r.sender_id) {
-    // show "stream · device" once resolved; the UUID stays in the tooltip
     const who = r.sender_name
       ? esc(r.sender_name) + (r.sender_device ? ` <span class="note">· ${esc(r.sender_device)}</span>` : "")
-      : `<span class="mono">${esc(r.sender_id)}</span>`;
-    sender = `<div class="sub" title="NMOS sender ${esc(r.sender_id)}">← ${who}</div>`;
+      : esc(r.sender_id);
+    const dest = /->\s*(\S+)/.exec(r.source || "");
+    source = `<span title="NMOS sender ${esc(r.sender_id)}${r.source ? " · " + esc(r.source) : ""}">← ${who}${
+      dest ? " · " + esc(dest[1]) : ""}</span>`;
   }
-  let lastCmd = "";
+  // the last command only shows when it did not go through
+  let lastCmd = "", details = "";
   if (r.last_result && r.last_result.length) {
-    if (r.last_ack === true) lastCmd = badge("reg", "ACK ok");
-    else if (r.last_ack === false) lastCmd = badge("stale", "NO ACK");
-    else lastCmd = badge("sap", "sent");
-    lastCmd += ` <button class="icon" data-rxdetail="${r.nmos_id}">details</button>`;
+    if (r.last_ack === false) lastCmd = badge("stale", "NO ACK");
+    else if (r.last_ack !== true) lastCmd = badge("sap", "sent");
+    details = `<button class="icon" data-rxdetail="${r.nmos_id}"
+      title="What was last sent to the device, and its answer">details</button> `;
   }
   return `<tr>
     <td class="name" title="${esc(r.label)}"><span class="name-wrap">
@@ -391,10 +403,10 @@ function receiverRow(r) {
     <td class="mono c-chan">ch ${chRange} (${r.channels})</td>
     <td class="c-patch">${patch}</td>
     <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
-    <td class="mono c-source">${esc(r.source)}${sender}</td>
     <td class="c-cmd">${lastCmd}</td>
+    <td class="mono c-source">${source}</td>
     <td class="row-actions">
-      <button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>
+      ${details}<button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>
     </td></tr>`;
 }
 
@@ -574,17 +586,42 @@ function deviceType(d) {
     ? maker + " " + d.product : d.product;
 }
 
-// PTP state of a Dante device — Dante Controller's Sync light.
-function clockBadge(d) {
-  const kinds = { locked: ["reg", "PTP locked"], leader: ["reg", "PTP leader"],
-    syncing: ["pending", "PTP syncing"], unlocked: ["stale", "PTP unlocked"] };
-  const kind = kinds[d.clock_sync];
-  if (!kind) return "";
+// PTP state of a Dante device — Dante Controller's Sync light, per PTP version
+// where the device reports its ports: an AES67 device runs PTPv1 (Dante) and
+// PTPv2 (AES67) side by side.
+function clockBadges(d) {
   const tip = [d.clock_role,
     d.clock_parent && d.clock_sync !== "leader" ? "follows " + d.clock_parent : "",
     d.clock_gm ? "grandmaster " + d.clock_gm : "",
     d.clock_domain != null ? "domain " + d.clock_domain : ""].filter(Boolean).join(" · ");
-  return `<span title="${esc(tip)}">${badge(kind[0], kind[1])}</span>`;
+  if (!d.clock_ptpv1 && !d.clock_ptpv2) {       // no port list: one badge for the clock
+    const kinds = { locked: ["reg", "PTP locked"], leader: ["reg", "PTP leader"],
+      syncing: ["pending", "PTP syncing"], unlocked: ["stale", "PTP unlocked"] };
+    const kind = kinds[d.clock_sync];
+    return kind ? `<span title="${esc(tip)}">${badge(kind[0], kind[1])}</span>` : "";
+  }
+  const one = (version, state) => {
+    const name = "PTPv" + version;
+    if (state === "follower") {
+      const kind = d.clock_sync === "locked" ? ["reg", "locked"]
+        : d.clock_sync === "syncing" ? ["pending", "syncing"] : ["pending", "follower"];
+      return `<span title="${esc(tip)}">${badge(kind[0], `${name} ${kind[1]}`)}</span>`;
+    }
+    if (state === "leader") {
+      return `<span title="This device is the ${name} clock for others">${badge("reg", name + " leader")}</span>`;
+    }
+    if (state === "off") {
+      return `<span title="${name} is switched off on this device">${badge("idle", name + " off")}</span>`;
+    }
+    return `<span title="${name} port: ${esc(state)} — no clock to follow yet">${
+      badge(d.clock_sync === "unlocked" ? "stale" : "pending", `${name} ${esc(state)}`)}</span>`;
+  };
+  // the version the clock follows comes first; PTPv2 "off" is only worth a
+  // badge on a device that runs AES67
+  const shown = [[2, d.clock_ptpv2], [1, d.clock_ptpv1]]
+    .filter(([v, st]) => st && (v === 1 || st !== "off" || d.aes67_enabled))
+    .sort((a, b) => (b[1] === "follower") - (a[1] === "follower"));
+  return shown.map(([v, st]) => one(v, st)).join("");
 }
 
 function badge(cls, text) {
@@ -856,6 +893,7 @@ async function handleAction(e) {
   const btn = e.target.closest("button");
   if (!btn) return;
   const d = btn.dataset;
+  if (d.menu) return;                 // the "more" button: see the listener below
 
   if (d.sdp) {
     const r = await fetch("/api/sdp/" + d.sdp);
@@ -945,25 +983,6 @@ async function handleAction(e) {
   } else if (d.devdel) {
     if (!confirm(`Remove manually added device ${d.devdel}?`)) return;
     await fetch("/api/devices/manual/" + d.devdel, { method: "DELETE" });
-    refresh();
-  } else if (d.prefix) {
-    const val = prompt(`AES67 multicast prefix for ${d.prefix}\n` +
-      `The device only accepts a new stream from 239.<prefix>.x.x (0–255). A running\n` +
-      `receiver keeps its address even when the prefix changes afterwards — on a take,\n` +
-      `the gateway sets the prefix to whatever /16 that stream is on. Writes immediately.`,
-      d.pfxval);
-    if (val === null) return;
-    const prefix = parseInt(val, 10);
-    if (isNaN(prefix) || prefix < 0 || prefix > 255) {
-      alert("Prefix must be a number 0–255.");
-      return;
-    }
-    const r = await fetch("/api/devices/prefix", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip: d.prefix, prefix }),
-    });
-    const res = await r.json();
-    if (!r.ok) alert(res.message || "Failed to set prefix.");
     refresh();
   } else if (d.latency) {
     const min = Number(d.latmin), max = Number(d.latmax);

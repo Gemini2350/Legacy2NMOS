@@ -78,7 +78,9 @@ class DanteDevice:
     flows: dict | None = None
     flows_at: float = 0.0
     clock_sync: str = ""      # 'locked' | 'syncing' | 'leader' | 'unlocked' | '' unknown
-    clock_role: str = ""      # PTP port state as a word ("Follower", "Leader", ...)
+    clock_role: str = ""      # state of the port the clock runs on ("Follower", "Leader", ...)
+    clock_ptpv1: str = ""     # 'follower' | 'leader' | 'listening' | 'off' | ... | '' unknown
+    clock_ptpv2: str = ""     # the same for PTPv2
     clock_gm: str = ""        # grandmaster identity (EUI-64)
     clock_parent: str = ""    # the clock this device follows
     clock_domain: int | None = None   # PTP domain number

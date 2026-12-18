@@ -150,7 +150,7 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 
 #device-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(430px, 100%), 1fr));
   gap: 14px;
   align-items: start;
 }
@@ -170,7 +170,6 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 .device-card {
   border: 1px solid var(--dark);
   background: var(--bg-panel);
-  overflow: hidden;
 }
 
 /* the header strip reads like the label on a device's front panel */
@@ -178,18 +177,48 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   background: var(--dark-head);
-  flex-wrap: wrap;
 }
-.device-title { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.device-title { display: flex; align-items: center; gap: 3px 10px; flex-wrap: wrap; min-width: 0; }
 .device-name { font-weight: 600; font-size: 1rem; letter-spacing: 0.01em; color: #fff; }
 .device-name + button.pencil { margin-left: -6px; }
 .device-ip { color: #c2beb3; font-size: 0.78rem; font-family: var(--mono); }
 .device-meta { font-size: 0.8rem; color: var(--on-dark-dim); }
 .device-head .note { color: var(--on-dark-dim); }
-.device-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* second line of the header: what the device is, in one dim line */
+.device-sub { flex-basis: 100%; font-size: 0.76rem; color: var(--on-dark-dim); }
+.device-sub .mono { font-family: var(--mono); }
+.device-sub button.pencil { padding: 0 4px; }
+.nowrap { white-space: nowrap; }
+.device-actions { display: flex; gap: 6px; flex: none; position: relative; }
+
+/* the "more" menu of a device */
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  background: var(--bg-panel);
+  border: 1px solid var(--dark);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+.menu[hidden] { display: none; }
+.device-head .menu button {
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: var(--text);
+  text-align: left;
+  white-space: nowrap;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+}
+.device-head .menu button:hover { background: #ece8df; color: var(--text); }
 
 .device-head button { background: transparent; color: #eceae3; border-color: var(--on-dark-border); }
 .device-head button:hover { background: #3a3d41; border-color: var(--on-dark-dim); color: #fff; }
@@ -198,14 +227,23 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 
 .device-body { display: grid; grid-template-columns: 1fr; }
 .device-body > .lane-empty { padding: 10px 14px; }
-.lane { padding: 10px 14px; min-width: 0; }
+.lane { padding: 8px 12px; min-width: 0; }
+.lane.empty { padding: 6px 12px; }
+.lane.empty .lane-title { margin-bottom: 0; color: var(--text-dim); }
 .lane + .lane { border-top: 1px solid var(--line); }
 .lane-title {
   font-size: 0.8rem;
   font-weight: 600;
   letter-spacing: 0.03em;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
 }
+.lane-title .count { margin-left: 6px; }
+.lane-title .badge { margin-left: 8px; }
+/* the lane's "+" (or why there is none) at the right end of its title */
+.lane-title .add { margin-left: auto; padding: 0 8px; font-size: 0.95rem; line-height: 1.3; }
+.lane-hint { margin-left: auto; font-weight: 400; font-size: 0.76rem; color: var(--text-dim); }
 .lane-title.tx::before, .lane-title.rx::before {
   display: inline-block;
   font-size: 0.68rem;
@@ -244,9 +282,11 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 .lane td.name { order: 1; flex: 1 1 0; min-width: 0; max-width: none; font-size: 0.9rem; color: var(--text); }
 .lane td.c-status, .lane td.c-patch { order: 2; }
 .lane td.c-flow { order: 3; }
+.lane td.c-cmd { order: 4; }
 .lane td.row-actions { order: 5; }
 .lane td.c-source { order: 11; flex: 1 1 100%; }
-.lane td.c-cmd { order: 12; }
+/* when a flow was last seen only matters once it is gone */
+.lane tr:not(.stale) td.c-ago { display: none; }
 .row-actions { text-align: right; white-space: nowrap; }
 
 .name-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 320px; }

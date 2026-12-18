@@ -60,6 +60,25 @@ QSC = H(
     "0000000400030003000000010202010000000000000900000003000700b80004006074fffeee"
     "26f6001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
 
+# Capture of 2026-12-18: AES67 devices with PTPv1 switched off — locked over
+# their PTPv2 port. A Neutrik NA2 (two interfaces) and a Glensound (AVIO-style
+# message, record size written byte-swapped).
+PTPV1_OFF_NEUTRIK = H(
+    "ffff00f0f4ba000040d8550ca5c70000417564696e617465072f002000000000000300030000"
+    "007b00003ca640d8550ca5c70000001c731e000b000020b0f70466bf00000001003400030000"
+    "02b4000000030d400000080200000000000000000000000000000000000000010060000c0000"
+    "000c00a800200004000000680010000100010102010000000002000300070000000202020100"
+    "0000000200090007000100030102020000000002000300030001000402020200000000020003"
+    "00030004000700c8000440d855fffe0ca5c7001c73ffff1e000b20b0f7fffe0466bf00010000"
+    "000100000001000000010000")
+PTPV1_OFF_GLENSOUND = H(
+    "ffff00dc0e430000001dc1fffe9584f4417564696e6174650738002000000000000300030000"
+    "009f0000267b001dc19584f40000001c731e000b000020b0f70466bf00000001003400030000"
+    "0294000000030d4000000802000000000000000000000000000000000000000100600c000000"
+    "000c009800200003000000681000000100010102010000000002000300070001000202020200"
+    "0000000200030003000000030202010000000002000900070003000700b80004001dc1fffe95"
+    "84f4001c73ffff1e000b20b0f7fffe0466bf000100000001000000010000")
+
 MODEL_NEUTRIK = H(    # make/model answer of a Neutrik NA2
     "ffff0170001f000040d8550ca5c70000417564696e617465072f00c0000000004e6575747269"
     "6b00000000000000001000000000000000000000000004020004000000010000000000000002"
@@ -119,6 +138,35 @@ def test_clock_status_identities():
     assert dante.parse_clock_status(b"") is None
     assert dante.parse_clock_status(LOCKED_AVIO[:26] + b"\x10\x07" + LOCKED_AVIO[28:]) is None
     assert dante.clock_sync(None) == ""
+
+
+def test_ptp_ports_per_version():
+    """The port list at the end of the message tells PTPv1 and PTPv2 apart."""
+    def versions(packet):
+        c = dante.parse_clock_status(packet)
+        return (dante.ptp_version_state(c, 1), dante.ptp_version_state(c, 2),
+                dante.clock_role(c), dante.clock_sync(c))
+    # classic Dante clocking: PTPv1 does the work, PTPv2 is off
+    assert versions(LISTENING)[0] == "listening"
+    assert versions(SYNCING) == ("follower", "off", "Follower", "syncing")
+    assert versions(LOCKED_AVIO) == ("follower", "off", "Follower", "locked")
+    assert versions(LEADER) == ("leader", "off", "Leader", "leader")
+    # a Neutrik bridging: follows over PTPv1, leads PTPv2
+    assert versions(LOCKED_NEUTRIK) == ("follower", "leader", "Follower", "locked")
+    # QSC Core: follows the house clock over PTPv2, leads Dante's PTPv1
+    assert versions(QSC) == ("leader", "follower", "Follower", "locked")
+    # PTPv1 switched off: its ports read Disabled, the clock stays locked over
+    # PTPv2 — on two interfaces and with the byte-swapped record size alike
+    for packet in (PTPV1_OFF_NEUTRIK, PTPV1_OFF_GLENSOUND):
+        assert versions(packet) == ("off", "follower", "Follower", "locked")
+    ports = dante.parse_clock_status(PTPV1_OFF_NEUTRIK)["ports"]
+    assert [(p["version"], p["interface"], p["state"]) for p in ports] == \
+        [(1, 1, 3), (2, 1, 9), (1, 2, 3), (2, 2, 3)]
+    # a message without a readable port list: nothing is claimed
+    cut = dante.parse_clock_status(LOCKED_AVIO[:0x6C])
+    assert cut["ports"] == [] and dante.ptp_version_state(cut, 1) == ""
+    assert dante.clock_role(cut) == "Follower"                  # falls back to the first port
+    assert dante.ptp_version_state(None, 2) == "" and dante.clock_role(None) == ""
 
 
 def test_clock_status_expires():
@@ -183,7 +231,8 @@ def test_clock_reaches_devices_receivers_and_monitors(tmp_path, monkeypatch):
     assert (d.clock_sync, d.clock_role, d.clock_gm) == \
         ("locked", "Follower", "20-b0-f7-ff-fe-04-66-bf")
     assert told == [rx.nmos_id] * 2 and registry == []          # the registry is left alone
-    assert rm.as_api()["devices"][0]["clock_sync"] == "locked"
+    api = rm.as_api()["devices"][0]
+    assert (api["clock_sync"], api["clock_ptpv1"], api["clock_ptpv2"]) == ("locked", "follower", "off")
 
     # BCP-008: grey while the receiver is inactive, then the clock counts.
     # (Time is passed in: a healthier state is only reported once it has held
