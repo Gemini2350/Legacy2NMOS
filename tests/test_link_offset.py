@@ -141,3 +141,82 @@ def test_a_value_the_device_does_not_take_shows_in_the_result(setup, monkeypatch
     assert rm.state[rid]["last_ack"] is False
     # active tells what the connection really runs with
     assert rm.active_view(rid)["transport_params"][0][LINK_OFFSET] == 2000
+
+
+# ---------------------------------------------------------------------------
+# IS-05 PATCH is a merge, not a replace (v1.26.1)
+# ---------------------------------------------------------------------------
+def sdp_for(mcast, src="10.0.0.2", port=5004):
+    return (f"v=0\r\no=- 1 1 IN IP4 {src}\r\ns=T\r\nc=IN IP4 {mcast}/32\r\n"
+            f"t=0 0\r\nm=audio {port} RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+
+
+def take(rm, rid, sdp=None, **legfields):
+    body = {"master_enable": True, "activation": {"mode": "activate_immediate"}}
+    if sdp is not None:
+        body["transport_file"] = {"data": sdp, "type": "application/sdp"}
+    if legfields:
+        body["transport_params"] = [legfields]
+    return rm.patch_staged(rid, body)
+
+
+def test_case1_staged_link_offset_survives_a_take_without_it(setup):
+    rm, rid, device = setup
+    # stage only, no activation
+    rm.patch_staged(rid, {"transport_params": [{LINK_OFFSET: 3000}]})
+    assert device.order == []
+    # a take that does NOT carry the link offset still applies the staged one
+    take(rm, rid, sdp_for("239.69.1.1"))
+    assert ("latency", 3_000_000) in device.order
+    assert rm.active_view(rid)["transport_params"][0][LINK_OFFSET] == 3000
+
+
+def test_case2_patching_only_link_offset_keeps_the_address(setup):
+    rm, rid, _ = setup
+    take(rm, rid, sdp_for("239.69.1.1"))
+    rm.patch_staged(rid, {"transport_params": [{LINK_OFFSET: 4000}]})   # stage only
+    leg = rm.staged_view(rid)["transport_params"][0]
+    assert leg["multicast_ip"] == "239.69.1.1" and leg["destination_port"] == 5004
+    assert leg[LINK_OFFSET] == 4000
+    assert rm.active_view(rid)["transport_params"][0]["multicast_ip"] == "239.69.1.1"
+
+
+def test_case3_a_new_sdp_changes_the_active_address(setup):
+    rm, rid, _ = setup
+    take(rm, rid, sdp_for("239.69.1.1"))
+    assert rm.state[rid]["summary"]["mcast"] == "239.69.1.1"
+    take(rm, rid, sdp_for("239.69.2.2", src="10.0.0.3", port=5006))
+    assert rm.state[rid]["summary"]["mcast"] == "239.69.2.2"
+    leg = rm.active_view(rid)["transport_params"][0]
+    assert (leg["multicast_ip"], leg["source_ip"], leg["destination_port"]) == \
+        ("239.69.2.2", "10.0.0.3", 5006)
+
+
+def test_case4_patching_only_multicast_connects_the_new_address(setup):
+    rm, rid, _ = setup
+    take(rm, rid, sdp_for("239.69.1.1"))
+    # a take that carries only a new multicast_ip (no transport_file)
+    take(rm, rid, None, multicast_ip="239.69.9.9")
+    assert rm.state[rid]["summary"]["mcast"] == "239.69.9.9"
+    # source and port are kept from the earlier SDP
+    leg = rm.active_view(rid)["transport_params"][0]
+    assert (leg["source_ip"], leg["destination_port"]) == ("10.0.0.2", 5004)
+
+
+def test_staging_does_not_change_active(setup):
+    rm, rid, _ = setup
+    take(rm, rid, sdp_for("239.69.1.1"))
+    rm.patch_staged(rid, {"transport_params": [{"multicast_ip": "239.69.5.5"}]})  # stage only
+    assert rm.active_view(rid)["transport_params"][0]["multicast_ip"] == "239.69.1.1"
+    assert rm.staged_view(rid)["transport_params"][0]["multicast_ip"] == "239.69.5.5"
+
+
+def test_manual_latency_clears_a_staged_link_offset(setup):
+    rm, rid, device = setup
+    rm.patch_staged(rid, {"transport_params": [{LINK_OFFSET: 3000}]})   # staged by a controller
+    rm.clear_staged_link_offset("10.0.0.5")       # what the engine does after a manual set
+    assert LINK_OFFSET not in rm.state[rid]["staged"]["transport_params"][0]
+    device.ns = 6_000_000          # device set to 6 ms by hand
+    device.order.clear()
+    take(rm, rid, sdp_for("239.69.1.1"))           # take without a link offset
+    assert ("latency", 3_000_000) not in device.order   # old staged value not re-applied

@@ -1168,6 +1168,7 @@ class Engine:
             return False, (f"the device did not take {asked / 1e6:g} ms{limits}. "
                            f"It stays at {got / 1e6:g} ms.")
         self._log(f"Set AES67 latency of {who} to {got / 1e6:g} ms")
+        self.receivers.clear_staged_link_offset(ip)
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return True, f"{got / 1e6:g} ms — applies to streams connected from now on"
 
