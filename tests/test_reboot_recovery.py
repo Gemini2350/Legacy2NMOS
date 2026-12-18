@@ -75,3 +75,47 @@ def test_does_not_reactivate_when_the_device_was_reachable_all_along(tmp_path, m
     t = rm.state[rx.nmos_id]["last_activation"]
     rm.refresh_devices()         # another scan, device still there
     assert rm.state[rx.nmos_id]["last_activation"] == t     # not re-activated
+
+
+def test_does_not_reactivate_when_subscription_is_still_there(tmp_path, monkeypatch):
+    """A device that briefly went silent but kept its Dante subscription (status
+    non-zero on the receiver's channels) is left alone — re-activating would
+    interrupt the running audio."""
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), lambda m: None)
+    rx = rm.add("A", "10.0.0.5", 1, 2)
+    monkeypatch.setattr(dante, "send", lambda ip, pkt, **kw: pkt[:8] + b"\x00\x01")
+    monkeypatch.setattr(dante, "read_aes67_prefix", lambda ip, **kw: 69)
+    monkeypatch.setattr(dante, "set_aes67_prefix", lambda ip, p: True)
+    monkeypatch.setattr(dante, "read_aes67_latency", lambda ip, **kw: None)
+    monkeypatch.setattr(dante, "set_aes67_latency", lambda ip, ns, **kw: None)
+    rm.patch_staged(rx.nmos_id, {"master_enable": True,
+                                  "activation": {"mode": "activate_immediate"},
+                                  "transport_file": {"data": SDP1, "type": "application/sdp"}})
+
+    def scan(reachable, with_subs):
+        statuses = {1: 10, 2: 10} if with_subs else {1: 0, 2: 0}
+        return [DanteDevice(name="AVIO", ip="10.0.0.5", aes67_enabled=True,
+                            reachable=reachable, rx_status=statuses)]
+    from legacy2nmos import dante_devices
+
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices",
+                        lambda: scan(True, True))
+    rm.refresh_devices()
+    t = rm.state[rx.nmos_id]["last_activation"]
+    # device disappears then comes back, and its subscription is still there
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices",
+                        lambda: scan(False, False))
+    rm.refresh_devices()
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices",
+                        lambda: scan(True, True))
+    rm.refresh_devices()
+    assert rm.state[rx.nmos_id]["last_activation"] == t      # not re-activated
+    # a second cycle where the subscription is gone -> re-activated
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices",
+                        lambda: scan(False, False))
+    rm.refresh_devices()
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices",
+                        lambda: scan(True, False))
+    rm.refresh_devices()
+    assert rm.state[rx.nmos_id]["last_activation"] > t

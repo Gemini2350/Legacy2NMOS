@@ -484,12 +484,15 @@ class ReceiverManager:
 
     def _reactivate_after_reboot(self, devices):
         """Re-run the Dante setup for every active receiver on a device that
-        went from unreachable to reachable (or appeared for the first time
-        with its subscriptions empty). The device's AES67 prefix only matters
-        at the moment of the 0x3201 setup — once a subscription is in place it
-        survives a prefix change, but it does NOT survive a reboot. So when
-        the device comes back we re-activate each receiver with the staged
-        state it had, which also sets the prefix each time."""
+        came back and whose Dante subscription is gone. The AES67 prefix only
+        matters at the moment of the 0x3201 setup — once a subscription is in
+        place it survives a prefix change, but it does NOT survive a reboot.
+        So when the device comes back we re-activate each receiver whose own
+        channels report subscription status 0 (no subscription), which also
+        sets the prefix for each one in turn. A receiver whose channels still
+        report a non-zero status is left alone: the device was only briefly
+        silent, its subscription survived, and re-activating would interrupt
+        the audio."""
         to_reactivate = []
         with self.lock:
             for d in devices:
@@ -497,17 +500,23 @@ class ReceiverManager:
                 self._reachable[d.ip] = d.reachable
                 if not d.reachable or prev is True:
                     continue
-                # Reachable now, and either was not reachable before, or we
-                # have no record at all: its subscriptions are gone.
                 for rx_id, rx in self.receivers.items():
                     if rx.dante_device_ip != d.ip:
                         continue
                     state = self.state[rx_id]
-                    if state["summary"]["active"]:
-                        to_reactivate.append((rx, copy.deepcopy(state["active"])))
+                    if not state["summary"]["active"]:
+                        continue
+                    channels = range(rx.dante_base_channel,
+                                      rx.dante_base_channel + rx.channels)
+                    subscribed = all(d.rx_status.get(c, 0) != 0 for c in channels)
+                    if subscribed:
+                        self.log(f"Device of {rx.label} came back and its "
+                                 f"subscription is still there — leaving it alone")
+                        continue
+                    to_reactivate.append((rx, copy.deepcopy(state["active"])))
         for rx, st in to_reactivate:
-            self.log(f"Device of {rx.label} came back — re-activating the connection "
-                     f"(new prefix set for this receiver)")
+            self.log(f"Device of {rx.label} came back without the subscription — "
+                     f"re-activating the connection (prefix set for this receiver)")
             try:
                 self._activate(rx, st)
             except Exception as e:  # noqa: BLE001
