@@ -291,6 +291,66 @@ def _rx_state(active=True, health="connected", activation=0.0, ack=True):
             "clock": {"sync": "", "role": "", "gm": ""}}
 
 
+def test_status_messages_previously_and_reset():
+    """BCP-008 status messages: "Previously: ..." after a recovery, null after
+    a reset."""
+    STREAM, STREAM_MSG, SYNC_MSG, OVERALL_MSG = (4, 11), (4, 12), (4, 8), (3, 2)
+    mon = is12.Monitor(10, "r1", "RX")
+    assert all(mon.props[p] is None for p in (STREAM_MSG, SYNC_MSG, OVERALL_MSG, (4, 2), (4, 5)))
+    good = _rx_state(health="connected", activation=100.0)
+    bad = _rx_state(health="no_audio", activation=100.0)
+    mon.update(good, now=110.0)
+    assert mon.props[STREAM_MSG] == "RTP flow receiving audio"
+    assert mon.props[OVERALL_MSG] is None and mon.props[(4, 2)] is None    # no message: null
+
+    # a problem, then the recovery: what was wrong stays, marked as past
+    mon.update(bad, now=120.0)
+    problem = mon.props[STREAM_MSG]
+    assert "no RTP packets" in problem and mon.props[OVERALL_MSG] == problem
+    mon.update(good, now=121.0)
+    changes = mon.update(good, now=125.0)                 # held for the reporting delay
+    assert mon.props[STREAM] == is12.HEALTHY
+    assert mon.props[STREAM_MSG] == "Previously: " + problem
+    assert mon.props[OVERALL_MSG] == "Previously: " + problem
+    assert (STREAM_MSG, "Previously: " + problem) in changes
+    mon.update(good, now=200.0)
+    assert mon.props[STREAM_MSG] == "Previously: " + problem      # it stays ...
+
+    # ... until the next problem replaces it
+    mon.update(_rx_state(health="warning", activation=100.0), now=210.0)
+    assert mon.props[STREAM_MSG] == "Dante subscription warning"
+    mon.update(good, now=211.0)
+    mon.update(good, now=215.0)
+    assert mon.props[STREAM_MSG] == "Previously: Dante subscription warning"
+
+    # ResetCountersAndMessages: every message null — sent as null, not "" —
+    # and it stays null while nothing changes
+    changes = mon.reset_counters()
+    assert (STREAM_MSG, None) in changes and (OVERALL_MSG, None) in changes
+    assert all(mon.props[p] is None for p in (STREAM_MSG, SYNC_MSG, OVERALL_MSG, (4, 5)))
+    assert mon.update(good, now=220.0) == []
+    assert mon.props[STREAM_MSG] is None
+    # the next change of a status speaks again, the untouched domains stay quiet
+    mon.update(bad, now=230.0)
+    assert mon.props[STREAM_MSG] == problem and mon.props[(4, 5)] is None
+
+    # a reset while it is red: null; the recovery still says what it was
+    mon.reset_counters()
+    mon.update(bad, now=231.0)
+    assert mon.props[STREAM_MSG] is None and mon.props[STREAM] == is12.UNHEALTHY
+    mon.update(good, now=232.0)
+    mon.update(good, now=236.0)
+    assert mon.props[STREAM_MSG] == "Previously: " + problem
+
+    # a new activation (autoReset): nothing of the old connection is kept,
+    # the new connection's own messages are published
+    mon.update(bad, now=240.0)
+    mon.update(_rx_state(health="connected", activation=250.0), now=250.0)
+    assert mon.props[STREAM] == is12.HEALTHY
+    assert mon.props[STREAM_MSG] == "RTP flow receiving audio"            # no "Previously"
+    assert mon.props[OVERALL_MSG] is None
+
+
 def test_status_reporting_delay():
     """BCP-008-01 "Receiver status reporting delay" (3 s by default)."""
     STREAM, STREAM_MSG, STREAM_COUNT = (4, 11), (4, 12), (4, 13)
@@ -304,7 +364,7 @@ def test_status_reporting_delay():
     fresh = _rx_state(health="no_audio", activation=100.0)
     changes = mon.update(fresh, now=100.0)
     assert mon.props[STREAM] == is12.HEALTHY and mon.props[(4, 4)] == is12.HEALTHY
-    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_MSG] == ""
+    assert mon.props[(3, 1)] == is12.HEALTHY and mon.props[STREAM_MSG] is None
     assert changes[-1] == ((3, 1), is12.HEALTHY)          # overall status last
     assert mon.next_check == 103.0
     mon.update(fresh, now=102.9)

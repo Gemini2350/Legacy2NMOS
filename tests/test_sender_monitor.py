@@ -131,3 +131,19 @@ def test_sender_monitor_methods(setup):
     assert call(receiver, 2) == {"status": 200, "value": []}   # GetLatePacketCounters
     assert server._handle_command({"handle": 1, "oid": 999,
                                    "methodId": {"level": 4, "index": 2}})["result"]["status"] == 404
+
+
+def test_get_of_a_null_property(setup):
+    """A property whose value is null is answered with null — not mistaken for
+    an unknown object. Status messages are null when there is nothing to say."""
+    e, avio, server = setup
+    mon = server.monitors["sender-1"]
+
+    def get(oid, level, index):
+        return server._handle_command({"handle": 1, "oid": oid, "methodId": {"level": 1, "index": 1},
+                                       "arguments": {"id": {"level": level, "index": index}}})["result"]
+    assert mon.props[(4, 2)] is None                       # linkStatusMessage: nothing to say
+    assert get(mon.oid, 4, 2) == {"status": 200, "value": None}
+    assert get(1, 1, 7) == {"status": 200, "value": None}  # the root block has no touchpoints
+    assert get(999, 4, 2)["status"] == 404
+    assert get(mon.oid, 9, 9)["status"] == 502
