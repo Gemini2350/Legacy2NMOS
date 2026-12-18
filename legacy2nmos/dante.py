@@ -734,7 +734,7 @@ def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
 #
 #   0x1002 device name    resp: name as NUL-terminated ASCII from byte 10
 #   0x1000 channel count  resp: tx count u16 @12, rx count u16 @14,
-#                               lock state u16 @34 (non-zero = locked)
+#                               (word @34 is a model flag, NOT the lock state)
 #   0x3000 rx channels    req:  27ff 0010 <txid> 3000 0000 0001 <start> 0000
 #                               start = page*16 + 1, 16 channels per page
 #                         resp: 20-byte records from byte 12:
@@ -785,13 +785,18 @@ def parse_device_name(resp):
 
 
 def parse_channel_count(resp):
-    """-> (tx_count, rx_count, locked) or None."""
+    """-> (tx_count, rx_count, locked) or None.
+
+    locked is always False: the word at @34 was once read as a lock state, but
+    that was wrong — an AVIO USB-C reports 0x0008 there while Dante Controller
+    shows it unlocked, so @34 is some model flag, not the lock. The real Dante
+    Device Lock is a separate encrypted exchange on UDP 8002 (PIN + secretbox),
+    which we do not read. So we do not claim to know the lock state."""
     if not _arc_ok(resp, 0x1000) or len(resp) < 16:
         return None
     tx = int.from_bytes(resp[12:14], "big")
     rx = int.from_bytes(resp[14:16], "big")
-    locked = len(resp) >= 36 and resp[34:36] != b"\x00\x00"
-    return tx, rx, locked
+    return tx, rx, False
 
 
 def parse_rx_channels(resp):

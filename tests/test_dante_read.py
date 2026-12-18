@@ -66,9 +66,11 @@ def test_device_name():
 def test_channel_count_and_lock():
     assert dante.parse_channel_count(COUNT_AVIO) == (2, 2, False)
     assert dante.parse_channel_count(COUNT_ANALOG_OUT) == (0, 2, False)
-    locked = bytearray(COUNT_AVIO)
-    locked[34:36] = b"\x00\x01"
-    assert dante.parse_channel_count(bytes(locked)) == (2, 2, True)
+    # the word at @34 is NOT the device lock (an AVIO USB-C has 0x0008 there
+    # while Dante Controller shows it unlocked), so it never reads as locked
+    flagged = bytearray(COUNT_AVIO)
+    flagged[34:36] = b"\x00\x08"
+    assert dante.parse_channel_count(bytes(flagged)) == (2, 2, False)
     assert dante.parse_channel_count(b"") is None
 
 
