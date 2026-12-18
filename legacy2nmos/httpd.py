@@ -133,7 +133,8 @@ def make_server(engine, config):
                                "sap_port", "stream_timeout", "http_port",
                                "device_scan_interval", "registry_recheck_interval",
                                "sap_enabled", "dante_enabled",
-                               "auto_rx", "auto_tx", "auto_aes67", "dns_discovery")
+                               "auto_rx", "auto_tx", "auto_aes67", "dns_discovery",
+                               "disable_ptpv1")
                     if "default_aes67_latency_us" in body:
                         try:
                             latency = int(body["default_aes67_latency_us"] or 0)
@@ -198,6 +199,12 @@ def make_server(engine, config):
                         return self.send_json({"ok": False, "message":
                                                "latency_us must be a number"}, 400)
                     ok, msg = engine.set_device_latency(ip, latency_us)
+                    return self.send_json({"ok": ok, "message": msg},
+                                          200 if ok else 400)
+                if path == "/api/devices/ptpv1":
+                    body = json.loads(self.read_body() or b"{}")
+                    ip = (body.get("ip") or "").strip()
+                    ok, msg = engine.set_device_ptpv1(ip, bool(body.get("enabled")))
                     return self.send_json({"ok": ok, "message": msg},
                                           200 if ok else 400)
                 if path in ("/api/devices/aes67", "/api/devices/reboot",

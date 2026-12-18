@@ -1058,3 +1058,42 @@ def test_state_names_the_search_domains_and_where_the_registry_was_found(tmp_pat
     system.clear()
     e._domains = (None, 0.0, [])
     assert e.state()["search_domains"] == []
+
+
+def test_set_device_ptpv1(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent = []
+    monkeypatch.setattr(dante, "set_ptp_version",
+                        lambda ip, **kw: sent.append((ip, kw)) or True)
+    monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
+    engine.receivers.devices = [dev("10.0.0.5", "AVIO"),
+                                dev("10.0.0.6", "Off", reachable=False)]
+    ok, msg = engine.set_device_ptpv1("10.0.0.5", False)
+    assert ok and "disabled" in msg and sent == [("10.0.0.5", {"ptpv1": False})]
+    ok, _ = engine.set_device_ptpv1("10.0.0.5", True)
+    assert ok and sent[-1] == ("10.0.0.5", {"ptpv1": True})
+    # unknown / unreachable device: refused, nothing sent
+    assert not engine.set_device_ptpv1("10.0.0.6", False)[0]
+    assert not engine.set_device_ptpv1("10.9.9.9", False)[0]
+    assert len(sent) == 2
+
+
+def test_global_disable_ptpv1_applies_once_per_device(engine, monkeypatch):
+    from legacy2nmos import dante
+    sent = []
+    monkeypatch.setattr(dante, "set_ptp_version",
+                        lambda ip, **kw: sent.append((ip, kw)) or True)
+    monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
+    engine.receivers.devices = [dev("10.0.0.5", "A"),
+                                dev("10.0.0.6", "B", aes67_enabled=False),
+                                dev("10.0.0.7", "C", reachable=False)]
+    # off by default -> nothing
+    engine._apply_ptpv1_policy()
+    assert sent == []
+    engine.config["disable_ptpv1"] = True
+    engine._apply_ptpv1_policy()
+    # only the reachable AES67 device
+    assert sent == [("10.0.0.5", {"ptpv1": False})]
+    # second scan does not repeat it
+    engine._apply_ptpv1_policy()
+    assert sent == [("10.0.0.5", {"ptpv1": False})]

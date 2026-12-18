@@ -97,6 +97,8 @@ class Engine:
         self._auto_aes67_tried = set()  # device keys AES67 was auto-enabled for
         self._auto_latency_tried = set()  # (device key, µs) the default latency
                                           # could not be written for in this run
+        self._ptpv1_disabled = set()      # device keys the global "disable PTPv1"
+                                          # was already applied to this run
         self._auto_aes67_reboot = {}    # device ip -> when its reboot became due
         self._last_external_check = 0
         self._moved_away = {}           # (mcast, port) -> ignore SAP until ts
@@ -1172,6 +1174,26 @@ class Engine:
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
         return True, f"{got / 1e6:g} ms — applies to streams connected from now on"
 
+    def set_device_ptpv1(self, ip, enabled):
+        """Enable or disable PTPv1 (the Dante-native clock) on one device.
+        WARNING: disabling PTPv1 stops the Dante clock on that device — only for
+        pure AES67/ST-2110 setups. PTPv2 is left on. Returns (ok, message)."""
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        from . import dante
+        try:
+            ok = dante.set_ptp_version(ip, ptpv1=bool(enabled))
+        except OSError as e:
+            return False, str(e)
+        self._log(f"PTPv1 {'enabled' if enabled else 'DISABLED'} on {dev.name} ({ip})"
+                  + ("" if enabled else " — its Dante clock is now off"))
+        threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
+        # the device does not ACK this on the settings socket
+        return True, (f"PTPv1 {'enabled' if enabled else 'disabled'} (sent; no device ACK). "
+                      + ("" if enabled else "The device's Dante clock is now off."))
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 
@@ -2022,6 +2044,7 @@ class Engine:
         """Create the default 2-channel receiver / TX flow for AES67 devices
         that do not have one yet (once per device, see dante_defaults.plan)."""
         self._apply_default_latency()
+        self._apply_ptpv1_policy()
         if not (self.config["auto_rx"] or self.config["auto_tx"]
                 or self.config["auto_aes67"] or self._auto_aes67_reboot):
             return
@@ -2120,6 +2143,25 @@ class Engine:
                 self._log(f"Default AES67 latency for {d.name} ({d.ip}) failed: {msg}")
         if changed:
             self.config.save()
+
+    def _apply_ptpv1_policy(self):
+        """When the global 'disable PTPv1' setting is on, switch PTPv1 off on
+        every reachable AES67 device once (per device per gateway run). This is
+        for pure AES67/ST-2110 islands; it stops the Dante-native clock."""
+        if not self.config["disable_ptpv1"]:
+            return
+        from . import dante_defaults
+        with self.lock:
+            devices = list(self.receivers.devices)
+        for d in devices:
+            if not d.reachable or not d.aes67_enabled:
+                continue
+            key = dante_defaults.device_key(d)
+            if key in self._ptpv1_disabled:
+                continue
+            self._ptpv1_disabled.add(key)
+            ok, msg = self.set_device_ptpv1(d.ip, False)
+            self._log(f"Global PTPv1-off applied to {d.name} ({d.ip}): {msg}")
 
     AUTO_AES67_CONFIRM = 90         # s to wait for the device to confirm the setting
 

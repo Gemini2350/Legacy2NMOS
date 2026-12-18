@@ -306,6 +306,8 @@ function deviceCard(d, senders, receivers) {
           title="Create a multicast TX flow (NMOS sender) on this device">+ Create TX</button>
         <button class="icon" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
           title="Add an NMOS receiver on this device">+ Add RX</button>` : ""}
+        ${d.aes67_enabled ? `<button class="icon" data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : ""}
         ${d.manual ? `<button class="icon" data-devdel="${esc(d.ip)}"
           title="Remove this manually added device">&#10005;</button>` : ""}
       </div>
@@ -737,12 +739,14 @@ $("btn-tx-confirm").onclick = async () => {
 
 // ---------------------------------------------------------------- settings
 
+let cfgSnapshot = {};
 $("btn-settings").onclick = async () => {
   $("settings-error").textContent = "";
   const [cfg, ifaces] = await Promise.all([
     (await fetch("/api/config")).json(),
     (await fetch("/api/interfaces")).json(),
   ]);
+  cfgSnapshot = cfg;
   const sel = $("cfg-interface");
   sel.innerHTML = '<option value="">auto (default route)</option>';
   for (const i of ifaces) {
@@ -760,6 +764,7 @@ $("btn-settings").onclick = async () => {
   $("cfg-auto-aes67").checked = cfg.auto_aes67 === true;
   $("cfg-default-latency").value = cfg.default_aes67_latency_us
     ? fmtMs(cfg.default_aes67_latency_us) : "";
+  $("cfg-disable-ptpv1").checked = cfg.disable_ptpv1 === true;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
@@ -778,8 +783,15 @@ $("btn-settings-save").onclick = async () => {
     alert("Default AES67 latency must be a number of milliseconds, or empty.");
     return;
   }
+  const disablePtpv1 = $("cfg-disable-ptpv1").checked;
+  if (disablePtpv1 && !cfgSnapshot.disable_ptpv1 &&
+      !confirm("Disable PTPv1 on EVERY AES67 device?\n\n" +
+        "This switches the Dante-native clock off on all AES67 devices as they " +
+        "are scanned. Only for a pure AES67/ST-2110 island. Any device that " +
+        "clocks a Dante network would lose sync. PTPv2 stays on.")) return;
   const body = {
     default_aes67_latency_us: Math.round(latencyMs * 1000),
+    disable_ptpv1: disablePtpv1,
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
     auto_rx: $("cfg-auto-rx").checked,
@@ -972,6 +984,19 @@ async function handleAction(e) {
     });
     const res = await r.json();
     if (!r.ok) alert("Latency: " + (res.message || "failed to set."));
+    refresh();
+  } else if (d.ptpv1off) {
+    if (!confirm(`Disable PTPv1 (the Dante-native clock) on ${d.devname || d.ptpv1off}?\n\n` +
+      `WARNING: this stops the device's Dante clock. Only do this on a pure ` +
+      `AES67 / ST-2110 island where PTPv2 provides the clock. If this device ` +
+      `clocks a Dante network, that network loses sync.\n\n` +
+      `PTPv2 stays on. You can re-enable PTPv1 by rebooting the device.`)) return;
+    const r = await fetch("/api/devices/ptpv1", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: d.ptpv1off, enabled: false }),
+    });
+    const res = await r.json().catch(() => ({}));
+    alert(res.message || (r.ok ? "PTPv1 disabled." : "Request failed."));
     refresh();
   }
 }

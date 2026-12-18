@@ -884,6 +884,55 @@ def build_probe_clock(mac: bytes | None = None) -> bytes:
             + bytes.fromhex("073a0021") + b"\x00\x00\x00\x64" + bytes(60))
 
 
+# ---------------------------------------------------------------------------
+# Clock control (ConMon, UDP 8700): enable/disable PTPv1 and PTPv2.
+# Record format from the open-source netaudio project (commands/clock.rs):
+#   ffff <len> <seq> <2 zero> <mac:6> 0000 "Audinate" <68-byte record>
+#   record[0:2] = control profile 0x073a
+#   record[2:4] = 0x0021,  record[4:8] = 0x00000064
+#   record[32:34] = extended mask,  record[34:36] = values
+#     PTPv1 enable: mask/value bit 0x0008,  PTPv2 enable: bit 0x0010
+# Confirmed on an AVIO (2026-12-18): clearing the PTPv1 bit disables PTPv1 and
+# the port goes to "disabled"; setting it again brings the clock back.
+# WARNING: disabling PTPv1 on a Dante-clocked island stops its sync.
+# ---------------------------------------------------------------------------
+def build_clock_control(mac: bytes | None = None, *, ptpv1: bool | None = None,
+                        ptpv2: bool | None = None, seq: int = 0x20) -> bytes:
+    mac = mac or host_mac()
+    rec = bytearray(68)
+    rec[0:2] = b"\x07\x3a"
+    rec[2:4] = b"\x00\x21"
+    rec[4:8] = b"\x00\x00\x00\x64"
+    extended = values = 0
+    if ptpv1 is not None:
+        extended |= 0x0008
+        if ptpv1:
+            values |= 0x0008
+    if ptpv2 is not None:
+        extended |= 0x0010
+        if ptpv2:
+            values |= 0x0010
+    rec[32:34] = extended.to_bytes(2, "big")
+    rec[34:36] = values.to_bytes(2, "big")
+    body = b"\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC + bytes(rec)
+    return b"\xff\xff" + (6 + len(body)).to_bytes(2, "big") + (seq & 0xFFFF).to_bytes(2, "big") + body
+
+
+def set_ptp_version(device_ip: str, *, ptpv1: bool | None = None,
+                    ptpv2: bool | None = None, repeats: int = 3):
+    """Enable/disable PTPv1 and/or PTPv2 on a device (UDP 8700). The device does
+    not answer on this socket, so the packet is sent a few times. Returns True
+    once sent (there is no device ACK to confirm)."""
+    import os
+    seq = int.from_bytes(os.urandom(2), "big")
+    pkt = build_clock_control(host_mac(device_ip), ptpv1=ptpv1, ptpv2=ptpv2, seq=seq)
+    try:
+        send_settings(device_ip, pkt, repeats=repeats)
+        return True
+    except OSError:
+        return False
+
+
 def _clock_id(data: bytes, offset: int) -> str:
     """Clock identity as EUI-64 text. The fixed field holds 6 bytes; the full
     8 bytes stand in the list at the end of the message."""
