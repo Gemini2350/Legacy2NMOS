@@ -110,6 +110,7 @@ def test_aes67_mode_and_prefix():
     assert dante.parse_aes67_absent(INFO_AVIO) is False
     assert dante.parse_aes67_absent(b"") is False
     assert dante.parse_aes67_prefix(INFO_AVIO) == 69
+    assert dante.parse_aes67_prefix(INFO_NO_AES67) is None      # lists no 0x8060
 
 
 def test_aes67_probe_and_state():

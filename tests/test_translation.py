@@ -177,10 +177,21 @@ def test_flow_id_from_name():
 
 
 def test_aes67_prefix_parse():
-    # Tail of a real 0x1100 response with prefix 69.
-    resp = bytes.fromhex("00" * 148)[:-12] + bytes.fromhex("00000000ef450000001e8480")
-    assert dante.parse_aes67_prefix(resp) == 69
+    # A real 0x1100 response (AVIO): setting 0x8060 points at `ef 42 00 00`.
+    resp = bytes.fromhex(
+        "2809009c00df11000001191902010001820400708205007402100010021100100000821800"
+        "008219830100788302007c8306008003100010031100100303000280210084000000f08060"
+        "0094002200010063000300000064000000650222138c021200308321009800000066021400"
+        "10000f4240000f4240000f424000a7875f000f424000000000000000000000000000000000"
+        "ef420000001e8480")
+    assert dante.parse_aes67_prefix(resp) == 66
+    # the same device with setting 0x8321 at 3 ms instead of 2 ms: the last
+    # bytes differ, the prefix is still found (not so until v1.24.1)
+    assert dante.parse_aes67_prefix(resp[:-4] + bytes.fromhex("002dc6c0")) == 66
+    # the write command and its echo carry the same list
+    assert dante.parse_aes67_prefix(bytes.fromhex("2809001400e211010001010180600010ef450000")) is None
     assert dante.parse_aes67_prefix(b"\x00" * 20) is None
+    assert dante.parse_aes67_prefix(b"") is None
 
 
 

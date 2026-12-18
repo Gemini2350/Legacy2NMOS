@@ -155,10 +155,20 @@ Dante-Controller-Mitschnitt (Prefix 69 → 99 → 69):
 Antwort (RESP) spiegelt das Paket mit @9: 00→01.
 
 **Lesen — Opcode `0x1100` Info-Query:**
-Request `2809003e00df1100…00660214` (62 B). Die Antwort endet auf
-`… ef PP 00 00 00 1e 84 80`; der Prefix ist das Byte bei `len-7`, abgesichert
-über `resp[-8]==0xEF` und Trailer `resp[-3:]==1e8480`. Getestet für
-Antwortlängen 148 und 156.
+Request `2809003e00df1100…00660214` (62 B): `0019` und 25 Codes. Die Antwort
+traegt ab Byte 12 je Code ein Paar (Code:2, Wert:2), Byte 10 zaehlt sie. Bei
+Codes ab `0x8000` ist der Wert ein Offset ins Paket, dort steht die Zahl. Kennt
+das Geraet einen Code nicht, schickt es `0000 <Code>`.
+
+Der Prefix ist Code `0x8060`: Offset auf `ef PP 00 00`. Bis v1.24.1 wurde er
+ueber die Position vom Ende gelesen, abgesichert ueber die Schlussbytes
+`1e8480`. Das ist aber der Wert von Code `0x8321` (2 000 000 ns) und laesst
+sich aendern — bei einem Geraet mit 3 ms wurde der Prefix nicht gefunden.
+
+**Code `0x8321` (2026-12-18, AVIO):** bei allen gesehenen Geraeten 2 ms.
+Schreiben mit `0x1101` wird angenommen und zurueckgelesen:
+`2809 0014 <txid> 1101 0000 0101 8321 0010 002dc6c0` (3 000 000 ns). Passt zur
+AES67-Empfangslatenz (Werkswert 2 ms); am Ton gemessen ist das nicht.
 
 Builder/Parser: `dante.build_set_aes67_prefix`, `read_aes67_prefix`,
 `set_aes67_prefix`, `parse_aes67_prefix`. Schreiben geht direkt aufs Geraet (immer live).
