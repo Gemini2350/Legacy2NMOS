@@ -473,6 +473,44 @@ neu ab, es kann nach einer Aenderung aber dauern, bis sie das neue Ziel nehmen.
   Subnetzgrenzen: Antwortet ein Geraet auf die Clock-Anfrage, aber nicht auf
   die AES67-Probe, hat es keinen AES67-Modus (AVIO Analog-Out).
 
+## Late Packets: Heartbeat 0x8004 und RX-Flows 0x3200 (latepakets.pcapng, 2026-12-18)
+
+Jedes Geraet sendet im Sekundentakt Heartbeats an `224.0.0.233:8708`:
+`fffe <len> <seq> 0000 <eui:8> "Audinate"`, danach Records
+`<len:2> <typ:2> <subheader-len:2> <payload-len:2> <subheader> <payload>`.
+Geraete wechseln zwischen Heartbeats mit und ohne die folgenden Records.
+
+| Record | Inhalt |
+|---|---|
+| 0x8003 | gemessene Latenz je Empfangspfad (Aufbau wie 0x8004, davor u32 Sample-Rate) |
+| 0x8004 | Late Packets je Empfangspfad: u16 Anzahl, u16 erster Index, u16 Offset der Werte (ab Recordanfang), dann je Pfad ein u32 |
+
+Der Zaehler laeuft seit dem Boot nur aufwaerts (Glensound: 777 -> 797 in 30 s).
+Einen Reset am Geraet gibt es nicht: Dante Controllers "Clear" nullt nur seine
+eigene Anzeige. Einen Zaehler fuer verlorene Pakete gibt es nicht.
+
+Pfadindex = Interface x Flow-Plaetze + (RX-Flow-Nummer - 1) (so loest es auch
+netaudio auf). Gesehen: AVIO und Glensound Divine 2 Pfade, QSC Core 4, Neutrik
+NA2 16. Welcher RX-Flow welche RX-Kanaele traegt, sagt die Abfrage 0x3200:
+
+    27ff 0010 <txid> 3200 0000 0001 <erster Flow> 0000
+
+Antwort: Byte 10 = Flow-Plaetze des Geraets (2 bei Ultimo-Geraeten, 16 beim
+NA2), Byte 11 = Flows auf dieser Seite, dann je Platz ein u16-Zeiger (0 = leer)
+auf einen Record: +0 Flow-Nummer, +2 Flags, +12 Interfaces, +14 Kanaele des
+Flows, +16 Bitmap-Groesse in Worten, ab +18 Zeiger: je Interface ein Endpunkt
+(`08 02 <port:2> <ip:4>`), je Flow-Kanal eine Bitmap (Bit n von Wort w =
+RX-Kanal w*16+n+1), ein Statusblock. Records mit Flag 0x4000 haben einen
+anderen Aufbau (hier nicht gesehen) und werden uebersprungen.
+
+Im Gateway: `dante.parse_late_packets`, `dante.parse_rx_flows`,
+`ReceiverManager.late_packet_counters` -> BCP-008 `GetLatePacketCounters` (4m2),
+ein NcCounter je Interface ("primary" / "secondary"). Reset
+(`ResetCountersAndMessages`, auch automatisch bei einer neuen Aktivierung) merkt
+sich den Geraetestand und meldet die Differenz. `GetLostPacketCounters` (4m1)
+bleibt leer. Die Heartbeat-Gruppe ist link-lokal: Geraete in einem anderen
+Subnetz liefern keine Zaehler.
+
 ## TX-Flows kommen vom Geraet, nicht aus SAP (2026-12-07)
 
 Die NMOS-Sender fuer Dante-TX-Flows haengen nicht mehr an SAP: bei jedem

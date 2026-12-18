@@ -863,6 +863,114 @@ def parse_aes67_absent(resp):
     return False
 
 
+# -- RX flows (ARC 0x3200) -----------------------------------------------------
+# Which RX flow carries which RX channels. Request like the RX channel query:
+#   27ff 0010 <txid> 3200 0000 0001 <first flow> 0000
+# Answer (Glensound Divine, AVIO, Neutrik NA2, 2026-12-18): byte 10 = flow
+# slots of the device (2 on Ultimo devices, 16 on the NA2), byte 11 = flows on
+# this page, then one u16 pointer per slot (0 = empty) to a record:
+#   +0 u16 flow number · +2 u16 flags · +12 u16 interfaces · +14 u16 channels
+#   of the flow · +16 u16 bitmap size in words · +18 pointers: one endpoint per
+#   interface, one bitmap per flow channel (bit n of word w = RX channel
+#   w*16+n+1), one status block
+# Layout and field names cross-checked with netaudio (responses/flows.rs). A
+# record with flag 0x4000 has another layout (not seen here) and is skipped.
+def build_rx_flows_query(first: int = 1, txid: int = 0x58) -> bytes:
+    return (b"\x27\xff\x00\x10" + txid.to_bytes(2, "big") + b"\x32\x00\x00\x00"
+            + b"\x00\x01" + first.to_bytes(2, "big") + b"\x00\x00")
+
+
+def parse_rx_flows(resp):
+    """-> (flow slots, {flow number: [RX channel numbers]}) or None."""
+    if not _arc_ok(resp, 0x3200) or len(resp) < 12:
+        return None
+    u16 = lambda o: int.from_bytes(resp[o:o + 2], "big")   # noqa: E731
+    slots, flows = resp[10], {}
+    for i in range(max(slots, resp[11])):
+        if 12 + i * 2 + 2 > len(resp):
+            break
+        rec = u16(12 + i * 2)
+        if not rec or rec + 18 > len(resp) or u16(rec + 2) & 0x4000:
+            continue
+        number, ifaces, chans, words = u16(rec), u16(rec + 12), u16(rec + 14), u16(rec + 16)
+        if not number or not 0 < chans <= 64 or not 0 < words <= 32 or ifaces > 8:
+            continue
+        table = rec + 18 + ifaces * 2
+        channels = []
+        for c in range(chans):
+            if table + c * 2 + 2 > len(resp):
+                break
+            bitmap = u16(table + c * 2)
+            if not bitmap or bitmap + words * 2 > len(resp):
+                continue
+            for w in range(words):
+                word = u16(bitmap + w * 2)
+                channels += [w * 16 + bit + 1 for bit in range(16) if word >> bit & 1]
+        flows[number] = sorted(set(channels))
+    return slots, flows
+
+
+# -- Receive health (heartbeat, 224.0.0.233:8708) -------------------------------
+# Every second a device multicasts a heartbeat: fffe <len> <seq> 0000 <eui:8>
+# "Audinate", then records <len:2> <type:2> <subheader len:2> <payload len:2>
+# <subheader> <payload>. Record 0x8004 counts late packets per receive path:
+# payload = u16 count, u16 first index, u16 offset of the values (from the
+# start of the record), then one u32 per path. The count only goes up — the
+# device has no reset, Dante Controller's Clear zeroes its own display — and
+# starts at 0 after a reboot (capture latepakets.pcapng, 2026-12-18: 777 -> 797
+# in 30 s on a Glensound). Record 0x8003 is the measured latency, same shape.
+# Path index = interface * flow slots + (RX flow number - 1), as netaudio
+# resolves it (heartbeat_connection_health.rs). Seen on AVIO and Glensound
+# Divine (2 paths), QSC Core (4) and Neutrik NA2 (16); devices alternate
+# between heartbeats with and without these records.
+HEARTBEAT_GROUP, HEARTBEAT_PORT = "224.0.0.233", 8708
+LATE_PACKETS: dict = {}      # device ip -> (time, {path index: late packets})
+LATE_MAX_AGE = 30            # s after which the counts are unknown again
+
+
+def parse_late_packets(data: bytes):
+    """-> {path index: late packet count} of a heartbeat, or None when it
+    carries no late packet record."""
+    if (len(data) < 24 or data[:2] != b"\xff\xfe" or data[16:24] != _SETTINGS_MAGIC
+            or int.from_bytes(data[2:4], "big") != len(data)):
+        return None
+    u16 = lambda o: int.from_bytes(data[o:o + 2], "big")   # noqa: E731
+    pos, counts = 24, None
+    while pos + 8 <= len(data):
+        size = u16(pos)
+        if size < 4 or size % 4 or pos + size > len(data):
+            return None
+        if u16(pos + 2) == 0x8004:
+            payload = pos + 8 + u16(pos + 4)
+            if payload + 6 > pos + size:
+                return None
+            count, first, values = u16(payload), u16(payload + 2), pos + u16(payload + 4)
+            if not count or values < payload + 6 or values + count * 4 > pos + size:
+                return None
+            counts = counts or {}
+            for i in range(count):
+                counts[first + i] = int.from_bytes(data[values + i * 4:values + i * 4 + 4], "big")
+        pos += size
+    return counts
+
+
+def note_heartbeat(source_ip: str, data: bytes) -> bool:
+    """Feed a heartbeat; True when it carried late packet counts."""
+    import time
+    counts = parse_late_packets(data)
+    if counts is None:
+        return False
+    LATE_PACKETS[source_ip] = (time.time(), counts)
+    return True
+
+
+def late_packets(device_ip: str):
+    """{path index: late packets} as the device last reported, or None."""
+    import time
+    ts, counts = LATE_PACKETS.get(device_ip, (0, None))
+    return counts if time.time() - ts <= LATE_MAX_AGE else None
+
+
 # -- Clock status (conmon type 0x0020) ----------------------------------------
 # What Dante Controller shows under Clock Status. Asked with a settings message
 # 0x0021 whose change mask is empty (it changes nothing); the device answers on
@@ -1184,6 +1292,8 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
         "aes67_latency": parse_aes67_latency(info) if info else None,
         # TX flows as the device itself reports them (None = it cannot be asked)
         "flows": list_flows(device_ip, timeout=min(timeout, 0.5)) if tx_count else {},
+        # (flow slots, {RX flow number: [RX channels]}) or None
+        "rx_flows": parse_rx_flows(ask(build_rx_flows_query())) if rx_count else None,
         # TX channel names ("Left", "MIC / LINE Input 1") for the Create TX dialog
         "tx_names": parse_tx_channels(ask(build_tx_channels_query())) if tx_count else {},
     }

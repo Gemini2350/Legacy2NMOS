@@ -651,6 +651,47 @@ class ReceiverManager:
                      f"{self.state[rid]['stream_health']} (Dante codes {codes})")
             self._notify_status(rid)
 
+    def late_packet_paths(self, nmos_id):
+        """Late packets around a receiver, as its Dante device counts them:
+        ({path index: count} for every receive path of the device,
+         [(name, description, [path indexes])] — the receiver's own paths, one
+         entry per network interface).
+        The second part is empty when no RX flow of the device carries this
+        receiver's channels; both are empty when the device reports no counts
+        or its heartbeat does not reach us (another subnet).
+
+        Takes no lock: the BCP-008 monitors call this while holding theirs."""
+        from . import dante
+        rx = self.receivers.get(nmos_id)
+        dev = next((d for d in list(self.devices) if rx and d.ip == rx.dante_device_ip), None)
+        paths = dante.late_packets(dev.ip) if dev and dev.reachable else None
+        if not paths:
+            return {}, []
+        if not dev.rx_flow_slots:
+            return dict(paths), []
+        channels = set(range(rx.dante_base_channel, rx.dante_base_channel + rx.channels))
+        flows = sorted(n for n, chans in dict(dev.rx_flows).items() if channels & set(chans))
+        per_interface = {}
+        for index in sorted(paths):
+            interface, flow = divmod(index, dev.rx_flow_slots)
+            if flow + 1 in flows:
+                per_interface.setdefault(interface, []).append(index)
+        names = {0: "primary", 1: "secondary"}
+        which = "RX flow " + ", ".join(str(n) for n in flows)
+        return dict(paths), [
+            (names.get(i, f"interface {i + 1}"),
+             f"Late packets on {which} of {dev.name}, "
+             f"{names.get(i, f'interface {i + 1}')} interface, as the device counts them",
+             per_interface[i])
+            for i in sorted(per_interface)]
+
+    def late_packet_counters(self, nmos_id):
+        """[(name, count, description)]: the device's own late packet counts
+        for this receiver, one entry per network interface."""
+        paths, groups = self.late_packet_paths(nmos_id)
+        return [(name, sum(paths[i] for i in indexes), description)
+                for name, description, indexes in groups]
+
     def stream_health(self, nmos_id):
         with self.lock:
             return self.state[nmos_id]["stream_health"]

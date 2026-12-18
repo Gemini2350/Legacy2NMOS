@@ -186,6 +186,7 @@ class Engine:
         elif self.receivers.scan_available() or self.config["manual_devices"]:
             self._spawn(self._device_scan_loop, "dantescan")
             self._spawn(self._dante_notify_loop, "dantenotify")
+            self._spawn(self._dante_heartbeat_loop, "danteheartbeat")
             self.metering.start()
             self.status.start()
             if self.config["dns_discovery"]:
@@ -2219,6 +2220,55 @@ class Engine:
             except OSError:
                 break
             self._on_conmon(src, data)
+        sock.close()
+
+    def _dante_heartbeat_loop(self):
+        """Listen to the heartbeats Dante devices multicast every second
+        (224.0.0.233:8708) for their late packet counts — what Dante Controller
+        shows as "late packets", here the BCP-008 late packet counters. Only
+        listens; the group is link-local, so devices in another subnet are not
+        heard."""
+        from . import dante
+        group, port = dante.HEARTBEAT_GROUP, dante.HEARTBEAT_PORT
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except (AttributeError, OSError):
+                pass
+            sock.bind(("0.0.0.0", port))
+            if self.config["interface_ip"]:
+                ifaces = [self.config["interface_ip"]]
+            else:
+                ifaces = [i["ip"] for i in list_interfaces()
+                          if not i["ip"].startswith("127.")] or [None]
+            joined = 0
+            for ip in ifaces:
+                iface = socket.inet_aton(ip) if ip else struct.pack("=I", socket.INADDR_ANY)
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                    socket.inet_aton(group) + iface)
+                    joined += 1
+                except OSError:
+                    pass
+            sock.settimeout(1.0)
+        except OSError as e:
+            self._log(f"Dante late packet counters unavailable: {e}")
+            return
+        if not joined:
+            self._log(f"Dante late packet counters unavailable: could not join {group}")
+            sock.close()
+            return
+        self._log(f"Listening for Dante heartbeats (late packets) on {group}:{port}")
+        while self.running:
+            try:
+                data, (src, _) = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            dante.note_heartbeat(src, data)
         sock.close()
 
     def _on_conmon(self, src, data):

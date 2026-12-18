@@ -58,6 +58,11 @@ class DanteDevice:
     # rx channel number -> rx status word (0x0101 seen with the flow present,
     # 0x0100 with it gone) — shown for diagnosis, not yet used for the colour
     rx_flow: dict = field(default_factory=dict)
+    # RX flows as the device reports them: flow number -> its RX channels, and
+    # how many RX flows the device has room for (0 = not reported). Together
+    # they tell which late packet count belongs to which receiver.
+    rx_flows: dict = field(default_factory=dict)
+    rx_flow_slots: int = 0
     manual: bool = False      # added by IP (cross-subnet), not via mDNS
     reachable: bool = True    # answered the unicast control query
     locked: bool = False      # Dante device lock (blocks config changes)
@@ -189,6 +194,8 @@ def _device(ip, info, model="", manual=False, fallback_name=""):
         **_latency_fields(info.get("aes67_latency")),
         rx_status={r["number"]: r["status"] for r in info["rx"]},
         rx_flow={r["number"]: r["rx_status"] for r in info["rx"]},
+        rx_flows=(info.get("rx_flows") or (0, {}))[1],
+        rx_flow_slots=(info.get("rx_flows") or (0, {}))[0],
         manual=manual,
         reachable=True,
         locked=bool(info["locked"]),

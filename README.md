@@ -83,7 +83,10 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
 - **BCP-008-01 receiver monitoring via IS-12**: one NcReceiverMonitor per receiver
   (WebSocket control endpoint `urn:x-nmos:control:ncp/v1.0`, port 8086). Connection
   status is fed from the Dante command ACKs, so NMOS controllers can see whether a
-  patch actually reached the device.
+  patch actually reached the device. `GetLatePacketCounters` reports the late packets
+  the Dante device counts for the receiver's flow (what Dante Controller shows as
+  "late packets"); `ResetCountersAndMessages` counts from zero again. Devices in
+  another subnet are not heard (the counts arrive by link-local multicast).
 - Dante device inventory in the UI (own mDNS discovery + direct device queries; no Dante library needed)
 
 ## Run from source
