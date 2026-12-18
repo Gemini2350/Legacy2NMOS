@@ -154,6 +154,22 @@ Dante-Controller-Mitschnitt (Prefix 69 → 99 → 69):
 ```
 Antwort (RESP) spiegelt das Paket mit @9: 00→01.
 
+Die vier Byte des Werts sind `ef PP 00 00`, also die Null-Basis der /16; die
+hinteren zwei Bytes akzeptiert das Geraet beim Schreiben (ACK), sind aber
+keine Maske — `ef 00 ff ff` wird vom Geraet trotzdem als `239.0.x.x`
+interpretiert (am AVIO 2026-12-18 geprueft).
+
+**Prefix nur zum Zeitpunkt des 0x3201-Setup geprueft (2026-12-18, AVIO):**
+Ein laufender Receive bleibt stehen, auch wenn der Prefix danach auf ein
+anderes /16 wechselt. Mehrere Receiver mit unterschiedlichen /16 koennen also
+gleichzeitig laufen — das Gateway setzt den passenden Prefix je Aktivierung
+(`_sync_prefix`), die bestehenden Subscriptions behalten ihre Adresse.
+Getestet: `set 69` → RX ch1 auf 239.69.1.1 (status 14), `set 55` → ch1 bleibt,
+RX ch2 auf 239.55.2.2 (beide status 14 nebeneinander). Ein Geraete-Reboot
+loescht die Subscriptions aber, und nur der zuletzt gesetzte Prefix ist
+persistent — darum aktiviert das Gateway beim Wiederkommen des Geraets
+jeden Receiver neu (`_reactivate_after_reboot`).
+
 **Lesen — Opcode `0x1100` Info-Query:**
 Request `2809003e00df1100…00660214` (62 B): `0019` und 25 Codes. Die Antwort
 traegt ab Byte 12 je Code ein Paar (Code:2, Wert:2), Byte 10 zaehlt sie. Bei
