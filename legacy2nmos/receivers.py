@@ -571,7 +571,9 @@ class ReceiverManager:
             for d in self.devices:
                 clock = dante.clock_status(d.ip) if d.reachable else None
                 d.clock_sync = dante.clock_sync(clock)
-                d.clock_role = dante.PTP_PORT_STATES.get(clock["port_state"], "") if clock else ""
+                d.clock_role = dante.clock_role(clock)
+                d.clock_ptpv1 = dante.ptp_version_state(clock, 1)
+                d.clock_ptpv2 = dante.ptp_version_state(clock, 2)
                 d.clock_gm = clock["grandmaster_id"] if clock else ""
                 d.clock_parent = clock["parent_id"] if clock else ""
                 d.clock_domain = clock["domain"] if clock else None

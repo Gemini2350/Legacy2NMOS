@@ -183,13 +183,6 @@ def make_server(engine, config):
                     ok, msg = engine.add_manual_device((body.get("ip") or "").strip())
                     return self.send_json({"ok": ok, "message": msg},
                                           200 if ok else 400)
-                if path == "/api/devices/prefix":
-                    body = json.loads(self.read_body() or b"{}")
-                    ip = (body.get("ip") or "").strip()
-                    prefix = int(body.get("prefix"))
-                    ok, msg = engine.set_device_prefix(ip, prefix)
-                    return self.send_json({"ok": ok, "message": msg},
-                                          200 if ok else 400)
                 if path == "/api/devices/latency":
                     body = json.loads(self.read_body() or b"{}")
                     ip = (body.get("ip") or "").strip()

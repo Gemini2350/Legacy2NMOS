@@ -872,8 +872,17 @@ def parse_aes67_absent(resp):
 #   0x22 u16 servo         2 synchronising, 3 locked, 6 not running
 #   0x26 u8  preferred leader
 #   0x2c own clock id (6 B) · 0x34 the clock it follows · 0x3c grandmaster
-#   0x48 u16 PTP port state (4 listening, 6 leader, 9 follower)
+#   0x48 u16 PTP port state of the first port (4 listening, 6 leader, 9 follower)
 #   0x55 u8  PTP domain number (0 unless the device is told otherwise)
+#   0x6c u16 where the port list starts, counted from 0x18: u16 count, u16 ?,
+#            u16 first record (again from 0x18), u16 record size (16; an AVIO
+#            writes it byte-swapped). One record per PTP port:
+#              +2 u16 port id · +4 u8 PTP version (1 | 2) · +6 u8 network
+#              interface (1 primary, 2 secondary) · +12 u16 port state
+#            An AES67 device has a PTPv1 and a PTPv2 port per interface; with
+#            PTPv1 switched off its port reads "Disabled" while the clock stays
+#            locked over the PTPv2 port (capture of 2026-12-18, five devices).
+#            Field names cross-checked with netaudio (responses/clock.rs).
 # The states were read off an AVIO boot (noreach capture): 1/6 listening ->
 # 3/2 following, synchronising -> 3/3 locked two seconds later.
 CLOCK_STATUS: dict = {}      # device ip -> (time, parsed clock status)
@@ -950,11 +959,61 @@ def _clock_id(data: bytes, offset: int) -> str:
     return (six[:3] + b"\xff\xfe" + six[3:]).hex("-")
 
 
+def _clock_ports(data: bytes) -> list:
+    """The PTP ports of a clock status: [{"version", "interface", "state"}].
+    Empty when the message has no port list we can read."""
+    u16 = lambda o: int.from_bytes(data[o:o + 2], "big")
+    if len(data) < 0x6E:
+        return []
+    head = u16(0x6C) + 0x18
+    if head + 8 > len(data):
+        return []
+    count, first, size = u16(head), u16(head + 4) + 0x18, u16(head + 6)
+    if size not in (0x0010, 0x1000) or not 0 < count <= 16 or first + count * 16 > len(data):
+        return []
+    ports = []
+    for i in range(count):
+        rec = data[first + i * 16:first + i * 16 + 16]
+        if rec[4] in (1, 2):
+            ports.append({"version": rec[4], "interface": rec[6],
+                          "state": int.from_bytes(rec[12:14], "big")})
+    return ports
+
+
+def ptp_version_state(clock, version: int) -> str:
+    """What a device's PTPv1 or PTPv2 does, over all its interfaces, as a word:
+    'follower', 'leader', 'listening', 'off' (every port of that version is
+    disabled) — or '' when the device does not say."""
+    states = [p["state"] for p in (clock or {}).get("ports", ()) if p["version"] == version]
+    if not states:
+        return ""
+    for state, word in ((9, "follower"), (6, "leader")):
+        if state in states:
+            return word
+    live = [s for s in states if s != 3]
+    if not live:
+        return "off"
+    return PTP_PORT_STATES.get(live[0], "").lower()
+
+
+def clock_role(clock) -> str:
+    """The state of the port the clock runs on ("Follower", "Leader", ...):
+    the following port if there is one, else a leading one, else the first."""
+    if not clock:
+        return ""
+    states = [p["state"] for p in clock.get("ports", ())]
+    for state in (9, 6):
+        if state in states:
+            return PTP_PORT_STATES[state]
+    return PTP_PORT_STATES.get(clock["port_state"], "")
+
+
 def parse_clock_status(data: bytes):
     if (data[:2] != b"\xff\xff" or data[16:24] != _SETTINGS_MAGIC
             or data[26:28] != b"\x00\x20" or len(data) < 0x4A):
         return None
     return {
+        "ports": _clock_ports(data),
         "state": int.from_bytes(data[0x20:0x22], "big"),
         "servo": int.from_bytes(data[0x22:0x24], "big"),
         "preferred": bool(data[0x26]),

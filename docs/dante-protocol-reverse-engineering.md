@@ -414,8 +414,20 @@ Neutrik (240 B), AVIO (220/292 B) und QSC Core (220 B):
 | 0x22 u16 | Servo: 2 synchronisiert gerade, 3 gelockt, 6 laeuft nicht |
 | 0x26 u8 | Preferred Leader |
 | 0x2c / 0x34 / 0x3c | eigene Clock-ID / die Uhr, der es folgt / Grandmaster (je 6 B) |
-| 0x48 u16 | PTP-Portzustand (4 Listening, 6 Leader, 9 Follower) |
-| danach | 16-Byte-Records je PTP-Port (v1/v2, primaer/sekundaer, Zustand) und am Ende die drei IDs als EUI-64 |
+| 0x48 u16 | PTP-Portzustand des ersten Ports (3 Disabled, 4 Listening, 6 Leader, 9 Follower) |
+| 0x6c u16 | Zeiger auf die Portliste, gezaehlt ab 0x18: u16 Anzahl, u16 ?, u16 erster Record (wieder ab 0x18), u16 Recordgroesse (16; AVIO-artige Geraete schreiben sie byteverdreht als `1000`) |
+| Portliste | 16-Byte-Record je PTP-Port: +2 u16 Port-ID, +4 u8 PTP-Version (1/2), +6 u8 Interface (1 primaer, 2 sekundaer), +12 u16 Portzustand |
+| am Ende | die drei IDs als EUI-64 |
+
+Ein AES67-Geraet hat je Interface einen PTPv1- und einen PTPv2-Port. Ist PTPv1
+abgeschaltet, stehen seine Ports auf Disabled, waehrend 0x20/0x22 weiter
+`0003/0003` melden: die Uhr ist dann ueber den PTPv2-Port gelockt (Mitschnitt
+latepakets.pcapng, 2026-12-18: vier AES67-Geraete PTPv1 Disabled / PTPv2
+Follower, der QSC Core PTPv1 Leader / PTPv2 Follower). 0x20/0x22 sind also der
+Gesamtzustand der Geraeteuhr, unabhaengig von der PTP-Version. Feldnamen mit
+netaudio (`responses/clock.rs`) abgeglichen. Im Gateway:
+`dante.ptp_version_state` (follower / leader / listening / off je Version) und
+`dante.clock_role` (Zustand des Ports, ueber den die Uhr laeuft).
 
 Die Bedeutung von 0x20/0x22 stammt aus einem AVIO-Bootvorgang im Mitschnitt
 noreach.pcapng: `0001/0006` (Listening) -> `0003/0002` (Follower, synchronisiert
