@@ -65,7 +65,7 @@ local OPCODES = {
   [0x1003] = "Read device information",
   [0x1100] = "Read device settings",
   [0x1101] = "Write device setting",
-  [0x1102] = "Read which settings can be changed ?",
+  [0x1102] = "Unknown settings query 0x1102",
   [0x2000] = "Read TX channels",
   [0x2010] = "Read TX channel names",
   [0x2200] = "Read TX flow list",
@@ -105,7 +105,7 @@ local SETTINGS = {
   [0x8301] = { "Dante receive latency ?", "ns" },
   [0x8302] = { "Largest latency the device can do ?", "ns" },
   [0x8306] = { "Smallest latency the device can do ?", "ns" },
-  [0x8321] = { "AES67 latency ? (2 ms on every device seen)", "ns" },
+  [0x8321] = { "AES67 latency ? (2 ms unless changed; can be written with 0x1101)", "ns" },
 }
 
 local RX_STATUS = {
