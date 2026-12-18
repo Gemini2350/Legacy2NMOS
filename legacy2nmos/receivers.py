@@ -5,12 +5,13 @@ SDP (or transport_params) is translated into Dante control commands and sent
 to the device (the gateway always operates live).
 """
 
+import copy
 import threading
 import time
 from dataclasses import asdict
 
-from .dante_sdp import parse_aes67_sdp
-from .translate import ReceiverMap, translate, params_to_sdp
+from .dante_sdp import SdpParams, parse_aes67_sdp
+from .translate import ReceiverMap, translate
 
 
 # IS-05 transport parameter from the NMOS parameter register (ST 2110-10 /
@@ -207,6 +208,17 @@ class ReceiverManager:
             out.append(entry)
         return out
 
+    def clear_staged_link_offset(self, device_ip):
+        """Drop a staged ext_link_offset_delay from every receiver on this
+        device. Called after the latency was set another way (UI, default), so
+        an older staged value does not overwrite it at the next activation."""
+        with self.lock:
+            for nmos_id, rx in self.receivers.items():
+                if rx.dante_device_ip != device_ip:
+                    continue
+                for leg in self.state[nmos_id]["staged"].get("transport_params") or []:
+                    leg.pop(LINK_OFFSET, None)
+
     def _check_link_offset(self, rx, legs):
         """Refuse a staged link offset the device cannot be given (-> 400)."""
         for leg in legs or []:
@@ -240,10 +252,29 @@ class ReceiverManager:
             self._check_link_offset(rx, body["transport_params"])
         with self.lock:
             st = self.state[nmos_id]["staged"]
-            if body.get("transport_file"):
-                st["transport_file"] = body["transport_file"]
+            # IS-05: a PATCH merges into the staged parameters, it does not
+            # replace them. Per leg the order is: the values already staged,
+            # then the address/source/port from the SDP (only when this PATCH
+            # carries a transport_file), then the fields sent in the PATCH.
+            legs = [dict(leg or {}) for leg in (st.get("transport_params") or [{}])]
+            tf = body.get("transport_file")
+            if tf and tf.get("data"):
+                st["transport_file"] = dict(tf)
+                sdp = parse_aes67_sdp(tf["data"])
+                for leg in legs:
+                    leg["multicast_ip"] = sdp.multicast_ip
+                    leg["source_ip"] = sdp.source_ip or None
+                    leg["destination_port"] = sdp.port
+            elif tf is not None:
+                st["transport_file"] = dict(tf)
             if "transport_params" in body:
-                st["transport_params"] = body["transport_params"]
+                incoming = body["transport_params"] or []
+                while len(legs) < len(incoming):
+                    legs.append({})
+                for i, inleg in enumerate(incoming):
+                    if inleg:
+                        legs[i].update(inleg)
+            st["transport_params"] = legs
             if "sender_id" in body:
                 st["sender_id"] = body["sender_id"]
             if body.get("master_enable") is not None:
@@ -259,7 +290,7 @@ class ReceiverManager:
                 self.state[nmos_id]["summary"] = {"active": False, "source": "",
                                                   "sender_id": None}
                 self.state[nmos_id]["stream_health"] = "none"
-                self.state[nmos_id]["active"] = dict(st, master_enable=False)
+                self.state[nmos_id]["active"] = _snapshot(st, master_enable=False)
                 st["activation"] = {"mode": None, "requested_time": None,
                                     "activation_time": _now_ts()}
             self._notify_status(nmos_id)
@@ -287,9 +318,18 @@ class ReceiverManager:
                 all(s["ack"] for s in steps) if steps else None)
 
     def _activate(self, rx, st):
+        # Media parameters (channels, sample rate, ptime, payload type) come
+        # from the SDP; the address, source and port come from the staged
+        # transport_params, which the merge keeps in step with the SDP.
         sdp_text = (st.get("transport_file") or {}).get("data") or ""
-        sdp = parse_aes67_sdp(sdp_text) if sdp_text \
-            else params_to_sdp(st.get("transport_params"), rx.channels)
+        sdp = parse_aes67_sdp(sdp_text) if sdp_text else SdpParams(channels=rx.channels)
+        leg = (st.get("transport_params") or [{}])[0] or {}
+        if leg.get("multicast_ip"):
+            sdp.multicast_ip = leg["multicast_ip"]
+        if "source_ip" in leg:
+            sdp.source_ip = leg.get("source_ip") or ""
+        if leg.get("destination_port"):
+            sdp.port = int(leg["destination_port"])
         self.log(f"IS-05 activate {rx.label}: {sdp.source_ip} -> "
                  f"{sdp.multicast_ip}:{sdp.port} ({sdp.channels}ch)")
         # The Dante device only receives an AES67 multicast whose prefix matches
@@ -307,7 +347,7 @@ class ReceiverManager:
             state["last_result"] = steps
             state["last_ack"] = all(acks) if acks else None
             state["last_activation"] = time.time()
-            state["active"] = dict(st, master_enable=True)
+            state["active"] = _snapshot(st, master_enable=True)
             state["link_offset_us"] = running_us
             state["summary"] = {
                 "active": True,
@@ -613,6 +653,15 @@ class ReceiverManager:
                 "unanswered": [{"ip": ip, "reason": why}
                                for ip, why in sorted(self.unanswered.items())],
             }
+
+
+def _snapshot(st, **over):
+    """A deep copy of a staged/active state with some top-level fields set, so
+    /staged and /active never share their transport_params leg objects (staging
+    one must not change the other)."""
+    snap = copy.deepcopy(st)
+    snap.update(over)
+    return snap
 
 
 def _now_ts():
