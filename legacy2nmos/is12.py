@@ -18,6 +18,10 @@ Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
   receiver's RX flow, one NcCounter per network interface. The device's count
   only goes up, so a reset remembers it and the method reports the difference.
   GetLostPacketCounters (4m1) is empty: Dante devices report no lost packets.
+- Status messages (BCP-008 "status messages"): a status that returns to
+  Healthy from PartiallyHealthy / Unhealthy keeps what was wrong as
+  "Previously: <message>"; a reset sets every message to null, and it stays
+  null until that status changes again. No message is null, never "".
 - Domain properties are notified BEFORE overallStatus (3p1) so clients that
   compare full state never lag a transition behind.
 - NcSenderMonitor is classId [1,2,2,2] with the same property layout; only
@@ -202,7 +206,7 @@ class Monitor:
                       "resource": {"resourceType": kind, "id": nmos_id}}],
             (1, 8): None,
             (2, 1): True,                      # NcWorker.enabled
-            (3, 1): INACTIVE, (3, 2): "",      # overallStatus / message
+            (3, 1): INACTIVE, (3, 2): None,    # overallStatus / message
             (3, 3): DEFAULT_REPORTING_DELAY,   # statusReportingDelay (s)
             (4, 10): None,                     # synchronizationSourceId
             (4, 14): True,                     # autoResetCountersAndMessages
@@ -216,9 +220,15 @@ class Monitor:
         # late_packet_paths), and what every path stood at when last reset
         self.late_source = None
         self._late_base = {}
+        # status messages, per domain and for "overall": the message of the
+        # last non-healthy state, the "Previously: ..." kept after a recovery,
+        # and whether a reset silenced the message until the status changes
+        self._problem = {}
+        self._previously = {}
+        self._quiet = set()
         for status_id, msg_id, counter_id in DOMAIN_PROPS.values():
             self.props[status_id] = INACTIVE
-            self.props[msg_id] = ""
+            self.props[msg_id] = None
             self.props[counter_id] = 0
         self.props[DOMAIN_PROPS["link"][0]] = LINK_ALL_UP
         self.props[DOMAIN_PROPS["sync"][0]] = SYNC_NOT_USED
@@ -248,7 +258,9 @@ class Monitor:
             self._settle_until = self._activation + delay
             self._better_since = {}
             if self.props[(4, 14)]:
-                changes += self.reset_counters()
+                # the messages published right after belong to the new
+                # connection, so nothing is silenced here
+                changes += self.reset_counters(quiet=False)
         settling = active and now < self._settle_until
         next_check = self._settle_until if settling else None
 
@@ -284,16 +296,18 @@ class Monitor:
                 if old and value > old:
                     self.props[counter_id] += 1
                     changes.append((counter_id, self.props[counter_id]))
+            reported[domain] = (value, msg)
+            msg = self._message(domain, old, value, msg)
             if msg != self.props[msg_id]:
                 self.props[msg_id] = msg
                 changes.append((msg_id, msg))
-            reported[domain] = (value, msg)
         self.next_check = next_check
         source = _sync_source(rx_state)
         if source != self.props[(4, 10)]:
             self.props[(4, 10)] = source
             changes.append(((4, 10), source))
         value, msg = _overall(reported)
+        msg = self._message("overall", self.props[(3, 1)], value, msg)
         if msg != self.props[(3, 2)]:
             self.props[(3, 2)] = msg
             changes.append(((3, 2), msg))
@@ -301,6 +315,29 @@ class Monitor:
             self.props[(3, 1)] = value
             changes.append(((3, 1), value))   # overall status LAST
         return changes
+
+    def _message(self, key, old, value, msg):
+        """The status message to publish for a domain (or "overall") that was
+        at `old`, is at `value` and would say `msg` by itself:
+        - back to Healthy from PartiallyHealthy / Unhealthy: what was wrong
+          stays as "Previously: ..." (BCP-008 recommends it) until the next
+          reset or the next problem;
+        - after a reset: null, until the status changes."""
+        if value != old:
+            self._quiet.discard(key)
+            if value == HEALTHY and old > HEALTHY and self._problem.get(key):
+                self._previously[key] = "Previously: " + self._problem[key]
+            elif value != HEALTHY:
+                self._previously.pop(key, None)
+            if value <= HEALTHY:
+                self._problem.pop(key, None)
+        if value > HEALTHY and msg:
+            self._problem[key] = msg
+        if key in self._quiet:
+            return None
+        if value == HEALTHY and key in self._previously:
+            return self._previously[key]
+        return msg or None
 
     def _late_paths(self):
         if self.late_source is None:
@@ -323,15 +360,24 @@ class Monitor:
             out.append({"name": name, "value": value, "description": description})
         return out
 
-    def reset_counters(self):
+    def reset_counters(self, quiet=True):
         changes = []
         for _, msg_id, counter_id in DOMAIN_PROPS.values():
             if self.props[counter_id]:
                 self.props[counter_id] = 0
                 changes.append((counter_id, 0))
-            if self.props[msg_id]:
-                self.props[msg_id] = ""
-                changes.append((msg_id, ""))
+        # every status message goes to null (BCP-008: "resetting status message
+        # properties is achieved by assigning a value of null"); a kept
+        # "Previously: ..." is dropped. After ResetCountersAndMessages (quiet)
+        # a message stays null until its status changes.
+        for key, msg_id in [(d, ids[1]) for d, ids in DOMAIN_PROPS.items()] + [("overall", (3, 2))]:
+            if self.props[msg_id] is not None:
+                self.props[msg_id] = None
+                changes.append((msg_id, None))
+            if quiet:
+                self._quiet.add(key)
+            self._previously.pop(key, None)
+            self._problem.pop(key, None)
         # The device cannot zero its late packet count: count from here on.
         # Every path of the device is remembered, not just this receiver's —
         # right after a take the gateway does not know the new RX flow yet.
@@ -594,7 +640,7 @@ class Is12Server:
             for mon in self.monitors.values():
                 if mon.oid == oid:
                     return mon.props.get(key, KeyError)
-        return None  # unknown oid
+        return LookupError  # unknown oid (None is a value: a null property)
 
     # ------------------------------------------------------------ commands
 
@@ -617,7 +663,7 @@ class Is12Server:
         if (level, index) == (1, 1):
             pid = args.get("id") or {}
             value = self._get_property(oid, pid.get("level"), pid.get("index"), scope)
-            if value is None:
+            if value is LookupError:
                 return result(404, error="unknown oid")
             if value is KeyError:
                 return result(502, error="property not implemented")
