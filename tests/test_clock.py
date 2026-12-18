@@ -385,6 +385,10 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         assert sub[:2] == H("1200") and sub[6:8] == H("3010") and b"AVIO" in sub
         port = int.from_bytes(sub[-22:-20], "big")
         assert sub[-24:-22] == H("0002") and sub[-16:-12] == socket.inet_aton("127.0.0.1")
+        # the heartbeat channel (late packet counts) is subscribed to alongside
+        beat, _ = control.recvfrom(200)
+        assert beat[6:8] == H("3010") and beat[-24:-22] == H("0008")
+        assert int.from_bytes(beat[-22:-20], "big") == port
         probes = sorted(settings.recvfrom(200)[0][26:28].hex() for _ in range(3))
         assert probes == ["0021", "00c1", "1006"]      # clock, model (once), AES67
         control.sendto(sub, ("127.0.0.1", port))               # the 0x1200 answer: ignored
@@ -393,7 +397,17 @@ def test_status_channel_subscribes_and_hands_packets_on(monkeypatch):
         while not got and time.time() < end:
             time.sleep(0.05)
         assert got == [("127.0.0.1", LOCKED_AVIO)] and ch.delivers("127.0.0.1")
+        # a heartbeat on the same port: its late packet counts are kept, it is
+        # not handed on as a status message
+        from test_late_packets import HB_GLENSOUND_FIRST
+        dante.LATE_PACKETS.clear()
+        settings.sendto(HB_GLENSOUND_FIRST, ("127.0.0.1", port))
+        end = time.time() + 2
+        while "127.0.0.1" not in dante.LATE_PACKETS and time.time() < end:
+            time.sleep(0.05)
+        assert dante.late_packets("127.0.0.1") == {0: 777, 1: 0} and len(got) == 1
     finally:
+        dante.LATE_PACKETS.clear()
         ch.stop()
         control.close()
         settings.close()

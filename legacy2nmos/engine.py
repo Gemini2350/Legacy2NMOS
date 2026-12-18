@@ -2226,8 +2226,8 @@ class Engine:
         """Listen to the heartbeats Dante devices multicast every second
         (224.0.0.233:8708) for their late packet counts — what Dante Controller
         shows as "late packets", here the BCP-008 late packet counters. Only
-        listens; the group is link-local, so devices in another subnet are not
-        heard."""
+        listens; the group is link-local, devices in another subnet deliver the
+        same heartbeats over the unicast subscription (status.StatusChannel)."""
         from . import dante
         group, port = dante.HEARTBEAT_GROUP, dante.HEARTBEAT_PORT
         try:

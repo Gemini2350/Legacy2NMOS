@@ -508,8 +508,14 @@ Im Gateway: `dante.parse_late_packets`, `dante.parse_rx_flows`,
 ein NcCounter je Interface ("primary" / "secondary"). Reset
 (`ResetCountersAndMessages`, auch automatisch bei einer neuen Aktivierung) merkt
 sich den Geraetestand und meldet die Differenz. `GetLostPacketCounters` (4m1)
-bleibt leer. Die Heartbeat-Gruppe ist link-lokal: Geraete in einem anderen
-Subnetz liefern keine Zaehler.
+bleibt leer.
+
+Die Heartbeat-Gruppe ist link-lokal. Ueber Subnetzgrenzen kommen dieselben
+Heartbeats per Unicast, wenn man im Abo-Befehl 0x3010 (UDP 8800, siehe
+Status-Kanal) Kanal 8 statt 2 bestellt — gefunden durch Ausprobieren der Kanaele
+3-8 an einem AVIO USB-C (2026-12-18), bestaetigt ueber eine Subnetzgrenze an
+Glensound Divine, Neutrik NA2 und QSC Core. Status (2) und Heartbeat (8) lassen
+sich auf denselben Port bestellen; `status.StatusChannel` erneuert beide.
 
 ## TX-Flows kommen vom Geraet, nicht aus SAP (2026-12-07)
 

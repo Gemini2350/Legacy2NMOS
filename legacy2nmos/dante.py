@@ -919,6 +919,8 @@ def parse_rx_flows(resp):
 # device has no reset, Dante Controller's Clear zeroes its own display — and
 # starts at 0 after a reboot (capture latepakets.pcapng, 2026-12-18: 777 -> 797
 # in 30 s on a Glensound). Record 0x8003 is the measured latency, same shape.
+# The group is link-local; a gateway in another subnet gets the same heartbeats
+# by unicast when it subscribes to channel 8 (see build_subscription).
 # Path index = interface * flow slots + (RX flow number - 1), as netaudio
 # resolves it (heartbeat_connection_health.rs). Seen on AVIO and Glensound
 # Divine (2 paths), QSC Core (4) and Neutrik NA2 (16); devices alternate
@@ -1356,6 +1358,11 @@ CHANNEL_METERING = 1        # levels, every 100 ms
 CHANNEL_STATUS = 2          # everything the device otherwise multicasts to
                             # 224.0.0.231:8702: clock status, AES67 state,
                             # change notifications
+CHANNEL_HEARTBEAT = 8       # the heartbeats it otherwise multicasts to
+                            # 224.0.0.233:8708, with the late packet counts.
+                            # Found by trying channels 3-8 on an AVIO USB-C
+                            # (2026-12-18); delivers into another subnet on
+                            # AVIO, Glensound Divine, Neutrik NA2 and QSC Core.
 
 
 def build_metering(device_name: str, local_ip: str, port: int, mac: bytes,
@@ -1369,7 +1376,8 @@ def build_subscription(device_name: str, local_ip: str, port: int, mac: bytes,
                        enable: bool = True) -> bytes:
     """Ask a device (control port 8800) to send one of its channels to
     local_ip:port by unicast. The word after the record offset selects the
-    channel: 1 = metering (what Dante Controller sends), 2 = status.
+    channel: 1 = metering (what Dante Controller sends), 2 = status,
+    8 = heartbeat.
     Measured 2026-12-07 on Neutrik NA2, AVIO USB-C, AVIO analog out and QSC
     Core: with channel 2 the device sends its status messages to that address
     as well — also into another subnet — and keeps doing so for 15-45 s

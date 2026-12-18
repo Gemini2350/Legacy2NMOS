@@ -657,8 +657,8 @@ class ReceiverManager:
          [(name, description, [path indexes])] — the receiver's own paths, one
          entry per network interface).
         The second part is empty when no RX flow of the device carries this
-        receiver's channels; both are empty when the device reports no counts
-        or its heartbeat does not reach us (another subnet).
+        receiver's channels; both are empty while no heartbeat of the device
+        has reached us.
 
         Takes no lock: the BCP-008 monitors call this while holding theirs."""
         from . import dante

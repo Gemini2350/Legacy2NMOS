@@ -85,8 +85,8 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   status is fed from the Dante command ACKs, so NMOS controllers can see whether a
   patch actually reached the device. `GetLatePacketCounters` reports the late packets
   the Dante device counts for the receiver's flow (what Dante Controller shows as
-  "late packets"); `ResetCountersAndMessages` counts from zero again. Devices in
-  another subnet are not heard (the counts arrive by link-local multicast).
+  "late packets"); `ResetCountersAndMessages` counts from zero again. The counts
+  are subscribed to by unicast, so this also works for devices in another subnet.
 - Dante device inventory in the UI (own mDNS discovery + direct device queries; no Dante library needed)
 
 ## Run from source
