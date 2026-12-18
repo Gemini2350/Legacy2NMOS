@@ -127,6 +127,7 @@ def test_sender_monitor_methods(setup):
     assert call(sender, 3)["status"] == 501
     receiver.props[(4, 6)] = 2
     assert call(receiver, 3)["status"] == 200 and receiver.props[(4, 6)] == 0  # reset is 4m3
-    assert call(receiver, 2)["status"] == 501
+    assert call(receiver, 1) == {"status": 200, "value": []}   # GetLostPacketCounters
+    assert call(receiver, 2) == {"status": 200, "value": []}   # GetLatePacketCounters
     assert server._handle_command({"handle": 1, "oid": 999,
                                    "methodId": {"level": 4, "index": 2}})["result"]["status"] == 404

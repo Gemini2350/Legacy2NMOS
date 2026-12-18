@@ -14,6 +14,10 @@ Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
 - NcBlock.members is 2p1; NcObject 1p6 userLabel, 1p7 touchpoints.
 - Receiver monitor domains 4p1/4p4/4p7/4p11 (+ messages, + transition
   counters 4p3/4p6/4p9/4p13); ResetCountersAndMessages is 4m3.
+- GetLatePacketCounters (4m2) reports what the Dante device counts for the
+  receiver's RX flow, one NcCounter per network interface. The device's count
+  only goes up, so a reset remembers it and the method reports the difference.
+  GetLostPacketCounters (4m1) is empty: Dante devices report no lost packets.
 - Domain properties are notified BEFORE overallStatus (3p1) so clients that
   compare full state never lag a transition behind.
 - NcSenderMonitor is classId [1,2,2,2] with the same property layout; only
@@ -207,6 +211,11 @@ class Monitor:
         self._settle_until = 0     # end of the reporting delay after an activation
         self._better_since = {}    # domain -> (healthier value, since when)
         self.next_check = None     # when update() has to run again by itself
+        # late packets: a function giving the device's count per receive path
+        # and which paths are this receiver's (ReceiverManager.
+        # late_packet_paths), and what every path stood at when last reset
+        self.late_source = None
+        self._late_base = {}
         for status_id, msg_id, counter_id in DOMAIN_PROPS.values():
             self.props[status_id] = INACTIVE
             self.props[msg_id] = ""
@@ -293,6 +302,27 @@ class Monitor:
             changes.append(((3, 1), value))   # overall status LAST
         return changes
 
+    def _late_paths(self):
+        if self.late_source is None:
+            return {}, []
+        try:
+            return self.late_source()
+        except Exception:  # noqa: BLE001 — a counter must never break the monitor
+            return {}, []
+
+    def late_packet_counters(self):
+        """GetLatePacketCounters: NcCounter list, counted from the last reset."""
+        paths, groups = self._late_paths()
+        out = []
+        for name, description, indexes in groups:
+            value = 0
+            for index in indexes:
+                if paths[index] < self._late_base.get(index, 0):
+                    self._late_base[index] = 0      # the device started over
+                value += paths[index] - self._late_base.get(index, 0)
+            out.append({"name": name, "value": value, "description": description})
+        return out
+
     def reset_counters(self):
         changes = []
         for _, msg_id, counter_id in DOMAIN_PROPS.values():
@@ -302,6 +332,10 @@ class Monitor:
             if self.props[msg_id]:
                 self.props[msg_id] = ""
                 changes.append((msg_id, ""))
+        # The device cannot zero its late packet count: count from here on.
+        # Every path of the device is remembered, not just this receiver's —
+        # right after a take the gateway does not know the new RX flow yet.
+        self._late_base = dict(self._late_paths()[0])
         return changes
 
     def descriptor(self):
@@ -388,8 +422,10 @@ class Is12Server:
             added_or_removed = False
             for nmos_id, rx in current.items():
                 if nmos_id not in self.monitors:
-                    self.monitors[nmos_id] = Monitor(self._next_oid, nmos_id,
-                                                     rx.label)
+                    mon = self.monitors[nmos_id] = Monitor(self._next_oid, nmos_id,
+                                                           rx.label)
+                    mon.late_source = (lambda rid=nmos_id:
+                                       self.engine.receivers.late_packet_paths(rid))
                     self._next_oid += 1
                     added_or_removed = True
             for nmos_id, mon in list(self.monitors.items()):
@@ -621,17 +657,20 @@ class Is12Server:
         if (level, index) == (2, 1) and oid == 1:
             return result(OK, self._root_members(scope))
 
-        # ResetCountersAndMessages: 4m3 on a receiver monitor, 4m2 on a sender
-        # monitor (which has one Get method less). 4m1 on a sender monitor is
-        # GetTransmissionErrorCounters — the gateway counts none.
+        # Receiver monitor: 4m1 GetLostPacketCounters (Dante devices report
+        # none), 4m2 GetLatePacketCounters, 4m3 ResetCountersAndMessages.
+        # Sender monitor, one Get method less: 4m1
+        # GetTransmissionErrorCounters (the gateway counts none), 4m2 reset.
         if level == 4 and index in (1, 2, 3):
             with self.lock:
                 mon = next((m for m in self.monitors.values() if m.oid == oid),
                            None)
                 if mon is None:
                     return result(404, error="unknown oid")
-                if mon.kind == "sender" and index == 1:
+                if index == 1:
                     return result(OK, [])
+                if mon.kind == "receiver" and index == 2:
+                    return result(OK, mon.late_packet_counters())
                 reset = 2 if mon.kind == "sender" else 3
                 if index != reset:
                     return result(501, error="method not implemented")
