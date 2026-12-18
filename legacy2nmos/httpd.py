@@ -32,6 +32,22 @@ def make_server(engine, config):
 
         # ---- helpers ----
 
+        def is_nmos(self):
+            """An NMOS API path (Node, Connection, Annotation) or a transport
+            file — as opposed to the gateway's own UI and /api."""
+            path = self.path.split("?")[0]
+            return path.startswith(("/x-nmos", "/x-manifest/"))
+
+        def end_headers(self):
+            # NMOS APIs must carry CORS headers on every response: a browser
+            # controller (nmos-js, served by the registry) reads this API from
+            # another origin and is refused without them. The gateway's own
+            # /api stays same-origin only.
+            if self.is_nmos():
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "Content-Length, Location")
+            super().end_headers()
+
         def send_json(self, data, status=200):
             body = json.dumps(data).encode()
             self.send_response(status)
@@ -347,10 +363,27 @@ def make_server(engine, config):
             if path.startswith(self.ANNOTATION) and self.annotation_target(path):
                 self.send_response(200)
                 self.send_header("Allow", "GET, PATCH, OPTIONS")
+                self.cors_preflight()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.is_nmos():
+                # CORS pre-flight of a browser controller, e.g. before its
+                # PATCH to .../staged
+                self.send_response(200)
+                self.cors_preflight()
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             return self.send_json({"error": "not found"}, 404)
+
+        def cors_preflight(self):
+            self.send_header("Access-Control-Allow-Methods",
+                             "GET, PUT, POST, PATCH, HEAD, OPTIONS, DELETE")
+            self.send_header("Access-Control-Allow-Headers",
+                             self.headers.get("Access-Control-Request-Headers")
+                             or "Content-Type, Accept")
+            self.send_header("Access-Control-Max-Age", "3600")
 
         def do_PATCH(self):
             path = self.path.split("?")[0].rstrip("/")
@@ -406,6 +439,16 @@ def make_server(engine, config):
             if path == "/x-nmos/node/v1.3/receivers":
                 return self.send_json(res["receivers"])
 
+            # the base of the Connection API, down from the href in a device's
+            # controls. Bulk operation is not implemented and so not listed.
+            if path == "/x-nmos":
+                return self.send_json(["node/", "connection/", "annotation/"])
+            if path == "/x-nmos/node":
+                return self.send_json(["v1.3/"])
+            if path == "/x-nmos/connection":
+                return self.send_json(["v1.1/"])
+            if path == "/x-nmos/connection/v1.1":
+                return self.send_json(["single/"])
             if path == "/x-nmos/connection/v1.1/single":
                 return self.send_json(["senders/", "receivers/"])
             if path == "/x-nmos/connection/v1.1/single/senders":
