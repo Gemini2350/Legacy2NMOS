@@ -8,6 +8,11 @@
 -- marks a reading that fits every capture we have but is not proven; bytes
 -- nobody has explained yet are shown as "not decoded".
 --
+-- Command and setting names that we did not confirm from our own captures are
+-- taken from the open-source netaudio project
+-- (github.com/chris-ritsen/network-audio-controller), which documents the ARC
+-- opcodes, result codes, protocol families and setting identifiers.
+--
 -- Install: copy this file into the folder Wireshark lists under
 --   Help > About Wireshark > Folders > "Personal Lua Plugins"
 -- and restart Wireshark (or press Ctrl+Shift+L / Cmd+Shift+L).
@@ -45,46 +50,73 @@ end
 -- ---------------------------------------------------------------------------
 -- ARC (UDP 4440)
 -- ---------------------------------------------------------------------------
+-- Protocol families. The common/classic ones we confirmed from captures; the
+-- 2729/280c/280f variants and CMC are named after the open-source netaudio
+-- project (github.com/chris-ritsen/network-audio-controller), which documents
+-- the ARC protocol identifiers.
 local VARIANTS = {
-  [0x27ff] = "basic commands",
-  [0x2801] = "classic flow commands",
-  [0x2809] = "newer commands (AES67)",
+  [0x27ff] = "ARC basic commands",
+  [0x2729] = "ARC (netaudio: Arc2729)",
+  [0x2801] = "ARC classic flow commands",
+  [0x2809] = "ARC newer commands (AES67)",
+  [0x280c] = "ARC (netaudio: Arc280C)",
+  [0x280f] = "ARC (netaudio: Arc280F)",
+  [0x1200] = "CMC (control & monitoring)",
 }
 
+-- Result codes (netaudio NetaudioResultCode)
 local STATUS = {
   [0x0000] = "request",
   [0x0001] = "OK",
-  [0x0030] = "refused: the device does not take this command",
+  [0x0022] = "error (request too short / rejected)",
+  [0x0030] = "refused: frontend unavailable (device does not take this command)",
+  [0x8112] = "OK (more pages follow)",
 }
 
--- name of the command, as a request
+-- Command names. Those not confirmed from our own captures are taken from the
+-- open-source netaudio project's opcode table.
 local OPCODES = {
   [0x1000] = "Read channel counts",
-  [0x1001] = "Set device name",
+  [0x1001] = "Set device name / CMC register",
   [0x1002] = "Read device name",
   [0x1003] = "Read device information",
   [0x1100] = "Read device settings",
   [0x1101] = "Write device setting",
-  [0x1102] = "Unknown settings query 0x1102",
+  [0x1102] = "Read property directory",
+  [0x1f01] = "Store current configuration",
   [0x2000] = "Read TX channels",
   [0x2010] = "Read TX channel names",
+  [0x2011] = "Unknown TX command 0x2011",
+  [0x2013] = "Set TX channel name",
+  [0x2032] = "Query transmit channel capabilities",
   [0x2200] = "Read TX flow list",
   [0x2201] = "Create multicast TX flow (classic)",
   [0x2202] = "Delete TX flow",
-  [0x2204] = "Read SDP of a TX flow",
-  [0x2320] = "Unknown TX query 0x2320",
-  [0x2400] = "Read TX channels (newer form)",
+  [0x2204] = "Read SDP / TX flow labels",
+  [0x2320] = "Query transmit availability",
+  [0x2400] = "Query TX channel status (AES67)",
+  [0x2438] = "Reconcile TX channel names (AES67)",
   [0x2600] = "Read AES67 TX flows",
   [0x2601] = "Create AES67 TX flow",
-  [0x2602] = "Unknown AES67 TX command 0x2602",
+  [0x2602] = "Delete AES67 TX flow",
   [0x3000] = "Read RX channels",
-  [0x3010] = "Subscribe RX channel (Dante native)",
+  [0x3001] = "Set RX channel name",
+  [0x3004] = "Unknown RX query 0x3004 (device returns 32 B)",
+  [0x3010] = "Subscribe RX channel / CMC metering",
   [0x3014] = "Remove subscription",
-  [0x3201] = "Receive a channel of an AES67 stream",
-  [0x3300] = "Unknown RX query 0x3300",
-  [0x3400] = "Read RX channels (newer form)",
-  [0x3410] = "Prepare / clear RX channel",
-  [0x3600] = "Read AES67 RX subscriptions",
+  [0x3018] = "Unknown RX command 0x3018",
+  [0x301c] = "Unknown RX command 0x301c",
+  [0x3200] = "Query receiver flows",
+  [0x3201] = "Receive a channel of an AES67 stream (external RX subscription)",
+  [0x3202] = "Unknown AES67 RX command 0x3202",
+  [0x3210] = "Unknown AES67 RX command 0x3210",
+  [0x3211] = "Unknown AES67 RX command 0x3211",
+  [0x3300] = "Query receiver port ranges",
+  [0x3320] = "Query receive availability",
+  [0x3400] = "Query RX channel status (AES67)",
+  [0x3401] = "Set RX channel name (AES67)",
+  [0x3410] = "Prepare / clear RX channel (modern ARC subscription)",
+  [0x3600] = "Query AES67 RX flow status",
 }
 
 -- settings of commands 0x1100 / 0x1101: code -> { label, kind [, values] }
@@ -95,16 +127,20 @@ local AES67_MODE = {
   [1] = "off (or not offered)",
   [3] = "on",
 }
+-- Setting codes. Names confirmed against the netaudio project's
+-- DEVICE_SETTINGS_INFO_* and native_audio property identifiers.
 local SETTINGS = {
   [0x8020] = { "Sample rate", "hz" },
+  [0x8021] = { "Clock domain (PTPv1 subdomain, 16-byte name e.g. _DFLT)", "bytes" },
   [0x8060] = { "AES67 multicast prefix", "prefix" },
   [0x0063] = { "AES67 mode", "enum", AES67_MODE },
   [0x0222] = { "AES67 RTP port ?", "dec" },
-  [0x8204] = { "Latency value ? (1 ms on every device seen)", "ns" },
-  [0x8205] = { "Dante receive latency ?", "ns" },
-  [0x8301] = { "Dante receive latency ?", "ns" },
+  [0x8204] = { "Default latency (TX flow latency)", "ns" },
+  [0x8205] = { "Configured / unicast latency", "ns" },
+  [0x8301] = { "Active / receive latency", "ns" },
   [0x8302] = { "Largest latency the device can do", "ns" },
-  [0x8306] = { "Smallest latency the device can do ?", "ns" },
+  [0x8304] = { "Pre-3 compatibility", "dec" },
+  [0x8306] = { "Smallest latency the device can do", "ns" },
   [0x8321] = { "AES67 receive latency (2 ms unless changed; written with 0x1101)", "ns" },
 }
 
@@ -493,11 +529,14 @@ local CM_KIND = { [0xffff] = "message", [0xfffe] = "heartbeat" }
 local CM_TYPE = {
   [0x0020] = "Clock status",
   [0x0021] = "Clock settings",
-  [0x0090] = "Reboot",
+  [0x0077] = "Clear configuration",
+  [0x0090] = "Reboot / factory reset",
   [0x00c0] = "Manufacturer and model",
   [0x00c1] = "Ask for manufacturer and model",
   [0x1006] = "AES67 mode",
   [0x1007] = "AES67 mode status",
+  [0x1009] = "AES67 clock inventory (read-only list of clock IDs)",
+  [0x100a] = "Gain",
 }
 local CLOCK_STATE = { [0] = "none", [1] = "listening", [2] = "leader on its own", [3] = "following" }
 local SERVO = { [2] = "synchronising", [3] = "locked", [6] = "not running" }
