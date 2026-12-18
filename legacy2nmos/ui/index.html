@@ -282,6 +282,12 @@
         value is changed. Empty = leave the devices alone)</small>
       <input type="text" id="cfg-default-latency" inputmode="decimal" placeholder="empty = off, e.g. 2">
     </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-disable-ptpv1">
+      Disable PTPv1 on every AES67 device <small>(⚠️ switches the Dante-native clock OFF on all
+        AES67 devices — only for a pure AES67/ST-2110 island where PTPv2 is the clock.
+        Devices clocking a Dante network would lose sync. PTPv2 stays on.)</small>
+    </label>
     <label>NMOS Registration API URL <small>(manual override — leave empty to use auto-discovery)</small>
       <input type="text" id="cfg-registrar" placeholder="empty = auto-discover via DNS-SD">
     </label>
