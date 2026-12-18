@@ -103,9 +103,9 @@ local SETTINGS = {
   [0x8204] = { "Latency value ? (1 ms on every device seen)", "ns" },
   [0x8205] = { "Dante receive latency ?", "ns" },
   [0x8301] = { "Dante receive latency ?", "ns" },
-  [0x8302] = { "Largest latency the device can do ?", "ns" },
+  [0x8302] = { "Largest latency the device can do", "ns" },
   [0x8306] = { "Smallest latency the device can do ?", "ns" },
-  [0x8321] = { "AES67 latency ? (2 ms unless changed; can be written with 0x1101)", "ns" },
+  [0x8321] = { "AES67 receive latency (2 ms unless changed; written with 0x1101)", "ns" },
 }
 
 local RX_STATUS = {

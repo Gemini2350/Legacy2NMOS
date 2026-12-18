@@ -165,10 +165,16 @@ ueber die Position vom Ende gelesen, abgesichert ueber die Schlussbytes
 `1e8480`. Das ist aber der Wert von Code `0x8321` (2 000 000 ns) und laesst
 sich aendern — bei einem Geraet mit 3 ms wurde der Prefix nicht gefunden.
 
-**Code `0x8321` (2026-12-18, AVIO):** bei allen gesehenen Geraeten 2 ms.
-Schreiben mit `0x1101` wird angenommen und zurueckgelesen:
-`2809 0014 <txid> 1101 0000 0101 8321 0010 002dc6c0` (3 000 000 ns). Passt zur
-AES67-Empfangslatenz (Werkswert 2 ms); am Ton gemessen ist das nicht.
+**Code `0x8321` = AES67-Empfangslatenz (2026-12-18, AVIO):** ab Werk 2 ms.
+Schreiben mit `0x1101`: `2809 0014 <txid> 1101 0000 0101 8321 0010 002dc6c0`
+(3 000 000 ns). Dante Controller zeigt danach 3 ms an. Der Wert gilt fuer
+Streams, die danach verbunden werden; ein laufender Stream behaelt seinen.
+
+Obergrenze ist Code `0x8302` (bei diesem AVIO 10 979 167 ns): genau dieser
+Wert wird angenommen, alles darueber (10 979 168 ns, 11, 20, 100 ms) setzt das
+Geraet auf die Grenze. Die Antwort meldet trotzdem OK und traegt den
+tatsaechlich gesetzten Wert, ist also kein blosses Echo. Die Untergrenze ist
+nicht geprueft.
 
 Builder/Parser: `dante.build_set_aes67_prefix`, `read_aes67_prefix`,
 `set_aes67_prefix`, `parse_aes67_prefix`. Schreiben geht direkt aufs Geraet (immer live).
