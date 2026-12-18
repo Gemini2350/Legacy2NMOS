@@ -7,6 +7,10 @@ messages by unicast to whoever subscribes to its status channel on the control
 port (see dante.build_subscription); the subscription lasts 15-45 s, so it is
 renewed every few seconds.
 
+The same goes for the heartbeats on 224.0.0.233:8708, which carry the late
+packet counts: they are subscribed to alongside (channel 8) and arrive on the
+same socket.
+
 This is what makes clock status, AES67 state and change notifications work
 across subnets. Devices in our own subnet are subscribed too: their messages
 then arrive twice (multicast and unicast), which is harmless, and the gateway
@@ -79,10 +83,12 @@ class StatusChannel:
             try:
                 self._seq = (self._seq + 1) & 0xFFFF
                 mac = dante.host_mac(ip)
-                self._sock.sendto(
-                    dante.build_subscription(name, dante.local_ip_for(ip), port, mac,
-                                             self._seq, dante.CHANNEL_STATUS),
-                    (ip, dante.METERING_PORT))
+                for channel in (dante.CHANNEL_STATUS, dante.CHANNEL_HEARTBEAT):
+                    self._seq = (self._seq + 1) & 0xFFFF
+                    self._sock.sendto(
+                        dante.build_subscription(name, dante.local_ip_for(ip), port, mac,
+                                                 self._seq, channel),
+                        (ip, dante.METERING_PORT))
                 asked.append((ip, mac))
             except (OSError, ValueError):
                 continue
@@ -111,6 +117,9 @@ class StatusChannel:
                 continue
             except OSError:
                 break
+            if data[:2] == b"\xff\xfe":      # heartbeat: late packet counts
+                dante.note_heartbeat(ip, data)
+                continue
             if data[:2] != b"\xff\xff":      # 0x1200: the subscription's own answer
                 continue
             if ip not in self._heard:
