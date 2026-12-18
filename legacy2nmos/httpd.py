@@ -134,6 +134,16 @@ def make_server(engine, config):
                                "device_scan_interval", "registry_recheck_interval",
                                "sap_enabled", "dante_enabled",
                                "auto_rx", "auto_tx", "auto_aes67", "dns_discovery")
+                    if "default_aes67_latency_us" in body:
+                        try:
+                            latency = int(body["default_aes67_latency_us"] or 0)
+                        except (TypeError, ValueError):
+                            latency = -1
+                        if not 0 <= latency <= 4_000_000:
+                            return self.send_json({"ok": False, "error":
+                                                   "Default AES67 latency must be empty (off) "
+                                                   "or a positive number."}, 400)
+                        config["default_aes67_latency_us"] = latency
                     for key in allowed:
                         if key in body:
                             config[key] = body[key]
@@ -177,6 +187,17 @@ def make_server(engine, config):
                     ip = (body.get("ip") or "").strip()
                     prefix = int(body.get("prefix"))
                     ok, msg = engine.set_device_prefix(ip, prefix)
+                    return self.send_json({"ok": ok, "message": msg},
+                                          200 if ok else 400)
+                if path == "/api/devices/latency":
+                    body = json.loads(self.read_body() or b"{}")
+                    ip = (body.get("ip") or "").strip()
+                    try:
+                        latency_us = int(body.get("latency_us"))
+                    except (TypeError, ValueError):
+                        return self.send_json({"ok": False, "message":
+                                               "latency_us must be a number"}, 400)
+                    ok, msg = engine.set_device_latency(ip, latency_us)
                     return self.send_json({"ok": ok, "message": msg},
                                           200 if ok else 400)
                 if path in ("/api/devices/aes67", "/api/devices/reboot",

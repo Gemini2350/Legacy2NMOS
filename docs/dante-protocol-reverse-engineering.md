@@ -170,11 +170,16 @@ Schreiben mit `0x1101`: `2809 0014 <txid> 1101 0000 0101 8321 0010 002dc6c0`
 (3 000 000 ns). Dante Controller zeigt danach 3 ms an. Der Wert gilt fuer
 Streams, die danach verbunden werden; ein laufender Stream behaelt seinen.
 
-Obergrenze ist Code `0x8302` (bei diesem AVIO 10 979 167 ns): genau dieser
-Wert wird angenommen, alles darueber (10 979 168 ns, 11, 20, 100 ms) setzt das
-Geraet auf die Grenze. Die Antwort meldet trotzdem OK und traegt den
-tatsaechlich gesetzten Wert, ist also kein blosses Echo. Die Untergrenze ist
-nicht geprueft.
+Grenzen: Code `0x8306` (kleinster Wert, bei diesem AVIO 1 000 000 ns) und
+Code `0x8302` (groesster Wert, 10 979 167 ns), beide eingeschlossen. Ein Wert
+ausserhalb wird **nicht uebernommen**: Die Einstellung bleibt, wie sie war. Die
+Antwort meldet trotzdem Status OK, traegt aber den geltenden Wert — ob der
+Befehl gewirkt hat, zeigt also nur der Vergleich mit dem gesendeten Wert.
+(Eine erste Messreihe sah nach «wird auf die Grenze gesetzt» aus, weil der
+Wert dabei gerade auf der Grenze stand.)
+
+Builder/Parser: `dante.build_set_aes67_latency`, `parse_set_aes67_latency`,
+`set_aes67_latency`, `parse_aes67_latency`; im UI der Stift hinter der Latenz.
 
 Builder/Parser: `dante.build_set_aes67_prefix`, `read_aes67_prefix`,
 `set_aes67_prefix`, `parse_aes67_prefix`. Schreiben geht direkt aufs Geraet (immer live).

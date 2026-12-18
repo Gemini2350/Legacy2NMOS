@@ -132,6 +132,39 @@ def test_aes67_probe_and_state():
     dante.AES67_STATE.clear()
 
 
+def test_aes67_latency_read_and_write():
+    # setting 0x8321 with the device's limits 0x8306 / 0x8302, nanoseconds
+    assert dante.parse_aes67_latency(INFO_AVIO) == (2_000_000, 1_000_000, 10_979_167)
+    assert dante.parse_aes67_latency(b"") is None
+    # the write, byte for byte as the AVIO took it on 2026-12-18
+    assert dante.build_set_aes67_latency(3_000_000, txid=0x171) == \
+        H("28090014017111010000010183210010002dc6c0")
+    # the reply to a value the device takes ...
+    assert dante.parse_set_aes67_latency(H("28090014017111010001010183210010002dc6c0")) \
+        == 3_000_000
+    # ... and to 20 ms, above its limit: status OK, but it carries the 3 ms
+    # that stay in force (reply of the AVIO, 2026-12-18)
+    assert dante.parse_set_aes67_latency(H("2809001401a111010001010183210010002dc6c0")) \
+        == 3_000_000
+    # a refusal, the reply to another setting, nothing at all
+    assert dante.parse_set_aes67_latency(H("2809000a017111010030")) is None
+    assert dante.parse_set_aes67_latency(H("2809001400e211010001010180600010ef450000")) is None
+    assert dante.parse_set_aes67_latency(None) is None
+
+
+def test_device_carries_the_latency_in_microseconds():
+    info = {"name": "AVIO", "tx_count": 2, "rx_count": 2, "locked": False, "rx": [],
+            "sample_rate": 48000, "aes67": True, "mcast_prefix": 66,
+            "aes67_latency": (3_000_000, 1_000_000, 10_979_167)}
+    d = _device("10.0.0.9", info)
+    # the largest value is rounded down: 10 979 µs is still inside the limit
+    assert (d.aes67_latency_us, d.aes67_latency_min_us, d.aes67_latency_max_us) == \
+        (3000, 1000, 10979)
+    # an older answer without the setting
+    del info["aes67_latency"]
+    assert _device("10.0.0.9", info).aes67_latency_us == 0
+
+
 def test_device_from_query_result():
     dante.AES67_STATE.clear()
     info = {"name": "AVIO-USBC", "tx_count": 2, "rx_count": 2, "locked": False,
