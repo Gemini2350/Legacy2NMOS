@@ -910,6 +910,16 @@ def test_offline_device_leaves_the_registry_and_comes_back(registered_engine, mo
     posted = [(k, data["id"]) for k, data in reg.posts]
     assert ("device", d1) in posted and ("receiver", rx1.nmos_id) in posted
     assert posted.index(("device", d1)) < posted.index(("receiver", rx1.nmos_id))
+    # ... and so does the sender once its flow is read from the device again:
+    # same source, flow and sender id, so a controller still shows what was
+    # connected to it
+    h = e._ingest(_flow_sdp("10.0.0.1", "239.69.1.1", "AVIO : 2"), "dante")
+    assert e.streams[h]["sender_id"] == sender
+    assert ("sender", sender) in [(k, data["id"]) for k, data in reg.posts]
+    # another flow of the same device is another sender
+    h2 = e._ingest(_flow_sdp("10.0.0.1", "239.69.1.2", "AVIO : 3"), "dante")
+    assert len({e.streams[h][k] for k in ("source_id", "flow_id", "sender_id")}
+               | {e.streams[h2][k] for k in ("source_id", "flow_id", "sender_id")}) == 6
     assert any("back in the registry" in line for line in e.log)
 
 

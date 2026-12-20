@@ -789,7 +789,7 @@ class Engine:
                                                   stream.get("src_ip")):
                 return
 
-            sid, fid, seid = gen_id(), gen_id(), gen_id()
+            sid, fid, seid = self._stream_ids(stream)
             source = self._build_source(sid, stream)
             flow = self._build_flow(fid, sid, stream)
             sender = self._build_sender(seid, fid, stream)
@@ -810,6 +810,27 @@ class Engine:
                 stream["registered"] = True
             self._sync_devices()
         self._log(f"Registered sender for {stream['name'] or stream['mcast']}")
+
+    def _stream_ids(self, stream):
+        """(source, flow, sender) ids of a stream: derived from the node id,
+        the device that sends it and its multicast address, so a sender has
+        the same id every time it is registered — after its device was
+        offline, after a restart of the gateway. Controllers keep showing the
+        connections made to it. (A Dante device is taken by its NMOS device
+        id, which follows it to a new address; other streams by their source
+        address.)"""
+        did = self._stream_device_id(stream)
+        origin = did if did != self.config["device_id"] else stream.get("src_ip") or ""
+        key = f"{origin}/{stream.get('mcast')}:{stream.get('port')}"
+        node = uuid.UUID(self.config["node_id"])
+        ids = tuple(str(uuid.uuid5(node, f"{kind}/{key}"))
+                    for kind in ("source", "flow", "sender"))
+        with self.lock:
+            taken = any(s is not stream and s.get("sender_id") == ids[2]
+                        for s in self.streams.values())
+        # two streams on one address at the same time: the second one cannot
+        # have the same ids
+        return (gen_id(), gen_id(), gen_id()) if taken else ids
 
     def _unregister_stream(self, stream):
         if stream["external"] or not stream["registered"] or not self._registrar():
