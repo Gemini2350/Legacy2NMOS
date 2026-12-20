@@ -814,25 +814,51 @@ class Engine:
         self._log(f"Registered sender for {stream['name'] or stream['mcast']}")
 
     def _stream_ids(self, stream):
-        """(source, flow, sender) ids of a stream: derived from the node id,
-        the device that sends it and its multicast address, so a sender has
-        the same id every time it is registered — after its device was
-        offline, after a restart of the gateway. Controllers keep showing the
-        connections made to it. (A Dante device is taken by its NMOS device
-        id, which follows it to a new address; other streams by their source
-        address.)"""
+        """(source, flow, sender) ids of a stream, derived so that a sender
+        has the same id every time it is registered — after its device was
+        offline, on a new address, after a restart of the gateway — and
+        controllers keep showing the connections made to it.
+
+        A flow of a Dante device is known by the device (its NMOS device id,
+        which follows it to a new address) and the TX channels it carries.
+        Not by its multicast address: a controller that hands out addresses
+        moves a flow, and the next time the flow is read it sits somewhere
+        else. Other streams are known by source and multicast address."""
         did = self._stream_device_id(stream)
-        origin = did if did != self.config["device_id"] else stream.get("src_ip") or ""
-        key = f"{origin}/{stream.get('mcast')}:{stream.get('port')}"
+        where = f"{stream.get('mcast')}:{stream.get('port')}"
+        if did == self.config["device_id"]:
+            key = f"{stream.get('src_ip') or ''}/{where}"
+        else:
+            key = f"{did}/{self._stream_channels(stream) or where}"
         node = uuid.UUID(self.config["node_id"])
-        ids = tuple(str(uuid.uuid5(node, f"{kind}/{key}"))
-                    for kind in ("source", "flow", "sender"))
         with self.lock:
-            taken = any(s is not stream and s.get("sender_id") == ids[2]
-                        for s in self.streams.values())
-        # two streams on one address at the same time: the second one cannot
-        # have the same ids
-        return (gen_id(), gen_id(), gen_id()) if taken else ids
+            taken = {s.get("sender_id") for s in self.streams.values() if s is not stream}
+        # a second flow with the same channels (or address) is "#2", "#3", ...
+        for n in range(1, 65):
+            ids = tuple(str(uuid.uuid5(node, f"{kind}/{key}" + (f"#{n}" if n > 1 else "")))
+                        for kind in ("source", "flow", "sender"))
+            if ids[2] not in taken:
+                return ids
+        return gen_id(), gen_id(), gen_id()
+
+    def _stream_channels(self, stream):
+        """'tx1,2': the TX channels a Dante flow carries, or '' when they are
+        not known. From the channel names in the flow's SDP and the names the
+        device reported at the last scan — nothing is asked here."""
+        from . import dante
+        ip = stream.get("src_ip") or ""
+        names = dante.flow_channel_names(stream.get("sdp") or "")
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+            by_name = {name: number for number, name in
+                       sorted((dev.tx_names if dev else {}).items(), reverse=True)}
+            channels = [by_name.get(n) for n in names]
+            if not names or not all(channels):
+                channels = self.config["flow_channels"].get(
+                    f"{ip}|{stream.get('mcast')}:{stream.get('port')}")
+        if channels:
+            return "tx" + ",".join(str(c) for c in channels)
+        return "names:" + ",".join(names) if names else ""
 
     def _unregister_stream(self, stream):
         if stream["external"] or not stream["registered"] or not self._registrar():
@@ -1241,6 +1267,8 @@ class Engine:
                 del chans[key]
             self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
             self.config["device_ids"].pop(ip, None)
+            # removed for good: should it ever come back it is a new device
+            self._forget_defaults(ip)
             name = self.config["device_names"].pop(ip, None)
             self.config.save()
         self._log(f"Dante device {name + ' (' + ip + ')' if name else ip} removed"
@@ -2182,6 +2210,9 @@ class Engine:
                 ok, msg = self.set_device_aes67(d.ip, True, refresh=False)
                 if ok:
                     self._auto_aes67_reboot[d.ip] = time.time()
+                    # AES67 was off: whatever default was made there before is
+                    # gone with it (a device that was reset) — make them again
+                    self._forget_defaults(key)
                     self._log(f"AES67 switched on automatically for {d.name} ({d.ip}) "
                               f"— it is rebooted once it confirms the setting")
                 else:
@@ -2216,6 +2247,19 @@ class Engine:
                 changed = True
         if changed:
             self.config.save()
+
+    def _forget_defaults(self, key):
+        """Treat a device as new for the defaults: receiver, TX flow and
+        latency are made again when it next qualifies."""
+        with self.lock:
+            had = (key in self.config["auto_done_rx"] or key in self.config["auto_done_tx"]
+                   or key in self.config["auto_done_latency"])
+            for done in ("auto_done_rx", "auto_done_tx"):
+                self.config[done] = [k for k in self.config[done] if k != key]
+            self.config["auto_done_latency"].pop(key, None)
+            self._auto_tx_failed.discard(key)
+            if had:
+                self.config.save()
 
     def _apply_default_latency(self):
         """Write the default AES67 receive latency from the settings to every

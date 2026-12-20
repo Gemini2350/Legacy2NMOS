@@ -393,6 +393,40 @@ def test_auto_aes67_reboots_only_after_the_device_confirmed(engine, monkeypatch)
     assert any("did not confirm" in line for line in engine.log)
 
 
+def test_device_that_was_reset_gets_its_defaults_again(engine, monkeypatch):
+    """A device we made defaults for comes back with AES67 off (it was reset):
+    once AES67 is on again it gets its receiver and TX flow like a new one.
+    The same after an offline device was removed for good."""
+    from legacy2nmos import dante
+    monkeypatch.setattr(dante, "set_aes67_mode", lambda ip, on: None)
+    monkeypatch.setattr(dante, "reboot_device", lambda ip: None)
+    made = []
+    monkeypatch.setattr(engine, "create_tx_flow",
+                        lambda ip, ch, mcast, port: made.append(ip) or (True, "ok"))
+    engine.config["auto_aes67"] = True
+    d = dev("10.0.0.1", "AVIO", aes67_enabled=True, aes67_supported=True)
+    d.flows, d.mcast_prefix, d.host, d.via_dns = {}, 69, "", True    # keyed by address
+    engine.config["auto_done_rx"] = ["10.0.0.1", "10.0.0.9"]
+    engine.config["auto_done_tx"] = ["10.0.0.1", "10.0.0.9"]
+    engine.receivers.devices = [d]
+    engine._apply_dante_defaults()
+    assert not engine.receivers.receivers and made == []     # deleted stays deleted
+
+    d.aes67_enabled = False                                   # reset: AES67 is off
+    engine._apply_dante_defaults()
+    assert engine.config["auto_done_rx"] == ["10.0.0.9"]
+    d.aes67_enabled, d.aes67_reboot = True, True
+    engine._apply_dante_defaults()                            # confirmed -> reboot
+    d.aes67_reboot = False
+    engine._apply_dante_defaults()
+    assert [r.dante_device_ip for r in engine.receivers.receivers.values()] == ["10.0.0.1"]
+    assert made == ["10.0.0.1"]
+
+    engine._offline.add("10.0.0.9")
+    assert engine.remove_device("10.0.0.9")[0]
+    assert "10.0.0.9" not in engine.config["auto_done_rx"] + engine.config["auto_done_tx"]
+
+
 # ---- every Dante device is its own NMOS device
 
 def _flow_sdp(ip, mcast, name="Flow"):
@@ -921,6 +955,42 @@ def test_offline_device_leaves_the_registry_and_comes_back(registered_engine, mo
     assert len({e.streams[h][k] for k in ("source_id", "flow_id", "sender_id")}
                | {e.streams[h2][k] for k in ("source_id", "flow_id", "sender_id")}) == 6
     assert any("back in the registry" in line for line in e.log)
+
+
+def test_sender_id_follows_the_channels_not_the_address(registered_engine):
+    """A controller that hands out multicast addresses moves a new sender's
+    flow; the next time the flow is read (restart, device back, device on a
+    new address) it sits on another multicast. It is still the same sender."""
+    e, reg = registered_engine
+    avio = dev("10.0.0.1", "AVIO")
+    avio.tx_names = {1: "01", 2: "02", 3: "03", 4: "04"}
+    e.receivers.devices = [avio]
+    e._heartbeat()
+
+    def flow(ip, mcast, names):
+        return _flow_sdp(ip, mcast, "AVIO : 2").replace(
+            "t=0 0", f"i=2 channels: {names}\r\nt=0 0")
+
+    h = e._ingest(flow("10.0.0.1", "239.69.1.1", "01, 02"), "dante")
+    ids = [e.streams[h][k] for k in ("source_id", "flow_id", "sender_id")]
+    e.remove_stream(h)
+    # the same channels on another multicast: the same ids
+    h = e._ingest(flow("10.0.0.1", "239.111.9.45", "01, 02"), "dante")
+    assert [e.streams[h][k] for k in ("source_id", "flow_id", "sender_id")] == ids
+    # other channels are another sender; so is a second flow with the same ones
+    h2 = e._ingest(flow("10.0.0.1", "239.69.1.2", "03, 04"), "dante")
+    h3 = e._ingest(flow("10.0.0.1", "239.69.1.3", "01, 02"), "dante")
+    assert len({e.streams[x]["sender_id"] for x in (h, h2, h3)}) == 3
+    # the device on a new address keeps its NMOS device id, and the sender its id
+    for x in (h, h2, h3):
+        e.remove_stream(x)
+    e.config["device_names"]["10.0.0.1"] = "AVIO"
+    moved = dev("10.0.9.7", "AVIO")
+    moved.tx_names = dict(avio.tx_names)
+    e.receivers.devices = [moved]
+    e._device_moved("10.0.0.1", "10.0.9.7")
+    h = e._ingest(flow("10.0.9.7", "239.111.9.47", "01, 02"), "dante")
+    assert e.streams[h]["sender_id"] == ids[2]
 
 
 def test_offline_is_only_judged_after_a_scan(registered_engine, monkeypatch):
