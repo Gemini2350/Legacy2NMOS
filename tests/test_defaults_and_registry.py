@@ -1177,3 +1177,19 @@ def test_global_disable_ptpv1_applies_once_per_device(engine, monkeypatch):
     # second scan does not repeat it
     engine._apply_ptpv1_policy()
     assert sent == [("10.0.0.5", {"ptpv1": False})]
+
+
+def test_node_gives_its_base_url_and_a_real_mac(monkeypatch):
+    """Other controllers append "x-nmos/node/<version>/" to the node's href and
+    may drop a node whose interface has an all-zero MAC."""
+    from legacy2nmos import dante
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(dante, "_iface_mac_for", lambda ip: bytes.fromhex("000c29b523d4"))
+    e = Engine.__new__(Engine)
+    e.config = {"node_id": "n", "http_port": 8085, "interface_ip": "10.0.0.5"}
+    e._cached_ip, e._cached_mac = None, (None, "")
+    e._annotate = lambda kind, resource: resource
+    node = e._build_node()
+    assert node["href"] == "http://10.0.0.5:8085/"
+    assert node["interfaces"][0]["chassis_id"] == "00-0c-29-b5-23-d4"
+    assert node["interfaces"][0]["port_id"] == "00-0c-29-b5-23-d4"

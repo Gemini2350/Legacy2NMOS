@@ -89,6 +89,7 @@ class Engine:
         self._changed = set()           # device ips that reported a change: refresh just those
         self._offline = set()           # Dante device ips that do not answer: not in the registry
         self._cached_ip = None   # resolved advertised IP, kept stable per run
+        self._cached_mac = (None, "")   # (ip, MAC of its interface)
         self._rescan = threading.Event()   # set by Dante change notifications
         self._sender_names = {}     # sender id -> (timestamp, info or None)
         self._sender_lookups = set()
@@ -564,6 +565,22 @@ class Engine:
         if not self._cached_ip:
             self._cached_ip = _default_ip()
         return self._cached_ip
+
+    def _mac(self):
+        # MAC of the interface behind `_ip()`, for the Node's `interfaces`.
+        # Controllers may sort nodes by chassis id or drop an all-zero one.
+        ip = self._ip()
+        if self._cached_mac[0] != ip:
+            from . import dante
+            mac = dante._iface_mac_for(ip)
+            if not mac:
+                node = uuid.getnode()
+                # getnode() makes up a random number (multicast bit set) when
+                # it finds no hardware address
+                mac = None if node >> 40 & 1 else node.to_bytes(6, "big")
+            text = "-".join(f"{b:02x}" for b in mac) if mac else "00-00-00-00-00-00"
+            self._cached_mac = (ip, text)
+        return self._cached_mac[1]
 
     def _registrar(self):
         # A manually configured URL always wins over the discovered one.
@@ -2001,7 +2018,9 @@ class Engine:
             "label": "Legacy2NMOS",
             "description": "SAP-to-NMOS senders + NMOS-to-Dante receivers",
             "tags": {},
-            "href": f"http://{ip}:{port}/x-nmos/node/v1.3/",
+            # the base of the Node's APIs, as every other node gives it: a
+            # controller appends "x-nmos/node/<version>/" itself
+            "href": f"http://{ip}:{port}/",
             "hostname": socket.gethostname().split(".")[0] or "legacy2nmos",
             "api": {
                 "versions": ["v1.3"],
@@ -2016,8 +2035,8 @@ class Engine:
             "clocks": [{"name": "clk0", "ref_type": "internal"}],
             "interfaces": [{
                 "name": "eth0",
-                "chassis_id": "00-00-00-00-00-00",
-                "port_id": "00-00-00-00-00-00",
+                "chassis_id": self._mac(),
+                "port_id": self._mac(),
             }],
         }
         return self._annotate("node", resource)
