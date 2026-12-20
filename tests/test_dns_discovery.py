@@ -257,3 +257,43 @@ def test_device_on_a_new_address_takes_its_receivers_along(tmp_path, monkeypatch
     rm.refresh_devices()            # same name: the second address is not listed
     e._update_presence()
     assert rx.dante_device_ip == "192.168.60.20"
+
+
+def test_device_with_only_flows_is_followed_one_scan_later(tmp_path, monkeypatch):
+    """The usual order: the old address stops answering first, the device
+    announces itself from the new one a scan later. A device that only has
+    flows here is remembered in between and keeps its NMOS device id — and
+    with it the ids of its senders."""
+    from legacy2nmos.engine import Engine
+    from tests.test_defaults_and_registry import _flow_sdp
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(config_mod.Config({"auto_registrar": False}))
+    rm = e.receivers
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    where = {"10.237.11.101": "AVIO"}
+    monkeypatch.setattr(dante_devices, "query_announced_device",
+                        lambda ip: _dev(ip, where[ip], via_dns=True) if ip in where else None)
+    probed = []
+    monkeypatch.setattr(dante, "control_port_state",
+                        lambda ip, **k: probed.append(ip) or "silent")
+    dante.note_announcement("10.237.11.101", HELLO_AVIO)
+    rm.refresh_devices()
+    e._ingest(_flow_sdp("10.237.11.101", "239.111.9.33", "AVIO : 2"), "dante")
+    e._update_presence()
+    device_id = e._dante_device_id("10.237.11.101")
+
+    where.clear()                                   # scan 1: gone
+    rm.refresh_devices()
+    e._update_presence()
+    assert e._offline == {"10.237.11.101"} and not e.streams
+    e._update_presence()                            # stays known, nothing is sent
+    assert e._offline == {"10.237.11.101"} and probed == []
+    assert not any("answers again" in line for line in e.log)
+
+    where["10.237.9.102"] = "AVIO"                  # scan 2: there it is
+    dante.note_announcement("10.237.9.102", HELLO_AVIO)
+    rm.refresh_devices()
+    e._update_presence()
+    assert not e._offline and e._dante_device_id("10.237.9.102") == device_id
+    assert e.config["device_names"] == {"10.237.9.102": "AVIO"}
+    assert any("moved from 10.237.11.101 to 10.237.9.102" in line for line in e.log)

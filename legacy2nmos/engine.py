@@ -293,6 +293,8 @@ class Engine:
             else:
                 d["aes67_reboot"] = True
         dante_state["device_names"] = dict(self.config["device_names"])
+        from . import dante as _dante
+        dante_state["announced"] = _dante.announcement_ages()
         for r in dante_state["receivers"]:
             info = self._sender_info(r.get("sender_id")) or {}
             r["sender_name"] = info.get("label", "")
@@ -979,6 +981,10 @@ class Engine:
             wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
             wanted |= {s["src_ip"] for s in self.streams.values()
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
+            # A device that went offline stays known under the name it had,
+            # also when only flows tied it to us (they left the registry with
+            # it): that is how it is recognised on a new address later.
+            wanted |= {ip for ip in self._offline if ip in self.config["device_names"]}
         moved = False
         if only_ip is not None:
             wanted &= {only_ip}
@@ -1005,7 +1011,7 @@ class Engine:
                       f"answer — taken out of the registry until it is back")
             self._unregister_device(ip)
         if back:
-            for ip in back:
+            for ip in back & present:
                 self._log(f"Dante device {ip} answers again — back in the registry")
         if (back or moved) and self._node_registered:
             self._sync_receivers()
@@ -1090,6 +1096,7 @@ class Engine:
             # device is recognised on a new address (see _moved_to)
             keep |= {s["src_ip"] for s in self.streams.values()
                      if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
+            keep |= self._offline
             names = {ip: n for ip, n in self.config["device_names"].items() if ip in keep}
             for d in self.receivers.devices:
                 if d.reachable and d.ip in keep and d.name and d.name != d.ip:
@@ -2094,6 +2101,7 @@ class Engine:
             return
         self._log(f"Dante DNS discovery: listening on UDP {dante.DDM_PORT} for "
                   f"devices that look for a Domain Manager")
+        strangers = set()
         while self.running:
             try:
                 data, (src, _) = sock.recvfrom(2048)
@@ -2104,6 +2112,12 @@ class Engine:
             if dante.note_announcement(src, data):
                 self._log(f"Dante device {src} announced itself (DNS discovery)")
                 self._rescan.set()
+            elif src not in dante.ANNOUNCED and (src, data[:2]) not in strangers:
+                # something else arrives where devices announce themselves:
+                # say so once per sender, it may be a device we do not read
+                strangers.add((src, data[:2]))
+                self._log(f"UDP {dante.DDM_PORT}: {len(data)} bytes from {src} are not a "
+                          f"Dante announcement (start {data[:8].hex()})")
         sock.close()
 
     def refresh_dante_device(self, ip):

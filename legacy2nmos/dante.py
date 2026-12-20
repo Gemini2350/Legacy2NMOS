@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import socket
+import threading
 
 ARC_PORT = 4440
 
@@ -1463,6 +1464,7 @@ def local_ip_for(device_ip: str) -> str:
 # ---------------------------------------------------------------------------
 DDM_PORT = 8000
 ANNOUNCED: dict = {}        # device ip -> time of its last announcement
+_ANNOUNCE_LOCK = threading.Lock()   # the listener and the scan both write the tables
 
 
 def note_announcement(source_ip: str, data: bytes) -> bool:
@@ -1473,8 +1475,10 @@ def note_announcement(source_ip: str, data: bytes) -> bool:
         return False
     import time
     now = time.time()
-    is_new = now - max(ANNOUNCED.get(source_ip, 0), ANSWERED.get(source_ip, 0)) > ANNOUNCE_MAX_AGE
-    ANNOUNCED[source_ip] = now
+    with _ANNOUNCE_LOCK:
+        is_new = now - max(ANNOUNCED.get(source_ip, 0),
+                           ANSWERED.get(source_ip, 0)) > ANNOUNCE_MAX_AGE
+        ANNOUNCED[source_ip] = now
     return is_new
 
 
@@ -1504,8 +1508,21 @@ def forget_announced(ip):
     longer answers may have gone to another gateway (its DNS record points
     elsewhere now) or to another address; it is asked again when it next
     announces itself here."""
-    ANNOUNCED.pop(ip, None)
-    ANSWERED.pop(ip, None)
+    with _ANNOUNCE_LOCK:
+        ANNOUNCED.pop(ip, None)
+        ANSWERED.pop(ip, None)
+
+
+def announcement_ages():
+    """For diagnosis: [{ip, announced, answered}] — seconds since each address
+    last announced itself / last answered (None = not on record)."""
+    import time
+    now = time.time()
+    with _ANNOUNCE_LOCK:
+        return [{"ip": ip,
+                 "announced": round(now - ANNOUNCED[ip]) if ip in ANNOUNCED else None,
+                 "answered": round(now - ANSWERED[ip]) if ip in ANSWERED else None}
+                for ip in sorted(set(ANNOUNCED) | set(ANSWERED))]
 
 
 def announcing_now(ip):
