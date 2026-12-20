@@ -313,6 +313,28 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 
 .checkline.danger { color: var(--err); }
 
+/* compact option rows with a hover "?" instead of inline explanations */
+.checkline { margin-bottom: 8px; color: var(--text); }
+.checkline .opt { flex: 1; }
+.withhelp { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.withhelp input, .withhelp select { flex-basis: 100%; }
+.warn-mark { margin-left: 2px; }
+.help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: help;
+}
+.help:hover, .help:focus { border-color: var(--accent); color: var(--accent); outline: none; }
+
 main { flex: 1; overflow: auto; padding: 14px 18px; }
 
 /* ---------------------------------------------------------------- tables */
@@ -394,6 +416,23 @@ td.mono { font-family: var(--mono); font-size: 0.82rem; color: var(--text-dim); 
   color: var(--text-dim);
   padding: 60px 0;
   line-height: 1.8;
+}
+.empty-how {
+  text-align: left;
+  max-width: 660px;
+  margin: 22px auto 0;
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+.empty-how ol { margin: 8px 0 10px; padding-left: 20px; }
+.empty-how li { margin-bottom: 8px; }
+.empty-how code {
+  background: #fff;
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 2px;
+  display: inline-block;
+  margin-top: 2px;
 }
 
 /* ---------------------------------------------------------------- log */

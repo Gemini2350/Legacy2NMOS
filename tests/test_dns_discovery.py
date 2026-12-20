@@ -118,11 +118,6 @@ def test_announced_devices_join_the_scan(tmp_path, monkeypatch):
     dante.note_announcement("192.168.50.7", HELLO_AVIO)
     rm2.refresh_devices()
     assert ("Remote AVIO", "192.168.50.7") in [(d.name, d.ip) for d in rm2.devices]
-    # with the feature switched off nothing is asked
-    rm2.config["dns_discovery"] = False
-    asked.clear()
-    rm2.refresh_devices()
-    assert asked == []
 
 
 def test_refresh_single_device_keeps_how_it_was_found(tmp_path, monkeypatch):

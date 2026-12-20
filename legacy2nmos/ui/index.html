@@ -66,8 +66,24 @@
     <div id="device-list"></div>
     <div id="empty-dante" class="empty" hidden>
       No Dante devices found.<br>
-      <small>Discovery needs mDNS access to the Dante network.
-      Devices in another subnet can be added manually with <b>+ Add device</b>.</small>
+      <small>Discovery needs mDNS access to the Dante network. A device in another
+      subnet can be added manually with <b>+ Add device</b>, or it reports in by itself
+      over DNS + DHCP:</small>
+      <div class="empty-how">
+        <b>Cross-subnet discovery via DNS + DHCP</b>
+        <ol>
+          <li>On the Dante network's DNS server, under <b>your devices' search domain</b>
+            (the one you hand out in step 2), add an SRV record pointing their
+            Domain-Manager lookup at this gateway:<br>
+            <code>default._dante-ddm-d._udp.<span id="dns-domain">&lt;your search domain&gt;</span>.&nbsp;&nbsp;SRV&nbsp;&nbsp;0 0 8000&nbsp;&nbsp;<span id="dns-host">&lt;this host&gt;</span>.</code></li>
+          <li>Hand the devices that DNS server and that same search domain by DHCP —
+            option 6 (DNS server) and option 15 (domain name) or option 119 (domain
+            search). Each device then resolves the record and reports in on
+            <b>UDP 8000</b>, even from another subnet.</li>
+        </ol>
+        <small>Do <b>not</b> publish <code>_dante-ddm-c._tcp</code> — that makes Dante
+        Controller demand a domain login.</small>
+      </div>
     </div>
   </section>
 
@@ -250,45 +266,55 @@
 <div class="modal-backdrop" id="modal-settings" hidden>
   <div class="modal">
     <h2>Settings</h2>
-    <div class="group-title">Features</div>
-    <label class="checkline">
-      <input type="checkbox" id="cfg-sap-enabled">
-      SAP discovery <small>(listen for SAP/SDP announcements + SAP tab)</small>
-    </label>
+    <div class="group-title">Dante</div>
     <label class="checkline">
       <input type="checkbox" id="cfg-dante-enabled">
-      Dante <small>(scan Dante devices, receivers, Create TX + Dante tab)</small>
-    </label>
-    <label class="checkline">
-      <input type="checkbox" id="cfg-dns-discovery">
-      Cross-subnet discovery <small>(Dante devices report in on UDP 8000 — needs the DNS record
-        <code>default._dante-ddm-d._udp.&lt;domain&gt; SRV 0 0 8000 &lt;this host&gt;</code>)</small>
+      <span class="opt">Dante</span>
+      <span class="help" tabindex="0" title="Scan Dante devices, add receivers, create TX flows; shows the Dante tab. Cross-subnet discovery (devices reporting in on UDP 8000) is always on.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-auto-aes67">
-      Enable AES67 automatically <small>(switches AES67 mode on for every Dante device that has
-        it switched off — <b>the device is rebooted</b>; one attempt per device and gateway start)</small>
+      <span class="opt">Enable AES67 automatically</span>
+      <span class="help" tabindex="0" title="Switches AES67 mode on for every Dante device that has it off — the device is REBOOTED. One attempt per device and gateway start.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-auto-rx">
-      Default receiver <small>(a 2-channel NMOS receiver for every AES67 Dante device)</small>
+      <span class="opt">Default receiver</span>
+      <span class="help" tabindex="0" title="Creates a 2-channel NMOS receiver for every AES67 Dante device.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-auto-tx">
-      Default TX flow <small>(creates a 2-channel multicast flow on every AES67 Dante device)</small>
-    </label>
-    <label>Default AES67 receive latency in ms <small>(written once to every AES67 Dante device;
-        applies to streams connected afterwards. A latency set on a device later stays until this
-        value is changed. Empty = leave the devices alone)</small>
-      <input type="text" id="cfg-default-latency" inputmode="decimal" placeholder="empty = off, e.g. 2">
+      <span class="opt">Default TX flow</span>
+      <span class="help" tabindex="0" title="Creates a 2-channel multicast TX flow on every AES67 Dante device.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-disable-ptpv1">
-      Disable PTPv1 on every AES67 device <small>(⚠️ switches the Dante-native clock OFF on all
-        AES67 devices — only for a pure AES67/ST-2110 island where PTPv2 is the clock.
-        Devices clocking a Dante network would lose sync. PTPv2 stays on.)</small>
+      <span class="opt">Disable PTPv1 on every AES67 device <span class="warn-mark">⚠️</span></span>
+      <span class="help" tabindex="0" title="Switches the Dante-native clock OFF on all AES67 devices — only for a pure AES67/ST-2110 island where PTPv2 is the clock. Devices clocking a Dante network would lose sync. PTPv2 stays on.">?</span>
     </label>
-    <label>NMOS Registration API URL <small>(manual override — leave empty to use auto-discovery)</small>
+    <label class="withhelp">Default AES67 receive latency in ms
+      <span class="help" tabindex="0" title="Written once to every AES67 Dante device; applies to streams connected afterwards. A latency set on a device later stays until this value is changed. Empty = leave the devices alone.">?</span>
+      <input type="text" id="cfg-default-latency" inputmode="decimal" placeholder="empty = off, e.g. 2">
+    </label>
+    <div class="group-title">Other sources</div>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-sap-enabled">
+      <span class="opt">SAP discovery</span>
+      <span class="help" tabindex="0" title="Listen for SAP/SDP announcements and show the SAP tab.">?</span>
+    </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-lawo-enabled">
+      <span class="opt">Lawo</span>
+      <span class="help" tabindex="0" title="Control Lawo devices over Ember+ (S101, TCP 9000); shows the Lawo tab.">?</span>
+    </label>
+    <label class="checkline">
+      <input type="checkbox" id="cfg-cymatic-enabled">
+      <span class="opt">Cymatic / Archwave</span>
+      <span class="help" tabindex="0" title="Configure Archwave AES67 devices over HTTP/JSON; shows the Cymatic / Archwave tab.">?</span>
+    </label>
+    <div class="group-title">Registry &amp; network</div>
+    <label class="withhelp">NMOS Registration API URL
+      <span class="help" tabindex="0" title="Manual override — leave empty to use auto-discovery via DNS-SD.">?</span>
       <input type="text" id="cfg-registrar" placeholder="empty = auto-discover via DNS-SD">
     </label>
     <label>Registry discovery (unicast DNS-SD)
@@ -303,7 +329,8 @@
       <input type="checkbox" id="cfg-autoreg">
       Automatically use the discovered registry
     </label>
-    <label>DNS server override <small>(optional, e.g. the media network's DNS)</small>
+    <label class="withhelp">DNS server override
+      <span class="help" tabindex="0" title="Optional, e.g. the media network's DNS.">?</span>
       <input type="text" id="cfg-dnsns" placeholder="10.1.200.10 or 10.1.200.10:53">
     </label>
     <label>Network interface (SAP listener + announced IP)
@@ -313,10 +340,12 @@
       <label>Stream timeout (s)
         <input type="number" id="cfg-timeout">
       </label>
-      <label>HTTP port <small>(restart app to apply)</small>
+      <label class="withhelp">HTTP port
+        <span class="help" tabindex="0" title="Restart the app to apply.">?</span>
         <input type="number" id="cfg-httpport">
       </label>
-      <label>Registry re-check (s) <small>(SAP → native NMOS)</small>
+      <label class="withhelp">Registry re-check (s)
+        <span class="help" tabindex="0" title="How often SAP streams are re-checked against native NMOS.">?</span>
         <input type="number" id="cfg-recheck">
       </label>
     </div>

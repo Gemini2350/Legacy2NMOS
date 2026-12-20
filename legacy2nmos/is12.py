@@ -18,6 +18,11 @@ Implementation notes (verified against nmos-js / the AMWA mock in earlier work):
   receiver's RX flow, one NcCounter per network interface. The device's count
   only goes up, so a reset remembers it and the method reports the difference.
   GetLostPacketCounters (4m1) is empty: Dante devices report no lost packets.
+- Late packets also show in the statuses: while the device's count for the
+  receiver's RX flow grows, connectionStatus is PartiallyHealthy and its
+  message says how many arrived late (the message is a property, so clients
+  see the number move without asking again). LATE_HOLD seconds after the last
+  late packet it counts as over; the reporting delay then applies as usual.
 - Status messages (BCP-008 "status messages"): a status that returns to
   Healthy from PartiallyHealthy / Unhealthy keeps what was wrong as
   "Previously: <message>"; a reset sets every message to null, and it stays
@@ -59,6 +64,8 @@ LINK_ALL_UP, LINK_SOME_DOWN, LINK_ALL_DOWN = 1, 2, 3
 SYNC_NOT_USED = 0
 DEFAULT_REPORTING_DELAY = 3      # s, BCP-008-01
 MAX_REPORTING_DELAY = 60
+LATE_HOLD = 5                    # s late packets count as "now" after the last one
+LATE_POLL = 1                    # s between looks at the late packet counts
 
 DOMAIN_PROPS = {
     # domain: (status, message, counter)
@@ -180,7 +187,8 @@ def _overall(domains):
         return INACTIVE, ""
     # A device without PTP lock mutes, so the clock counts like the stream
     # (SYNC_NOT_USED is 0 and never wins).
-    worst = max(stream_status, domains["sync"][0],
+    # Late packets leave the connection PartiallyHealthy.
+    worst = max(conn, stream_status, domains["sync"][0],
                 {LINK_ALL_UP: HEALTHY, LINK_SOME_DOWN: PARTIALLY_HEALTHY,
                  LINK_ALL_DOWN: UNHEALTHY}[domains["link"][0]])
     msg = "" if worst == HEALTHY else \
@@ -220,6 +228,13 @@ class Monitor:
         # late_packet_paths), and what every path stood at when last reset
         self.late_source = None
         self._late_base = {}
+        # ... and for the statuses: every path's count when last looked at,
+        # until when late packets count as going on, how many came in that
+        # stretch and on which interfaces
+        self._late_seen = {}
+        self._late_until = 0
+        self._late_count = 0
+        self._late_where = []
         # status messages, per domain and for "overall": the message of the
         # last non-healthy state, the "Previously: ..." kept after a recovery,
         # and whether a reset silenced the message until the status changes
@@ -261,11 +276,26 @@ class Monitor:
                 # the messages published right after belong to the new
                 # connection, so nothing is silenced here
                 changes += self.reset_counters(quiet=False)
+            self._late_until = self._late_count = 0
         settling = active and now < self._settle_until
         next_check = self._settle_until if settling else None
 
+        statuses = self._status(rx_state)
+        self._watch_late_packets(now)
+        if settling:
+            self._late_until = 0     # late packets while the device locks on
+        if active and now < self._late_until:
+            if statuses["connection"][0] == HEALTHY:
+                where = " and ".join(self._late_where)
+                statuses["connection"] = (
+                    PARTIALLY_HEALTHY,
+                    f"{self._late_count} late packet{'s' if self._late_count != 1 else ''}"
+                    f" on the {where} interface — the audio is disturbed")
+            next_check = self._late_until if next_check is None \
+                else min(next_check, self._late_until)
+
         reported = {}
-        for domain, (value, msg) in self._status(rx_state).items():
+        for domain, (value, msg) in statuses.items():
             status_id, msg_id, counter_id = DOMAIN_PROPS[domain]
             old = self.props[status_id]
             if settling:
@@ -338,6 +368,27 @@ class Monitor:
         if value == HEALTHY and key in self._previously:
             return self._previously[key]
         return msg or None
+
+    def _watch_late_packets(self, now):
+        """Did the device count more late packets on this receiver's paths
+        since the last look? Then they count as going on for LATE_HOLD."""
+        paths, groups = self._late_paths()
+        if not paths:
+            return
+        grown, where = 0, []
+        for name, _, indexes in groups:
+            more = sum(max(0, paths[i] - self._late_seen[i])
+                       for i in indexes if i in self._late_seen)
+            if more:
+                grown += more
+                where.append(name)
+        self._late_seen = dict(paths)
+        if grown:
+            if now >= self._late_until:
+                self._late_count, self._late_where = 0, []
+            self._late_count += grown
+            self._late_where = sorted(set(self._late_where) | set(where))
+            self._late_until = now + LATE_HOLD
 
     def _late_paths(self):
         if self.late_source is None:
@@ -432,9 +483,11 @@ class Is12Server:
                 except Exception as e:  # noqa: BLE001 — never end the ticker
                     self.engine._log(f"IS-12 sender monitors failed: {e}")
             now = time.time()
+            late = ticks % round(LATE_POLL / 0.25) == 0     # late packets: no event, look
             with self.lock:
                 due = [nmos_id for nmos_id, mon in self.monitors.items()
-                       if mon.next_check is not None and now >= mon.next_check]
+                       if (mon.next_check is not None and now >= mon.next_check)
+                       or (late and mon.kind == "receiver")]
             for nmos_id in due:
                 self.receiver_status_changed(nmos_id)
 

@@ -184,3 +184,59 @@ def test_bcp008_late_packet_counters_and_reset(setup):
     dante.LATE_PACKETS["10.0.0.1"] = (time.time(), {0: 49, 1: 104})
     mon.update(dict(state, last_activation=time.time() + 5))
     assert call(2)["value"][0]["value"] == 9
+
+
+def test_late_packets_show_in_the_statuses(setup):
+    """Late packets are audible: while the device's count grows the connection
+    is PartiallyHealthy, and the message carries the number."""
+    e, dev, server, speaker, spare = setup
+    mon = server.monitors[speaker.nmos_id]
+    t0 = time.time()
+    state = dict(e.receivers.state[speaker.nmos_id], summary={"active": True},
+                 last_activation=t0 - 60, last_ack=True, stream_health="connected")
+    CONNECTION, CONNECTION_MSG, CONNECTION_COUNT = (4, 4), (4, 5), (4, 6)
+
+    # the count the device already had is no fault
+    dante.note_heartbeat("10.0.0.1", HB_GLENSOUND_FIRST)                # 777
+    mon.update(state, now=t0)
+    assert (mon.props[CONNECTION], mon.props[(3, 1)]) == (is12.HEALTHY, is12.HEALTHY)
+
+    # 20 more: PartiallyHealthy at once, domain before overall
+    dante.note_heartbeat("10.0.0.1", HB_GLENSOUND_LAST)                 # 797
+    changes = mon.update(state, now=t0 + 1)
+    assert (CONNECTION, is12.PARTIALLY_HEALTHY) in changes
+    assert changes[-1] == ((3, 1), is12.PARTIALLY_HEALTHY)
+    assert mon.props[CONNECTION_MSG].startswith("20 late packets on the primary interface")
+    assert mon.props[(3, 2)] == mon.props[CONNECTION_MSG]
+    assert mon.props[CONNECTION_COUNT] == 1
+    assert mon.next_check == t0 + 1 + is12.LATE_HOLD
+
+    # more of them: the number in the message moves, the status stays
+    dante.LATE_PACKETS["10.0.0.1"] = (time.time(), {0: 800, 1: 0})
+    changes = mon.update(state, now=t0 + 2)
+    assert changes == [(CONNECTION_MSG, mon.props[CONNECTION_MSG]), ((3, 2), mon.props[(3, 2)])]
+    assert mon.props[CONNECTION_MSG].startswith("23 late packets")
+    assert mon.props[CONNECTION_COUNT] == 1
+
+    # none for LATE_HOLD: over — reported once it has held for the delay
+    over = t0 + 2 + is12.LATE_HOLD
+    mon.update(state, now=over)
+    assert mon.props[CONNECTION] == is12.PARTIALLY_HEALTHY
+    mon.update(state, now=over + mon.props[(3, 3)])
+    assert (mon.props[CONNECTION], mon.props[(3, 1)]) == (is12.HEALTHY, is12.HEALTHY)
+    assert mon.props[CONNECTION_MSG].startswith("Previously: 23 late packets")
+
+    # the other receiver's flow had none; a reboot (count starts over) is none
+    assert server.monitors[spare.nmos_id].update(
+        dict(state, last_activation=t0 - 60), now=over) is not None
+    assert server.monitors[spare.nmos_id].props[CONNECTION] == is12.HEALTHY
+    dante.LATE_PACKETS["10.0.0.1"] = (time.time(), {0: 2, 1: 0})
+    mon.update(state, now=over + 20)
+    assert mon.props[CONNECTION] == is12.HEALTHY
+
+    # a fresh connection is not amber while the device locks on to the stream
+    dante.LATE_PACKETS["10.0.0.1"] = (time.time(), {0: 9, 1: 0})
+    mon.update(dict(state, last_activation=over + 30), now=over + 30)
+    assert mon.props[CONNECTION] == is12.HEALTHY
+    mon.update(dict(state, last_activation=over + 30), now=over + 30 + mon.props[(3, 3)])
+    assert mon.props[CONNECTION] == is12.HEALTHY

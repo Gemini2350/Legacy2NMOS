@@ -440,7 +440,7 @@ class ReceiverManager:
         found = {d.ip for d in devices}
         names = {d.name for d in devices}
         unanswered = {}
-        known = dante.announced_devices() if self.config["dns_discovery"] else []
+        known = dante.announced_devices()   # cross-subnet discovery is always on
         for ip in known:
             if ip in found:
                 continue

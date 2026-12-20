@@ -17,13 +17,12 @@ document.querySelectorAll("#tabs .tab").forEach((btn) => {
   btn.onclick = () => selectTab(btn.dataset.tab);
 });
 
-// Hide the SAP / Dante tabs when their feature is turned off in settings;
-// if the active tab just got hidden, fall back to the first visible one.
-function applyFeatureTabs(sapOn, danteOn) {
-  const vis = { sap: sapOn, dante: danteOn };
+// Hide a feature's tab when it is turned off in settings; if the active tab
+// just got hidden, fall back to the first visible one.
+function applyFeatureTabs(vis) {
   let activeHidden = false;
   document.querySelectorAll("#tabs .tab").forEach((b) => {
-    const on = vis[b.dataset.tab] !== false;   // lawo/cymatic always on
+    const on = vis[b.dataset.tab] !== false;
     b.hidden = !on;
     if (!on && b.classList.contains("active")) activeHidden = true;
   });
@@ -50,7 +49,18 @@ async function refresh() {
     $("settings-version").textContent = "Legacy2NMOS v" + state.version;
     $("app-version").textContent = "v" + state.version;
   }
-  applyFeatureTabs(state.sap_enabled !== false, state.dante_enabled !== false);
+  applyFeatureTabs({
+    sap: state.sap_enabled !== false,
+    dante: state.dante_enabled !== false,
+    lawo: state.lawo_enabled !== false,
+    cymatic: state.cymatic_enabled !== false,
+  });
+  const host = location.hostname || "<this host>";
+  if ($("dns-host")) $("dns-host").textContent = host;
+  if ($("dns-domain")) {
+    const dom = (state.search_domains || [])[0];
+    $("dns-domain").textContent = dom || "<your search domain>";
+  }
 
   const chip = $("registry-chip");
   chip.title = state.registrar || "";
@@ -795,8 +805,9 @@ $("btn-settings").onclick = async () => {
   sel.value = cfg.interface_ip || "";
   $("cfg-sap-enabled").checked = cfg.sap_enabled !== false;
   $("cfg-dante-enabled").checked = cfg.dante_enabled !== false;
+  $("cfg-lawo-enabled").checked = cfg.lawo_enabled !== false;
+  $("cfg-cymatic-enabled").checked = cfg.cymatic_enabled !== false;
   $("cfg-auto-rx").checked = cfg.auto_rx !== false;
-  $("cfg-dns-discovery").checked = cfg.dns_discovery !== false;
   $("cfg-auto-tx").checked = cfg.auto_tx !== false;
   $("cfg-auto-aes67").checked = cfg.auto_aes67 === true;
   $("cfg-default-latency").value = cfg.default_aes67_latency_us
@@ -831,8 +842,9 @@ $("btn-settings-save").onclick = async () => {
     disable_ptpv1: disablePtpv1,
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
+    lawo_enabled: $("cfg-lawo-enabled").checked,
+    cymatic_enabled: $("cfg-cymatic-enabled").checked,
     auto_rx: $("cfg-auto-rx").checked,
-    dns_discovery: $("cfg-dns-discovery").checked,
     auto_tx: $("cfg-auto-tx").checked,
     auto_aes67: $("cfg-auto-aes67").checked,
     registrar: $("cfg-registrar").value.trim(),

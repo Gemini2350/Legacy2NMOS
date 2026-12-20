@@ -189,8 +189,8 @@ class Engine:
             self._spawn(self._dante_heartbeat_loop, "danteheartbeat")
             self.metering.start()
             self.status.start()
-            if self.config["dns_discovery"]:
-                self._spawn(self._announce_listen_loop, "danteannounce")
+            # Cross-subnet discovery (devices announcing on UDP 8000) is always on.
+            self._spawn(self._announce_listen_loop, "danteannounce")
         self._log("Engine started")
 
     def stop(self):
@@ -240,6 +240,8 @@ class Engine:
                 "version": __version__,
                 "sap_enabled": bool(self.config["sap_enabled"]),
                 "dante_enabled": bool(self.config["dante_enabled"]),
+                "lawo_enabled": bool(self.config["lawo_enabled"]),
+                "cymatic_enabled": bool(self.config["cymatic_enabled"]),
                 "running": self.running,
                 "registry_ok": self.registry_ok,
                 "registry_error": self.registry_error,

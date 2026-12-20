@@ -149,7 +149,8 @@ def make_server(engine, config):
                                "sap_port", "stream_timeout", "http_port",
                                "device_scan_interval", "registry_recheck_interval",
                                "sap_enabled", "dante_enabled",
-                               "auto_rx", "auto_tx", "auto_aes67", "dns_discovery",
+                               "lawo_enabled", "cymatic_enabled",
+                               "auto_rx", "auto_tx", "auto_aes67",
                                "disable_ptpv1")
                     if "default_aes67_latency_us" in body:
                         try:

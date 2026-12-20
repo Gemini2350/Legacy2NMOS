@@ -29,13 +29,15 @@ DEFAULTS = {
                                  # shown on its card while it does not answer
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "annotations": {},           # IS-13: "<kind>:<id>" -> {label, description, tags}
-    "sap_enabled": True,         # run the SAP discovery listener + show its tab
+    "sap_enabled": False,        # run the SAP discovery listener + show its tab
     "dante_enabled": True,       # run the Dante device scan + show its tab
-    "dns_discovery": True,       # listen on UDP 8000 for devices that look for a
-                                 # Domain Manager (cross-subnet discovery via DNS)
+                                 # (cross-subnet discovery on UDP 8000 is always on
+                                 # with it — devices that look for a Domain Manager)
+    "lawo_enabled": True,        # show the Lawo (Ember+) tab
+    "cymatic_enabled": True,     # show the Cymatic / Archwave tab
     "auto_rx": True,             # default 2-ch receiver per AES67 Dante device
     "auto_tx": True,             # default 2-ch TX flow per AES67 Dante device
-    "auto_aes67": False,         # switch AES67 mode on (and reboot) where it is off
+    "auto_aes67": True,          # switch AES67 mode on (and reboot) where it is off
     "auto_done_rx": [],          # device keys whose default receiver was made
     "auto_done_tx": [],          # device keys whose default TX flow was made
     "default_aes67_latency_us": 0,   # AES67 receive latency written once to every
