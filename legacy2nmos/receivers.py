@@ -62,6 +62,8 @@ class ReceiverManager:
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
+        self.gave_up = set()  # announced devices that stopped answering in the last
+                              # scan: no longer asked (see refresh_devices)
         self._netaudio_missing_logged = False
         self._status_listeners = []  # fns(nmos_id) — engine + IS-12 monitors
         self._clock_listeners = []   # fns(nmos_id) — IS-12 monitors
@@ -440,6 +442,7 @@ class ReceiverManager:
         found = {d.ip for d in devices}
         names = {d.name for d in devices}
         unanswered = {}
+        gave_up = set()
         known = dante.announced_devices()   # cross-subnet discovery is always on
         for ip in known:
             if ip in found:
@@ -452,6 +455,21 @@ class ReceiverManager:
             except Exception as e:  # noqa: BLE001
                 self.log(f"Announced device {ip} query failed: {e}")
                 continue
+            if dev is None and ip in dante.ANSWERED:
+                # It used to answer. One more try (a single lost answer), then
+                # it is left alone: it may have announced itself to another
+                # gateway since, or have a new address. Its next announcement
+                # here brings it back.
+                try:
+                    dev = query_announced_device(ip)
+                except Exception:  # noqa: BLE001
+                    dev = None
+                if dev is None:
+                    dante.forget_announced(ip)
+                    gave_up.add(ip)
+                    self.log(f"Dante device {ip} (found by DNS discovery) no longer "
+                             f"answers — not asked again until it announces itself here")
+                    continue
             if dev is None:
                 # It reaches us but cannot be asked: say why instead of
                 # silently leaving it out.
@@ -476,6 +494,7 @@ class ReceiverManager:
                             "routing or firewall towards the device)"))
         with self.lock:
             self.unanswered = unanswered
+            self.gave_up = gave_up
             self.devices = devices
             self.devices_updated = time.time()
         self._reactivate_after_reboot(devices)

@@ -1499,6 +1499,15 @@ def announced_devices():
     return sorted(set(ANNOUNCED) | set(ANSWERED))
 
 
+def forget_announced(ip):
+    """Stop asking this address. A device found by its announcement that no
+    longer answers may have gone to another gateway (its DNS record points
+    elsewhere now) or to another address; it is asked again when it next
+    announces itself here."""
+    ANNOUNCED.pop(ip, None)
+    ANSWERED.pop(ip, None)
+
+
 def announcing_now(ip):
     import time
     return time.time() - ANNOUNCED.get(ip, 0) <= ANNOUNCE_MAX_AGE

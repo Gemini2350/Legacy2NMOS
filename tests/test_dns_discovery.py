@@ -157,3 +157,103 @@ def test_pending_reboot_is_tracked_for_remote_devices(tmp_path, monkeypatch):
     e.receivers.devices[0].aes67_enabled = True          # after the reboot
     assert e.state()["dante"]["devices"][0]["aes67_reboot"] is False
     assert "192.168.50.7" not in e._aes67_pending
+
+
+def test_announced_device_that_stops_answering_is_left_alone(tmp_path, monkeypatch):
+    """It may have announced itself to another gateway since: no more queries
+    to its address until it announces itself here again."""
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(config_mod.Config({"auto_registrar": False}))
+    rm = e.receivers
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    asked, answers = [], {"192.168.50.7": True}
+
+    def announced(ip):
+        asked.append(ip)
+        return _dev(ip, "Remote AVIO", via_dns=True) if answers.get(ip) else None
+    monkeypatch.setattr(dante_devices, "query_announced_device", announced)
+    probed = []
+    monkeypatch.setattr(dante, "control_port_state",
+                        lambda ip, **k: probed.append(ip) or "silent")
+    dante.note_announcement("192.168.50.7", HELLO_AVIO)
+    rm.refresh_devices()
+    rm.add("Remote 1+2", "192.168.50.7", 1, 2)
+    e._update_presence()
+    assert [d.ip for d in rm.devices] == ["192.168.50.7"] and not e._offline
+
+    # no answer: one more try in the same scan, then it is forgotten ...
+    answers.clear()
+    asked.clear()
+    rm.refresh_devices()
+    assert asked == ["192.168.50.7", "192.168.50.7"]
+    assert rm.devices == [] and rm.gave_up == {"192.168.50.7"}
+    assert dante.announced_devices() == []
+    # ... and offline without another packet to its address
+    e._update_presence()
+    assert e._offline == {"192.168.50.7"} and probed == []
+    asked.clear()
+    for _ in range(3):
+        rm.refresh_devices()
+        e._update_presence()
+    assert asked == [] and probed == [] and e._offline == {"192.168.50.7"}
+
+    # it announces itself here again: asked again, back
+    answers["192.168.50.7"] = True
+    assert dante.note_announcement("192.168.50.7", HELLO_AVIO) is True
+    rm.refresh_devices()
+    e._update_presence()
+    assert [d.ip for d in rm.devices] == ["192.168.50.7"] and not e._offline
+
+
+def test_device_on_a_new_address_takes_its_receivers_along(tmp_path, monkeypatch):
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(config_mod.Config({"auto_registrar": False}))
+    rm = e.receivers
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    where = {"192.168.50.7": "Remote AVIO"}                # address -> device there
+    asked = []
+
+    def announced(ip):
+        asked.append(ip)
+        return _dev(ip, where[ip], via_dns=True) if ip in where else None
+    monkeypatch.setattr(dante_devices, "query_announced_device", announced)
+    monkeypatch.setattr(dante_devices, "query_manual_device",
+                        lambda ip: _dev(ip, where.get(ip, ip), reachable=ip in where))
+    monkeypatch.setattr(dante, "control_port_state",
+                        lambda ip, **k: "open" if ip in where else "silent")
+    dante.note_announcement("192.168.50.7", HELLO_AVIO)
+    rm.refresh_devices()
+    rx = rm.add("Remote 1+2", "192.168.50.7", 1, 2)
+    e.config["auto_done_rx"] = ["192.168.50.7"]
+    e.config["flow_channels"]["192.168.50.7|239.69.1.2:5004"] = [1, 2]
+    e._update_presence()
+    device_id = e._dante_device_id("192.168.50.7")
+
+    # the device gets an address in another subnet and announces itself from there
+    where.clear()
+    where["192.168.60.20"] = "Remote AVIO"
+    dante.note_announcement("192.168.60.20", HELLO_AVIO)
+    rm.refresh_devices()
+    e._update_presence()
+    assert rx.dante_device_ip == "192.168.60.20"
+    assert e.config["receivers"][0]["dante_device_ip"] == "192.168.60.20"
+    assert e._dante_device_id("192.168.60.20") == device_id        # same NMOS device
+    assert e.config["device_names"] == {"192.168.60.20": "Remote AVIO"}
+    assert e.config["auto_done_rx"] == ["192.168.60.20"]           # no second default
+    assert e.config["flow_channels"] == {"192.168.60.20|239.69.1.2:5004": [1, 2]}
+    assert not e._offline and [d.ip for d in rm.devices] == ["192.168.60.20"]
+    # the old address is not asked any more
+    asked.clear()
+    rm.refresh_devices()
+    e._update_presence()
+    assert asked == ["192.168.60.20"] and not e._offline
+
+    # another device with the same name that has receivers of its own, or the
+    # second port of a device that still answers on the first: nothing moves
+    where["192.168.70.1"] = "Remote AVIO"
+    dante.note_announcement("192.168.70.1", HELLO_AVIO)
+    rm.refresh_devices()            # same name: the second address is not listed
+    e._update_presence()
+    assert rx.dante_device_ip == "192.168.60.20"

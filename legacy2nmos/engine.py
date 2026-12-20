@@ -899,7 +899,12 @@ class Engine:
     def _dante_device_id(self, ip):
         """NMOS device id of a Dante device: derived from the node id and the
         device's address, so it is the same after every restart and needs no
-        storage. (Receivers and flows are bound to the address as well.)"""
+        storage. (Receivers and flows are bound to the address as well.) A
+        device that moved to another address keeps the id it had there (see
+        _device_moved)."""
+        kept = self.config["device_ids"].get(ip)
+        if kept:
+            return kept
         return str(uuid.uuid5(uuid.UUID(self.config["node_id"]), "dante-device/" + ip))
 
     def _stream_device_id(self, stream):
@@ -953,12 +958,23 @@ class Engine:
             wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
             wanted |= {s["src_ip"] for s in self.streams.values()
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
+        moved = False
         if only_ip is not None:
             wanted &= {only_ip}
+        else:
+            for old in sorted(wanted - present):
+                new = self._moved_to(old)
+                if new:
+                    self._device_moved(old, new)
+                    wanted.discard(old)
+                    moved = True
         offline = set(self._offline) if only_ip is not None else set()
         offline -= present
         for ip in wanted - present:
-            if ip in self._offline or dante.control_port_state(ip) != "open":
+            # a device found by its announcement that stopped answering is not
+            # asked again (it may belong to another gateway now)
+            if (ip in self._offline or ip in self.receivers.gave_up
+                    or dante.control_port_state(ip) != "open"):
                 offline.add(ip)
         gone, back = offline - self._offline, self._offline - offline
         self._offline = offline
@@ -970,8 +986,77 @@ class Engine:
         if back:
             for ip in back:
                 self._log(f"Dante device {ip} answers again — back in the registry")
-            if self._node_registered:
-                self._sync_receivers()
+        if (back or moved) and self._node_registered:
+            self._sync_receivers()
+
+    def _moved_to(self, old):
+        """The address a device we know under `old` answers on now, or None.
+
+        A device is recognised by the name it reports. It counts as moved when
+        that name shows up on an address we have nothing for yet (no
+        receivers, no remembered name) and the old address is not the same
+        device any more — so a second device with the same name, or the other
+        port of a redundant device, is not taken for it."""
+        from .dante_devices import query_manual_device
+        with self.lock:
+            name = self.config["device_names"].get(old)
+            taken = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
+            taken |= set(self.config["device_names"])
+            new = next((d.ip for d in self.receivers.devices
+                        if name and d.reachable and d.name == name and d.ip != old
+                        and d.ip not in taken), None)
+        if not new:
+            return None
+        if old not in self._offline and old not in self.receivers.gave_up:
+            try:
+                there = query_manual_device(old)
+            except Exception:  # noqa: BLE001
+                there = None
+            if there is not None and there.reachable and there.name == name:
+                return None                 # still there: two ports of one device
+        return new
+
+    def _device_moved(self, old, new):
+        """A Dante device has a new address: everything kept under the old one
+        follows it — receivers, its NMOS device id (and so its annotations),
+        names, the channels of its flows, "defaults already made". The old
+        address is not asked again."""
+        from . import dante
+        did = self._dante_device_id(old)
+        with self.lock:
+            name = self.config["device_names"].pop(old, None)
+            if name:
+                self.config["device_names"][new] = name
+            for rx in self.receivers.receivers.values():
+                if rx.dante_device_ip == old:
+                    rx.dante_device_ip = new
+            for r in self.config["receivers"]:
+                if r.get("dante_device_ip") == old:
+                    r["dante_device_ip"] = new
+            self.config["device_ids"].pop(old, None)
+            self.config["device_ids"][new] = did
+            if old in self.config["manual_devices"]:
+                self.config["manual_devices"].remove(old)   # it was found without it
+            chans = self.config["flow_channels"]
+            for key in [k for k in chans if k.startswith(old + "|")]:
+                chans[new + key[len(old):]] = chans.pop(key)
+            for done in ("auto_done_rx", "auto_done_tx"):
+                self.config[done] = [new if k == old else k for k in self.config[done]]
+            latency = self.config["auto_done_latency"]
+            if old in latency:
+                latency[new] = latency.pop(old)
+            self.config.save()
+            self.receivers.devices = [d for d in self.receivers.devices if d.ip != old]
+            self.receivers._reachable.pop(old, None)
+            # its flows are read again from the new address
+            streams = [s["hash"] for s in self.streams.values()
+                       if s["origin"] in ("dante", "dante-tx") and s.get("src_ip") == old]
+            self._offline.discard(old)
+        dante.forget_announced(old)
+        for h in streams:
+            self.remove_stream(h)
+        self._log(f"Dante device {name or old} moved from {old} to {new} — its "
+                  f"receivers and settings follow, {old} is no longer asked")
 
     def _remember_device_names(self):
         """Keep the name each device with receivers here (or added by hand)
@@ -980,6 +1065,10 @@ class Engine:
         with self.lock:
             keep = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
             keep |= set(self.config["manual_devices"])
+            # ... and of the ones with flows here: the name is also how a
+            # device is recognised on a new address (see _moved_to)
+            keep |= {s["src_ip"] for s in self.streams.values()
+                     if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
             names = {ip: n for ip, n in self.config["device_names"].items() if ip in keep}
             for d in self.receivers.devices:
                 if d.reachable and d.ip in keep and d.name and d.name != d.ip:
@@ -1123,6 +1212,7 @@ class Engine:
             for key in [k for k in chans if k.startswith(ip + "|")]:
                 del chans[key]
             self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
+            self.config["device_ids"].pop(ip, None)
             name = self.config["device_names"].pop(ip, None)
             self.config.save()
         self._log(f"Dante device {name + ' (' + ip + ')' if name else ip} removed"
