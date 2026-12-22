@@ -56,7 +56,10 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 2. **Live-Test** nur gegen ein TESTGERÄT (AES67 an, 48 kHz, PTP gelockt).
 3. **Sync-Domain (PTP)** noch NotUsed — PTP-Status per Conmon (Typ 0x0020) ergänzen.
 4. **`@52:54` für Ziel-Kanäle >2** verifizieren (Capture mit 4/8 Kanälen).
-5. Unklare Felder: `0x3201 @16` (`4202`) und `@76` (`0x1E240`) — bleiben Template.
+5. Unklares Feld: `0x3201 @16` (`4202`) — bleibt Template. `@74:80` ist die
+   SDP-Session-ID (`o=`-Zeile, 48 Bit; 8ch.pcapng, Dante Controller) und wird seit
+   1.30.6 aus dem SDP gesetzt; ohne SDP bleibt der Template-Wert `0x1E240`.
+   Live-Wirkung noch UNVERIFIZIERT (Sender lief beim Test nicht).
 
 ## Sicherheit / Betrieb
 

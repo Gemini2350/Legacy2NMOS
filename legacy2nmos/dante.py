@@ -8,6 +8,7 @@ Feldkarte 0x3201 (112 B) "Quellkanal -> Ziel-Dante-Kanal mappen":
      @4:6    Transaction-ID
      @52:54  Kanalzahl des Streams (SDP rtpmap)  [bestaetigt: 8 bei L24/48000/8]
      @68:72  Source-IP (Sender, unicast)          [bestaetigt]
+     @74:80  SDP-Session-ID (o=-Zeile, 48 Bit)    [bestaetigt via 8ch.pcapng]
      @96:98  Ziel-Dante-RX-Kanal                  [BESTAETIGT via Dante3.pcapng]
      @102    Quell-Stream-Kanal (1 Byte)          [bestaetigt: 1..6 beobachtet]
      @106:108 RTP-Port                            [bestaetigt]
