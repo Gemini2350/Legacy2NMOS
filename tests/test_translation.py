@@ -358,3 +358,26 @@ def test_transport_params_do_not_tell_the_channel_count():
     two_legs = [{"multicast_ip": "239.69.1.1"}, {"multicast_ip": "239.69.1.2"}]
     assert params_to_sdp(two_legs[:1], 2).channels == 2
     assert params_to_sdp(two_legs, 1).channels == 1
+
+
+def test_map_writes_sdp_session_id_like_dante_controller():
+    # Dante Controller capture (8ch.pcapng, 10.237.9.102 -> .101): the 0x3201
+    # map carries the SDP o= session id 3065504972800 at @74:80.
+    sdp = parse_aes67_sdp(
+        "v=0\no=- 3065504972800 3065504972800 IN IP4 10.237.17.100\n"
+        "s=Matrox4\nm=audio 5004 RTP/AVP 97\nc=IN IP4 239.111.0.5/128\n"
+        "a=source-filter: incl IN IP4 239.111.0.5 10.237.17.100\n"
+        "a=rtpmap:97 L24/48000/8\na=ptime:1\n")
+    assert sdp.session_id == 3065504972800
+    assert sdp.source_ip == "10.237.17.100" and sdp.channels == 8
+    pkt = dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
+                                  1, 1, 0x26, stream_channels=sdp.channels,
+                                  session_id=sdp.session_id)
+    assert pkt[74:80].hex() == "02c9be55c000"
+    assert pkt[52:54] == b"\x00\x08" and pkt[102] == 1
+    assert int.from_bytes(pkt[96:98], "big") == 1
+    assert pkt[108:112] == bytes([239, 111, 0, 5])
+    # without a session id the old template value stays (no behaviour change)
+    old = dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
+                                  1, 1, 0x26, stream_channels=8)
+    assert old[74:80] == dante.TPL_3201[74:80]

@@ -47,6 +47,7 @@ O_TXID, O_SRC, O_STREAMCH, O_PORT, O_MCAST = 4, 68, 102, 106, 108
 O_DESTCH = 96                        # 16-bit dest Dante RX channel in 0x3201
 O_TXID2, O_DANTECH = 4, 20           # 0x3410 target channel @20:22
 O_STREAMCHS = 52                     # 16-bit channel count of the stream in 0x3201
+O_SESSION = 74                       # 6-byte SDP o= session id in 0x3201 (Controller capture)
 
 
 def build_bind(dante_channel: int, txid: int = 0x20) -> bytes:
@@ -59,12 +60,19 @@ def build_bind(dante_channel: int, txid: int = 0x20) -> bytes:
 
 def build_map_channel(source_ip: str, multicast_ip: str, rtp_port: int,
                       stream_channel: int, dante_channel: int = 1,
-                      txid: int = 0x20, *, stream_channels: int) -> bytes:
+                      txid: int = 0x20, *, stream_channels: int,
+                      session_id: int | None = None) -> bytes:
     """0x3201: mappt einen Quell-Stream-Kanal auf einen Ziel-Dante-RX-Kanal.
-    stream_channels = Kanalzahl des ganzen Streams laut SDP."""
+    stream_channels = Kanalzahl des ganzen Streams laut SDP.
+    session_id = SDP o= session id (6 Byte @74:80). Dante Controller schreibt
+    sie dort; ohne sie bleibt der Template-Wert aus den alten Captures."""
     if not 1 <= stream_channels <= 0xFFFF:
         raise ValueError("stream_channels muss 1..65535 sein")
     p = bytearray(TPL_3201)
+    if session_id is not None:
+        if not 0 <= session_id < 1 << 48:
+            raise ValueError("session_id muss 0..2^48-1 sein")
+        p[O_SESSION:O_SESSION + 6] = session_id.to_bytes(6, "big")
     p[O_STREAMCHS:O_STREAMCHS + 2] = stream_channels.to_bytes(2, "big")
     p[O_TXID:O_TXID + 2] = txid.to_bytes(2, "big")
     p[O_SRC:O_SRC + 4] = socket.inet_aton(source_ip)

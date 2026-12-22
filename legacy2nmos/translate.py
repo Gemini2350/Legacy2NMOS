@@ -59,7 +59,8 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
             "map stream-ch %d -> dante-ch %d" % (stream_ch, dante_ch),
             dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
                                     stream_ch, dante_ch, txid,
-                                    stream_channels=sdp.channels), 0x3201, True))
+                                    stream_channels=sdp.channels,
+                                    session_id=sdp.session_id or None), 0x3201, True))
     for label, pkt, opcode, required in packets:
         # The 0x3410 bind is AES67-family only: Neutrik answers it with error
         # 0x0030 and still subscribes through the 0x3201 map. So only the map

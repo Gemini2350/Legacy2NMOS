@@ -14,6 +14,9 @@ class SdpParams:
     payload_type: int = 96
     sample_rate: int = 48000
     ptime: float = 1.0
+    # o= session id (RFC 8866 5.2). Dante Controller writes it into the 0x3201
+    # map at bytes 74:80, so the device ties the subscription to this stream.
+    session_id: int = 0
 
 
 def parse_aes67_sdp(sdp: str) -> SdpParams:
@@ -35,6 +38,8 @@ def parse_aes67_sdp(sdp: str) -> SdpParams:
             parts = line.split()
             if len(parts) >= 6 and not p.source_ip:
                 p.source_ip = parts[5]
+            if len(parts) >= 2 and parts[1].isdigit():
+                p.session_id = int(parts[1])
         elif line.startswith("a=rtpmap:"):
             m = re.search(r"L(?:16|24)/(\d+)(?:/(\d+))?", line)
             if m:
