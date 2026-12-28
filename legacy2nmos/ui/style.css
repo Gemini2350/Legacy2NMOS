@@ -241,6 +241,7 @@ button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-s
 .dev-line .dim .sub { display: block; font-size: 0.72rem; }
 .dev-line .c3, .dev-line .c4 { display: flex; flex-wrap: wrap; gap: 1px 10px; }
 .dev-line .wide { grid-column: span 2; }
+.dev-line .gm { flex-basis: 100%; font-size: 0.7rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dev-line .num { font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dev-line .num.bad { color: var(--err); font-weight: 700; }
 .dev-line .c7 { white-space: nowrap; }
@@ -294,7 +295,12 @@ button.expand[aria-expanded="true"]::before { transform: rotate(90deg); }
 button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text); }
 @media (prefers-reduced-motion: reduce) { button.expand::before { transition: none; } }
 
-.dev > .device-body { padding-left: 30px; }
+/* what is on the device sits indented under its name, set off by a line */
+.dev > .device-body {
+  margin: 6px 12px 10px 52px;
+  border-left: 3px solid var(--border);
+  background: #fff;
+}
 .dev > .device-body[hidden] { display: none; }
 .dev-none { padding: 18px 14px; color: var(--text-dim); font-size: 0.85rem; }
 .dev-none button { margin-left: 8px; }
@@ -312,7 +318,7 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
   .dev-line .c3 { display: none; }
   .dev-line .c4 { grid-column: 1 / -1; padding-left: 46px; grid-row: 3; }
   .dev-line .wide { display: flex; grid-column: 1 / -1; padding-left: 46px; grid-row: 3; }
-  .dev > .device-body { padding-left: 0; }
+  .dev > .device-body { margin-left: 18px; }
 }
 #lawo-list, #cymatic-list { display: flex; flex-direction: column; gap: 14px; }
 

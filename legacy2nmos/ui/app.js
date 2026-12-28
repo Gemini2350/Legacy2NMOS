@@ -274,7 +274,7 @@ function deviceEntry(d, senders = [], receivers = []) {
   return {
     ip: d.ip, name: d.name || "", d, senders, receivers, offline: false,
     type: deviceType(d), ptpBad, noAudio, level,
-    text: [d.name, d.ip, d.mac, deviceType(d), d.model].join(" ").toLowerCase(),
+    text: [d.name, d.ip, d.mac, deviceType(d), d.model, d.clock_gm].join(" ").toLowerCase(),
     inner: [...senders.map((s) => [s.name, s.mcast].join(" ")),
             ...receivers.map((r) => [r.label, r.sender_name, r.sender_device, r.source].join(" "))]
       .join(" ").toLowerCase(),
@@ -451,7 +451,9 @@ function deviceRow(e, open) {
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
-      <span class="c4">${clockBadges(d)}</span>
+      <span class="c4">${clockBadges(d)}${d.clock_gm
+        ? `<span class="gm mono" title="PTP grandmaster this device follows${
+            d.clock_domain != null ? " (domain " + d.clock_domain + ")" : ""}">GM ${esc(d.clock_gm)}</span>` : ""}</span>
       <span class="c5 num">${senders.length ? `<span class="tag tx">TX</span>${senders.length}` : ""}</span>
       <span class="c6 num${e.noAudio ? " bad" : ""}" title="${rxTip}">${
         receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
