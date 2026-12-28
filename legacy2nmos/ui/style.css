@@ -148,11 +148,171 @@ button.pencil:hover { color: var(--text); background: #fff; border-color: #b9b4a
 
 /* ---------------------------------------------------------------- device cards */
 
+/* ---------------------------------------------------------------- device list */
+
+/* search, quick filters and how many are shown, above the list */
+.list-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+}
+.list-tools[hidden] { display: none; }
+.list-tools .note { margin-left: auto; }
+#device-search {
+  flex: 1 1 220px;
+  max-width: 360px;
+  background: #fff;
+  color: var(--text);
+  border: 1px solid #b9b4a8;
+  border-radius: 2px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  font-family: inherit;
+}
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+button.filter { padding: 4px 6px 4px 10px; font-size: 0.8rem; border-radius: 999px; }
+button.filter:disabled { opacity: 0.55; cursor: default; background: transparent; border-color: var(--border); }
+button.filter.hit .count { background: var(--err); color: #fff; }
+button.filter.on { background: var(--dark); border-color: var(--dark); color: #fff; }
+button.filter.on .count { background: rgba(255, 255, 255, 0.2); color: #fff; }
+
 #device-list {
+  border: 1px solid var(--dark);
+  background: var(--bg-panel);
+  container-type: inline-size;
+}
+#device-list[hidden] { display: none; }
+
+/* one device = one line; the columns line up over the whole list */
+.dev-line {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(430px, 100%), 1fr));
-  gap: 14px;
-  align-items: start;
+  grid-template-columns:
+    minmax(170px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
+    52px 52px 84px 190px;
+  align-items: center;
+  gap: 0 12px;
+  padding: 6px 12px 6px 6px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.dev-line > span { min-width: 0; }
+.dev + .dev, .dev-cols + .dev { border-top: 1px solid var(--line); }
+.dev-line:hover { background: var(--bg-row); }
+.dev.open > .dev-line { background: var(--bg-row); border-bottom: 1px solid var(--line); }
+
+/* the column heads */
+.dev-cols {
+  min-height: 0;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  background: var(--dark-head);
+  color: var(--on-dark-dim);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: default;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.dev-cols:hover { background: var(--dark-head); }
+.dev-cols .c0 { padding-left: 46px; }
+button.sort {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+button.sort:hover, button.sort.on { background: none; color: #fff; }
+button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-size: 0.6rem; color: var(--accent); }
+
+.dev-line .c0 { display: flex; align-items: center; gap: 6px; }
+.dev-name { font-weight: 600; font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-name + button.pencil { margin-left: -4px; flex: none; }
+.dev.offline .dev-name { color: var(--text-dim); }
+.dev-line .mono { font-family: var(--mono); font-size: 0.78rem; }
+.dev-line .dim { font-size: 0.8rem; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-line .dim .sub { display: block; font-size: 0.72rem; }
+.dev-line .c3, .dev-line .c4 { display: flex; flex-wrap: wrap; gap: 1px 10px; }
+.dev-line .wide { grid-column: span 2; }
+.dev-line .num { font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dev-line .num.bad { color: var(--err); font-weight: 700; }
+.dev-line .c7 { white-space: nowrap; }
+.dev-line .c7 button.pencil { padding: 2px 4px; }
+.dev-actions { display: flex; justify-content: flex-end; gap: 6px; position: relative; }
+.dev-actions .menu button {
+  background: none;
+  border: none;
+  border-radius: 0;
+  text-align: left;
+  white-space: nowrap;
+  padding: 7px 12px;
+  font-size: 0.82rem;
+}
+.dev-actions .menu button:hover { background: #ece8df; }
+
+/* TX / RX in front of a count, as in the lanes below */
+.tag {
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #fff;
+  padding: 1px 4px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.tag.tx { background: var(--accent); }
+.tag.rx { background: var(--rx); }
+
+/* the device's state at a glance */
+.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #9d998f; }
+.dot.ok { background: var(--ok); }
+.dot.warn { background: #d39a00; }
+.dot.err { background: var(--err); }
+.dot.off { background: none; border: 2px solid #9d998f; }
+
+/* the arrow that opens a device */
+button.expand {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border-color: transparent;
+  color: var(--text-dim);
+  line-height: 1;
+}
+button.expand::before { content: "▸"; display: inline-block; font-size: 0.8rem; transition: transform 0.12s; }
+button.expand[aria-expanded="true"]::before { transform: rotate(90deg); }
+button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text); }
+@media (prefers-reduced-motion: reduce) { button.expand::before { transition: none; } }
+
+.dev > .device-body { padding-left: 30px; }
+.dev > .device-body[hidden] { display: none; }
+.dev-none { padding: 18px 14px; color: var(--text-dim); font-size: 0.85rem; }
+.dev-none button { margin-left: 8px; }
+
+/* narrower: type and latency go first, then the list becomes two-line entries */
+@container (max-width: 980px) {
+  .dev-line { grid-template-columns: minmax(160px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
+  .dev-line .c2, .dev-line .c7 { display: none; }
+}
+@container (max-width: 700px) {
+  .dev-cols { display: none; }
+  .dev-line { grid-template-columns: 1fr auto auto auto; gap: 2px 10px; }
+  .dev-line .c0 { grid-column: 1 / -1; }
+  .dev-line .c1 { padding-left: 46px; }
+  .dev-line .c3 { display: none; }
+  .dev-line .c4 { grid-column: 1 / -1; padding-left: 46px; grid-row: 3; }
+  .dev-line .wide { display: flex; grid-column: 1 / -1; padding-left: 46px; grid-row: 3; }
+  .dev > .device-body { padding-left: 0; }
 }
 #lawo-list, #cymatic-list { display: flex; flex-direction: column; gap: 14px; }
 
