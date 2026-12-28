@@ -721,3 +721,21 @@ label { display: block; font-size: 0.8rem; color: var(--text-dim); margin-bottom
   max-height: 55vh;
   white-space: pre-wrap;
 }
+
+/* channel matrix: stream channels across, module channels down */
+.modal.modal-wide { width: auto; min-width: 460px; max-width: min(92vw, 900px); }
+.mx-wrap { overflow: auto; max-height: 60vh; margin: 6px 0 10px; }
+.mx { border-collapse: collapse; }
+.mx th, .mx td { padding: 2px; border: 0; background: none; }
+.mx thead th { font: 600 0.75rem var(--mono); color: var(--text-dim); text-align: center; padding-bottom: 6px; }
+.mx-corner { font-size: 0.68rem; line-height: 1.5; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); text-align: right; padding-right: 10px !important; vertical-align: bottom; }
+.mx tr.first > * { padding-top: 8px; }
+.mx tbody tr.first:not(:first-child) > * { border-top: 1px solid var(--line); }
+.mx-rx { text-align: left; vertical-align: top; padding-right: 14px !important; font-weight: 400; font-size: 0.85rem; white-space: nowrap; }
+.mx-rx .note { display: block; }
+.mx-ch { font: 0.8rem var(--mono); color: var(--text-dim); text-align: right; padding-right: 8px !important; }
+.mx-cell { display: block; width: 26px; height: 26px; padding: 0; margin: 0; border-radius: 6px; border: 2px dotted var(--border); background: none; cursor: pointer; }
+.mx-cell:hover { border-color: var(--rx); border-style: solid; }
+.mx-cell.on { background: var(--rx); border: 2px solid var(--rx); }
+.mx-cell.was { border-color: var(--rx); }
+.mx-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
