@@ -75,11 +75,15 @@ class ReceiverManager:
 
     # ------------------------------------------------------------- config
 
-    def add(self, label, dante_device_ip, dante_base_channel, channels=2):
+    def add(self, label, dante_device_ip, dante_base_channel, channels=2, nmos_id=None):
+        """nmos_id: the id to give it (derived from the device's MAC by the
+        engine); a random one when none is given or it is taken already."""
         rx = ReceiverMap(label=label, dante_device_ip=dante_device_ip,
                          dante_base_channel=int(dante_base_channel),
                          channels=int(channels))
         with self.lock:
+            if nmos_id and nmos_id not in self.receivers:
+                rx.nmos_id = nmos_id
             self.receivers[rx.nmos_id] = rx
             self.state[rx.nmos_id] = _fresh_state()
             self.config["receivers"].append(asdict(rx))

@@ -29,6 +29,10 @@ DEFAULTS = {
                                  # shown on its card while it does not answer
     "device_ids": {},            # "<device ip>" -> NMOS device id, for a device that
                                  # moved to this address and keeps the id it had
+    "device_macs": {},           # "<device ip>" -> MAC the Dante device there reported:
+                                 # how it is told from others and found on a new address
+    "mac_ids": False,            # set once the ids of the devices known before
+                                 # MAC-derived ids existed were kept (see engine)
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "annotations": {},           # IS-13: "<kind>:<id>" -> {label, description, tags}
     "sap_enabled": False,        # run the SAP discovery listener + show its tab

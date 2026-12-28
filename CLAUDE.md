@@ -48,6 +48,19 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 - **sender_id-Feedback**: Bei IS-05-Aktivierung wird `subscription.sender_id/active`
   gesetzt und der Receiver re-registriert (Controller sieht den verbundenen Sender).
 
+## Geräte-Identität über die MAC (Stand 2026-12-28)
+
+- Jede Statusmeldung (`ffff`) und jeder Heartbeat (`fffe`) trägt bei `@8:16` die
+  8-Byte-Geräte-ID: `001dc1 fffe 5266a3` (EUI-64: AVIO, QSC) oder `40d8550ca5c7 0000`
+  (Neutrik). Gegen die Ethernet-Absender in `docs/metering_avio_dc.pcap` und
+  `docs/delete_flow_neutrik.pcapng` geprüft (`dante.parse_device_mac`).
+- NMOS-IDs neuer Dante-Geräte: `uuid5(MAC_NAMESPACE, MAC)` (Device, Sender, Receiver) —
+  gleich auf jeder Adresse und in jeder Installation. Geräte, die eine Installation
+  schon kannte, behalten ihre alte ID (`device_ids`, einmalige Übernahme, `mac_ids`).
+- Wiedererkennen nach Adresswechsel zuerst über die MAC (`device_macs`), der Name ist
+  nur noch Rückfall. Ein neues Gerät wartet bis zu 20 s auf seine MAC.
+- LIVE UNVERIFIZIERT: nur Offline-Tests (`tests/test_device_identity.py`).
+
 ## OFFENE PUNKTE
 
 1. **`0x3410`-Bind**: In Dante3.pcapng nicht enthalten (nur 0x3400-Queries). Rolle

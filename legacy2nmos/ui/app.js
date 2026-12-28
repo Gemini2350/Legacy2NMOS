@@ -307,7 +307,7 @@ function deviceCard(d, senders, receivers) {
         <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Rename this Dante device" aria-label="Rename this Dante device"></button>
-        <span class="mono device-ip">${esc(d.ip)}</span>
+        <span class="mono device-ip" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")

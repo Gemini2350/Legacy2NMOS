@@ -17,8 +17,26 @@ QUERY_CACHE_TTL = 10
 EXTERNAL_RECHECK_INTERVAL = 30   # s between 'is the foreign sender still there?' checks
 
 
+# NMOS ids of Dante devices (and of their senders and receivers) are derived
+# from the device's MAC under this fixed namespace: the same device has the same
+# ids in every installation, also after the configuration was lost.
+MAC_NAMESPACE = uuid.UUID("8c2f9cac-4941-5990-8e4c-2bd843cc4537")
+IDENTITY_GRACE = 20.0   # s a device seen for the first time is held back for its MAC
+
+
 def gen_id():
     return str(uuid.uuid4())
+
+
+def mac_device_id(mac):
+    """NMOS device id of the Dante device with this MAC ("aa:bb:cc:dd:ee:ff")."""
+    return str(uuid.uuid5(MAC_NAMESPACE, "dante-device/" + mac.lower()))
+
+
+def mac_receiver_id(mac, base_channel, channels):
+    """NMOS receiver id for RX channels base..base+n-1 of the device with this MAC."""
+    return str(uuid.uuid5(MAC_NAMESPACE,
+                          f"dante-receiver/{mac.lower()}/{int(base_channel)}/{int(channels)}"))
 
 
 def now_ts():
@@ -88,6 +106,11 @@ class Engine:
         self._flow_lock = threading.RLock()  # create / move / delete of TX flows, one at a time
         self._changed = set()           # device ips that reported a change: refresh just those
         self._offline = set()           # Dante device ips that do not answer: not in the registry
+        self._dids = {}                 # device ip -> NMOS device id handed out in this run
+        self._first_seen = {}           # device ip -> when it was first held back for its MAC
+        self._held = set()              # device ips held back until their MAC is known
+        self._replaced_logged = set()   # (ip, mac): "another device answers there" said once
+        self._keep_existing_device_ids()
         self._cached_ip = None   # resolved advertised IP, kept stable per run
         self._cached_mac = (None, "")   # (ip, MAC of its interface)
         self._rescan = threading.Event()   # set by Dante change notifications
@@ -286,6 +309,7 @@ class Engine:
     def _with_sender_names(self, dante_state):
         for d in dante_state["devices"]:
             d["tx_suggest"] = self._free_multicast(d["ip"], d.get("mcast_prefix"))
+            d["mac"] = self._device_mac(d["ip"])
             since = self._aes67_pending.get(d["ip"])
             if since is None:
                 continue
@@ -847,7 +871,7 @@ class Engine:
             key = f"{stream.get('src_ip') or ''}/{where}"
         else:
             key = f"{did}/{self._stream_channels(stream) or where}"
-        node = uuid.UUID(self.config["node_id"])
+        node = self._id_namespace(did, stream.get("src_ip"))
         with self.lock:
             taken = {s.get("sender_id") for s in self.streams.values() if s is not stream}
         # a second flow with the same channels (or address) is "#2", "#3", ...
@@ -963,15 +987,76 @@ class Engine:
     # -- one NMOS device per Dante device ----------------------------------
 
     def _dante_device_id(self, ip):
-        """NMOS device id of a Dante device: derived from the node id and the
-        device's address, so it is the same after every restart and needs no
-        storage. (Receivers and flows are bound to the address as well.) A
-        device that moved to another address keeps the id it had there (see
-        _device_moved)."""
+        """NMOS device id of a Dante device: derived from its MAC (see
+        MAC_NAMESPACE), so it is the same after every restart, on every address
+        and in every installation. In this order:
+
+        - the id kept for this address: a device that was known before
+          MAC-derived ids existed, or that moved here, keeps the id it had;
+        - the id already handed out in this run (an id never changes while the
+          gateway runs);
+        - derived from the MAC the device reports;
+        - while no MAC is known: derived from the node id and the address, as
+          it always was. Once such an id is in use it is kept for good (see
+          _remember_device_names), so a MAC that turns up later changes nothing."""
         kept = self.config["device_ids"].get(ip)
         if kept:
             return kept
+        used = self._dids.get(ip)
+        if used:
+            return used
+        mac = self._device_mac(ip)
+        did = mac_device_id(mac) if mac else self._address_device_id(ip)
+        self._dids[ip] = did
+        return did
+
+    def _address_device_id(self, ip):
+        """The id a device had before MAC-derived ids: from node id and address."""
         return str(uuid.uuid5(uuid.UUID(self.config["node_id"]), "dante-device/" + ip))
+
+    def _device_mac(self, ip):
+        """MAC of the Dante device on this address: the one remembered for it,
+        else the one it reports right now; "" when it never told us."""
+        from . import dante
+        return self.config["device_macs"].get(ip) or dante.device_mac(ip)
+
+    def _id_namespace(self, did, ip):
+        """Namespace for the ids of a device's senders: the fixed one when the
+        device id itself comes from the MAC, else the node id as before (so the
+        senders of a device that kept its old id keep theirs)."""
+        mac = self._device_mac(ip) if ip else ""
+        if mac and did == mac_device_id(mac):
+            return MAC_NAMESPACE
+        return uuid.UUID(self.config["node_id"])
+
+    def _keep_existing_device_ids(self):
+        """Once, when MAC-derived ids arrive in an installation: every Dante
+        device known so far keeps the id it has (controllers hold connections
+        and annotations under it). Only devices that are new get MAC ids."""
+        if self.config["mac_ids"]:
+            return
+        known = set(self.config["device_names"])
+        known |= {r.get("dante_device_ip") for r in self.config["receivers"]}
+        for ip in sorted(ip for ip in known if ip):
+            self.config["device_ids"].setdefault(ip, self._address_device_id(ip))
+        self.config["mac_ids"] = True
+        self.config.save()
+
+    def _identity_settled(self, ip):
+        """May this device get NMOS resources yet? A device seen for the first
+        time is held back until it told us its MAC (seconds, over the status
+        channel) — otherwise it would start with an address-derived id. After
+        IDENTITY_GRACE it goes ahead without one."""
+        if (ip in self.config["device_ids"] or ip in self._dids or self._device_mac(ip)
+                or not getattr(getattr(self, "status", None), "_running", False)):
+            self._held.discard(ip)
+            return True
+        first = self._first_seen.setdefault(ip, time.time())
+        if time.time() - first > IDENTITY_GRACE:
+            self._held.discard(ip)
+            return True
+        self._held.add(ip)
+        return False
 
     def _stream_device_id(self, stream):
         """The NMOS device a stream's sender belongs to: the Dante device that
@@ -1032,12 +1117,17 @@ class Engine:
         if only_ip is not None:
             wanted &= {only_ip}
         else:
-            for old in sorted(wanted - present):
+            # ... and an address where another device answers now (its MAC is
+            # not the one remembered there): ours may be somewhere else
+            replaced = self._replaced_devices(wanted & present)
+            for old in sorted((wanted - present) | replaced):
                 new = self._moved_to(old)
                 if new:
                     self._device_moved(old, new)
                     wanted.discard(old)
                     moved = True
+                elif old in replaced:
+                    self._device_replaced(old)
         offline = set(self._offline) if only_ip is not None else set()
         offline -= present
         for ip in wanted - present:
@@ -1059,22 +1149,64 @@ class Engine:
         if (back or moved) and self._node_registered:
             self._sync_receivers()
 
+    def _replaced_devices(self, ips):
+        """Of these addresses, the ones where a device with another MAC than
+        the one remembered there has answered in the last seconds."""
+        from . import dante
+        with self.lock:
+            macs = dict(self.config["device_macs"])
+        return {ip for ip in ips
+                if macs.get(ip) and dante.device_mac(ip, 30) not in ("", macs[ip])}
+
+    def _device_replaced(self, ip):
+        """Another device answers on the address of one we know, and ours was
+        not found anywhere else: what is configured for the address stays
+        there and now acts on the new device. Said once, the new MAC is taken."""
+        from . import dante
+        live = dante.device_mac(ip, 30)
+        if not live:
+            return
+        with self.lock:
+            old = self.config["device_macs"].get(ip)
+            self.config["device_macs"][ip] = live
+            self.config.save()
+            name = self.config["device_names"].get(ip)
+        if (ip, live) not in self._replaced_logged:
+            self._replaced_logged.add((ip, live))
+            self._log(f"Another Dante device answers on {ip} now (MAC {live}, was {old}"
+                      f"{', ' + name if name else ''}) — receivers and settings kept "
+                      f"for this address act on it")
+
     def _moved_to(self, old):
         """The address a device we know under `old` answers on now, or None.
 
-        A device is recognised by the name it reports. It counts as moved when
-        that name shows up on an address we have nothing for yet (no
-        receivers, no remembered name) and the old address is not the same
-        device any more — so a second device with the same name, or the other
-        port of a redundant device, is not taken for it."""
+        A device is recognised by its MAC: it moved when the MAC remembered
+        for `old` is reported from another address and no longer from `old`
+        (a redundant device reports it from both ports — that is not a move).
+
+        Without a MAC it is recognised by the name it reports, as before: it
+        counts as moved when that name shows up on an address we have nothing
+        for yet (no receivers, no remembered name) and the old address is not
+        the same device any more — so a second device with the same name, or
+        the other port of a redundant device, is not taken for it. A device
+        whose MAC is known to be another one is never taken for it by name."""
+        from . import dante
         from .dante_devices import query_manual_device
         with self.lock:
             name = self.config["device_names"].get(old)
+            mac = self.config["device_macs"].get(old)
             taken = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
             taken |= set(self.config["device_names"])
-            new = next((d.ip for d in self.receivers.devices
-                        if name and d.reachable and d.name == name and d.ip != old
-                        and d.ip not in taken), None)
+            free = [d for d in self.receivers.devices
+                    if d.reachable and d.ip != old and d.ip not in taken]
+        if mac:
+            new = next((d.ip for d in free if dante.device_mac(d.ip) == mac), None)
+            if new:
+                # heard from the old address in the last seconds as well: the
+                # two ports of one device
+                return None if dante.device_mac(old, 30) == mac else new
+        new = next((d.ip for d in free if name and d.name == name
+                    and not (mac and dante.device_mac(d.ip) not in ("", mac))), None)
         if not new:
             return None
         if old not in self._offline and old not in self.receivers.gave_up:
@@ -1105,6 +1237,11 @@ class Engine:
                     r["dante_device_ip"] = new
             self.config["device_ids"].pop(old, None)
             self.config["device_ids"][new] = did
+            self._dids.pop(old, None)
+            self._dids.pop(new, None)
+            mac = self.config["device_macs"].pop(old, None) or dante.device_mac(new)
+            if mac:
+                self.config["device_macs"][new] = mac
             if old in self.config["manual_devices"]:
                 self.config["manual_devices"].remove(old)   # it was found without it
             chans = self.config["flow_channels"]
@@ -1123,6 +1260,7 @@ class Engine:
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip") == old]
             self._offline.discard(old)
         dante.forget_announced(old)
+        dante.DEVICE_MAC.pop(old, None)
         for h in streams:
             self.remove_stream(h)
         self._log(f"Dante device {name or old} moved from {old} to {new} — its "
@@ -1132,6 +1270,7 @@ class Engine:
         """Keep the name each device with receivers here (or added by hand)
         reports, so that its card can still say which device it is while it does
         not answer. For display only: nothing is found or asked through it."""
+        from . import dante
         with self.lock:
             keep = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
             keep |= set(self.config["manual_devices"])
@@ -1144,8 +1283,29 @@ class Engine:
             for d in self.receivers.devices:
                 if d.reachable and d.ip in keep and d.name and d.name != d.ip:
                     names[d.ip] = d.name
-            if names != self.config["device_names"]:
+            # the MAC of each of them: what it is recognised by from now on
+            # (one remembered for an address is not overwritten here — see
+            # _device_replaced)
+            macs = {ip: m for ip, m in self.config["device_macs"].items() if ip in keep}
+            for d in self.receivers.devices:
+                if d.reachable and d.ip in keep and d.ip not in macs:
+                    mac = dante.device_mac(d.ip)
+                    if mac:
+                        macs[d.ip] = mac
+            # An id that is in use and does not come from the MAC stays: the
+            # device answered without ever telling its MAC, or tells it only
+            # now. Written down, so that it is the same after a restart.
+            ids = dict(self.config["device_ids"])
+            used = keep | {s.get("src_ip") for s in self.streams.values()}
+            for ip, did in self._dids.items():
+                if ip in used and ip not in ids and not (
+                        macs.get(ip) and did == mac_device_id(macs[ip])):
+                    ids[ip] = did
+            if (names != self.config["device_names"] or macs != self.config["device_macs"]
+                    or ids != self.config["device_ids"]):
                 self.config["device_names"] = names
+                self.config["device_macs"] = macs
+                self.config["device_ids"] = ids
                 self.config.save()
 
     def _unregister_device(self, ip):
@@ -1284,6 +1444,8 @@ class Engine:
                 del chans[key]
             self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
             self.config["device_ids"].pop(ip, None)
+            self.config["device_macs"].pop(ip, None)
+            self._dids.pop(ip, None)
             # removed for good: should it ever come back it is a new device
             self._forget_defaults(ip)
             name = self.config["device_names"].pop(ip, None)
@@ -1632,7 +1794,12 @@ class Engine:
         blocked = self._aes67_block(dante_device_ip)
         if blocked:
             raise ValueError(blocked)
-        rx = self.receivers.add(label, dante_device_ip, dante_base_channel, channels)
+        # Same device, same channels -> same receiver id, whenever and wherever
+        # it is made (a controller's connection to it survives making it again).
+        mac = self._device_mac(dante_device_ip)
+        rid = mac_receiver_id(mac, dante_base_channel, channels) if mac else None
+        rx = self.receivers.add(label, dante_device_ip, dante_base_channel, channels,
+                                nmos_id=rid)
         if self._node_registered:
             self._sync_receivers()
         if self.on_receivers_changed:
@@ -2183,6 +2350,8 @@ class Engine:
             devices = [d for d in self.receivers.devices
                        if d.reachable and d.flows is not None
                        and (only_ip is None or d.ip == only_ip)]
+        # a device seen for the first time waits for its MAC (see _identity_settled)
+        devices = [d for d in devices if self._identity_settled(d.ip)]
         for d in devices:
             keys = set()
             for sdp in d.flows.values():
@@ -2215,6 +2384,8 @@ class Engine:
             receiver_ips = {r.dante_device_ip for r in self.receivers.receivers.values()}
             sender_ips = {s["src_ip"] for s in self.streams.values()}
         self._finish_auto_aes67(devices)
+        # no default receiver / flow before the device's identity is settled
+        devices = [d for d in devices if self._identity_settled(d.ip)]
         actions = dante_defaults.plan(
             devices, receiver_ips, sender_ips,
             set(self.config["auto_done_rx"]), set(self.config["auto_done_tx"]),
@@ -2468,6 +2639,13 @@ class Engine:
         i = data.find(b"Audinate")
         if i < 0:
             return
+        # The device's MAC is in every status message. A device that was held
+        # back for it (see _identity_settled) is taken up right away.
+        dante.note_device_mac(src, data)
+        if src in self._held and dante.device_mac(src):
+            self._held.discard(src)
+            self._changed.add(src)
+            self._rescan.set()
         # AES67 state messages: mostly answers to the probe every scan
         # sends, so they only count as a change when the state differs
         # from what we last saw (otherwise scan -> probe -> answer ->
