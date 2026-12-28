@@ -977,8 +977,7 @@ async function handleAction(e) {
     refresh();
   } else if (d.devrename) {
     const val = prompt(`New name for Dante device ${d.devrename}\n` +
-      `(1-31 characters: A-Z a-z 0-9 and "-"). Subscriptions that reference ` +
-      `the old name by name will lose their source.`, d.devname || "");
+      `(1-31 characters: A-Z a-z 0-9 and "-").`, d.devname || "");
     if (val === null || val.trim() === (d.devname || "")) return;
     await devicePost("/api/devices/rename", { ip: d.devrename, name: val.trim() });
     refresh();
