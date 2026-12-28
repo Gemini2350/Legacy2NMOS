@@ -381,3 +381,53 @@ def test_map_writes_sdp_session_id_like_dante_controller():
     old = dante.build_map_channel(sdp.source_ip, sdp.multicast_ip, sdp.port,
                                   1, 1, 0x26, stream_channels=8)
     assert old[74:80] == dante.TPL_3201[74:80]
+
+
+# ---- channel map: which stream channel each Dante channel takes ----
+
+def _maps(rx, sdp):
+    """(stream channel, Dante channel) of every 0x3201 the translation sends."""
+    return [(p[102], int.from_bytes(p[96:98], "big"))
+            for p in (bytes.fromhex(s["hex"]) for s in translate(rx, sdp)) if len(p) == 112]
+
+
+def test_left_and_right_speaker_take_one_channel_each():
+    """Two loudspeakers on one stereo stream: each has one Dante channel, the
+    left takes stream channel 1, the right stream channel 2."""
+    sdp = SdpParams(multicast_ip="239.69.1.1", source_ip="10.0.0.2", port=5004, channels=2)
+    left = ReceiverMap("L", "10.0.0.11", 1, channels=1)
+    right = ReceiverMap("R", "10.0.0.12", 1, channels=1, stream_channels=[2])
+    assert _maps(left, sdp) == [(1, 1)]
+    assert _maps(right, sdp) == [(2, 1)]
+    # the map says the stream has two channels, although one is taken
+    pkt = bytes.fromhex([s for s in translate(right, sdp) if s["required"]][0]["hex"])
+    assert pkt == dante.build_map_channel("10.0.0.2", "239.69.1.1", 5004, 2, 1, 0x2A,
+                                          stream_channels=2)
+
+
+def test_channel_map_swaps_skips_and_clears():
+    sdp = SdpParams(multicast_ip="239.69.1.1", source_ip="10.0.0.2", port=5004, channels=8)
+    rx = ReceiverMap("RX", "10.0.0.11", 3, channels=4, stream_channels=[7, 8, 0, 1])
+    assert rx.sources() == [7, 8, 0, 1]
+    assert _maps(rx, sdp) == [(7, 3), (8, 4), (1, 6)]
+    steps = translate(rx, sdp)
+    assert steps[0]["step"] == "clear dante-ch 5 (no stream channel)" and not steps[0]["required"]
+    # a stream with fewer channels: what it does not have is cleared
+    steps = translate(rx, SdpParams(multicast_ip="239.69.1.1", source_ip="10.0.0.2",
+                                    port=5004, channels=2))
+    assert [s["step"] for s in steps if s["step"].startswith("clear")] == [
+        "clear dante-ch 3 (stream has 2 ch)", "clear dante-ch 4 (stream has 2 ch)",
+        "clear dante-ch 5 (no stream channel)"]
+    # no map: in order, as before
+    assert ReceiverMap("RX", "10.0.0.11", 3, channels=3).sources() == [1, 2, 3]
+    assert ReceiverMap("RX", "10.0.0.11", 3, channels=3, stream_channels=[2]).sources() == [2, 2, 3]
+
+
+def test_channel_map_is_checked():
+    from legacy2nmos.translate import check_stream_channels
+    assert check_stream_channels([2, 1], 2) == [2, 1]
+    assert check_stream_channels([1, 2], 2) == []          # the default is stored as none
+    assert check_stream_channels([], 2) == []
+    for bad in ([1], [1, 2, 3], [1, -1], [1, "2"], [1, 2.0], [True, 1], [1, 65], "1,2", None):
+        with pytest.raises(ValueError):
+            check_stream_channels(bad, 2)

@@ -43,6 +43,7 @@ route added in one place and not the others fails there.
 | `DELETE /api/stream/{hash}` | Remove a stream |
 | `POST /api/receivers` | Make a receiver on a Dante device |
 | `POST /api/receiver/{id}/name` | Rename a receiver |
+| `POST /api/receiver/{id}/channels` | Choose the stream channel for each Dante channel |
 | `DELETE /api/receiver/{id}` | Remove a receiver |
 | `POST /api/devices/refresh` | Ask one Dante device again (ip), or scan all |
 | `POST /api/devices/manual` | Add a Dante device by address |
@@ -104,6 +105,11 @@ Top level:
 | `announced` | Address -> seconds since the device announced itself |
 
 A receiver: `nmos_id`, `label`, `dante_device_ip`, `dante_base_channel`,
-`channels`, `active`, `source`, `sender_id`, `sender_name`, `sender_device`,
+`channels`, `stream_channels`, `active`, `source`, `sender_id`, `sender_name`, `sender_device`,
 `stream_health`, `rx_status_codes`, `rx_flow_codes`, `signal`, `last_ack`,
 `last_activation`, `last_result`.
+
+`stream_channels` has one entry per Dante channel of the receiver: the stream
+channel (1 upwards) that channel takes, 0 for none. `POST
+/api/receiver/{id}/channels` takes `{"stream_channels": [...]}` in the same
+form (`[]` = in order); a connection that is up is made again with it.

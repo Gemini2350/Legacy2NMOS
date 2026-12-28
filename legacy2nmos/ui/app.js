@@ -451,9 +451,7 @@ function deviceRow(e, open) {
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
-      <span class="c4">${clockBadges(d)}${d.clock_gm
-        ? `<span class="gm mono" title="PTP grandmaster this device follows${
-            d.clock_domain != null ? " (domain " + d.clock_domain + ")" : ""}">GM ${esc(d.clock_gm)}</span>` : ""}</span>
+      <span class="c4" title="${esc(clockInfo(d))}">${clockBadges(d)}</span>
       <span class="c5 num">${senders.length ? `<span class="tag tx">TX</span>${senders.length}` : ""}</span>
       <span class="c6 num${e.noAudio ? " bad" : ""}" title="${rxTip}">${
         receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
@@ -559,6 +557,12 @@ function receiverRow(r) {
     ? `${r.dante_base_channel}–${r.dante_base_channel + r.channels - 1}`
     : `${r.dante_base_channel}`;
   const patch = r.active ? badge("reg", "active") : badge("pending", "idle");
+  // which stream channel each Dante channel takes — said only when it is not
+  // simply 1, 2, ... in order
+  const sources = r.stream_channels || [];
+  const mapNote = sources.some((c, i) => c !== i + 1)
+    ? ` <span class="chmap" title="Stream channel taken by each Dante channel">← stream ch ${
+        sources.map((c) => c || "–").join(", ")}</span>` : "";
   let flow = "";
   if (r.active) {
     const fmap = { connected: ["reg", "audio"], warning: ["pending", "warning"],
@@ -596,7 +600,11 @@ function receiverRow(r) {
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
         title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button></span></td>
-    <td class="mono c-chan">ch ${chRange} (${r.channels})</td>
+    <td class="mono c-chan">ch ${chRange} (${r.channels})${mapNote}
+      <button class="pencil" data-rxmap="${r.nmos_id}" data-rxlabel="${esc(r.label)}"
+        data-rxbase="${r.dante_base_channel}" data-rxmapval="${sources.join(",")}"
+        title="Choose which stream channel each Dante channel takes"
+        aria-label="Choose stream channels"></button></td>
     <td class="c-patch">${patch}</td>
     <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
     <td class="c-cmd">${lastCmd}</td>
@@ -782,35 +790,46 @@ function deviceType(d) {
     ? maker + " " + d.product : d.product;
 }
 
+// Everything known about a device's clock, one fact per line: shown when the
+// pointer rests on the clock column.
+function clockInfo(d) {
+  const sync = { locked: "locked", leader: "leader (this device is the clock)",
+                 syncing: "syncing", unlocked: "unlocked" }[d.clock_sync] || d.clock_sync;
+  return [
+    d.clock_ptpv2 ? "PTPv2 (AES67): " + d.clock_ptpv2 : "",
+    d.clock_ptpv1 ? "PTPv1 (Dante): " + d.clock_ptpv1 : "",
+    sync ? "Sync: " + sync : "",
+    d.clock_role ? "Role: " + d.clock_role : "",
+    d.clock_parent && d.clock_sync !== "leader" ? "Follows: " + d.clock_parent : "",
+    d.clock_gm ? "Grandmaster: " + d.clock_gm : "",
+    d.clock_domain != null ? "Domain: " + d.clock_domain : "",
+  ].filter(Boolean).join("\n") || "The device reports no clock state";
+}
+
 // PTP state of a Dante device — Dante Controller's Sync light, per PTP version
 // where the device reports its ports: an AES67 device runs PTPv1 (Dante) and
 // PTPv2 (AES67) side by side.
 function clockBadges(d) {
-  const tip = [d.clock_role,
-    d.clock_parent && d.clock_sync !== "leader" ? "follows " + d.clock_parent : "",
-    d.clock_gm ? "grandmaster " + d.clock_gm : "",
-    d.clock_domain != null ? "domain " + d.clock_domain : ""].filter(Boolean).join(" · ");
   if (!d.clock_ptpv1 && !d.clock_ptpv2) {       // no port list: one badge for the clock
     const kinds = { locked: ["reg", "PTP locked"], leader: ["reg", "PTP leader"],
       syncing: ["pending", "PTP syncing"], unlocked: ["stale", "PTP unlocked"] };
     const kind = kinds[d.clock_sync];
-    return kind ? `<span title="${esc(tip)}">${badge(kind[0], kind[1])}</span>` : "";
+    return kind ? badge(kind[0], kind[1]) : "";
   }
   const one = (version, state) => {
     const name = "PTPv" + version;
     if (state === "follower") {
       const kind = d.clock_sync === "locked" ? ["reg", "locked"]
         : d.clock_sync === "syncing" ? ["pending", "syncing"] : ["pending", "follower"];
-      return `<span title="${esc(tip)}">${badge(kind[0], `${name} ${kind[1]}`)}</span>`;
+      return badge(kind[0], `${name} ${kind[1]}`);
     }
     if (state === "leader") {
-      return `<span title="This device is the ${name} clock for others">${badge("reg", name + " leader")}</span>`;
+      return badge("reg", name + " leader");
     }
     if (state === "off") {
-      return `<span title="${name} is switched off on this device">${badge("idle", name + " off")}</span>`;
+      return badge("idle", name + " off");
     }
-    return `<span title="${name} port: ${esc(state)} — no clock to follow yet">${
-      badge(d.clock_sync === "unlocked" ? "stale" : "pending", `${name} ${esc(state)}`)}</span>`;
+    return badge(d.clock_sync === "unlocked" ? "stale" : "pending", `${name} ${esc(state)}`);
   };
   // the version the clock follows comes first; PTPv2 "off" is only worth a
   // badge on a device that runs AES67
@@ -1116,6 +1135,22 @@ async function handleAction(e) {
     const val = prompt("Name of this NMOS receiver", d.rnval || "");
     if (val === null || !val.trim() || val.trim() === d.rnval) return;
     await devicePost("/api/receiver/" + d.rxrename + "/name", { name: val.trim() });
+    refresh();
+  } else if (d.rxmap) {
+    const base = parseInt(d.rxbase, 10);
+    const count = d.rxmapval.split(",").length;
+    const dante = Array.from({ length: count }, (_, i) => base + i).join(", ");
+    const val = prompt(`Stream channels for "${d.rxlabel}"\n` +
+      `One number per Dante channel (${dante}), separated by commas: the channel of ` +
+      `the stream it takes, 0 for none.\nA running connection is made again.`,
+      d.rxmapval.replace(/,/g, ", "));
+    if (val === null) return;
+    const chosen = val.split(/[\s,;]+/).filter(Boolean).map(Number);
+    const r = await fetch("/api/receiver/" + d.rxmap + "/channels", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stream_channels: chosen }),
+    });
+    if (!r.ok) alert((await r.json()).message || "Could not set the stream channels");
     refresh();
   } else if (d.rxdel) {
     if (!confirm("Remove this receiver (and unregister it from the registry)?")) return;

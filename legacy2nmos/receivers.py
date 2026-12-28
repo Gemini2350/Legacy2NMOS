@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict
 
 from .dante_sdp import SdpParams, parse_aes67_sdp
-from .translate import ReceiverMap, translate
+from .translate import ReceiverMap, check_stream_channels, translate
 
 
 # IS-05 transport parameter from the NMOS parameter register (ST 2110-10 /
@@ -106,6 +106,36 @@ class ReceiverManager:
             self.config.save()
         self.log(f"Receiver renamed: {old} -> {label}")
         return rx
+
+    def set_stream_channels(self, nmos_id, stream_channels):
+        """Which stream channel each Dante channel of the receiver takes
+        (persisted). A connection that is up is made again with the new map,
+        so the change is heard at once. Returns the receiver or None; raises
+        ValueError for a map that does not fit the receiver."""
+        with self.lock:
+            rx = self.receivers.get(nmos_id)
+            if not rx:
+                return None
+            chosen = check_stream_channels(stream_channels, rx.channels)
+            if chosen == rx.stream_channels:
+                return rx
+            rx.stream_channels = chosen
+            for r in self.config["receivers"]:
+                if r.get("nmos_id") == nmos_id:
+                    r["stream_channels"] = list(chosen)
+            self.config.save()
+            state = self.state[nmos_id]
+            active = copy.deepcopy(state["active"]) if state["summary"]["active"] else None
+        self.log(f"Receiver {rx.label}: Dante ch "
+                 f"{', '.join(str(rx.dante_base_channel + i) for i in range(rx.channels))} "
+                 f"<- stream ch {', '.join(str(c) if c else 'none' for c in rx.sources())}")
+        if active is not None:
+            self._activate(rx, active)
+        return rx
+
+    def _used_channels(self, rx):
+        """The Dante channels of a receiver that take a stream channel."""
+        return [rx.dante_base_channel + i for i, src in enumerate(rx.sources()) if src]
 
     def remove(self, nmos_id):
         with self.lock:
@@ -529,8 +559,7 @@ class ReceiverManager:
                     state = self.state[rx_id]
                     if not state["summary"]["active"]:
                         continue
-                    channels = range(rx.dante_base_channel,
-                                      rx.dante_base_channel + rx.channels)
+                    channels = self._used_channels(rx)
                     subscribed = all(d.rx_status.get(c, 0) != 0 for c in channels)
                     if subscribed:
                         self.log(f"Device of {rx.label} came back and its "
@@ -647,8 +676,9 @@ class ReceiverManager:
                 else:
                     channels = [rx.dante_base_channel + i for i in range(rx.channels)]
                     codes = [dev.rx_status.get(ch) for ch in channels]
+                    # a channel that takes no stream channel is silent on purpose
                     healths = {stream_health(dev.rx_status.get(ch), dev.rx_flow.get(ch))
-                               for ch in channels}
+                               for ch in self._used_channels(rx)}
                     # Worst colour wins: red (no audio) > yellow (warning) >
                     # green (connected) > grey (none / no stream). A channel with
                     # no code (None -> 'none') counts as grey, not a failure.
@@ -743,6 +773,7 @@ class ReceiverManager:
                     "dante_device_ip": rx.dante_device_ip,
                     "dante_base_channel": rx.dante_base_channel,
                     "channels": rx.channels,
+                    "stream_channels": rx.sources(),
                     "active": s["summary"]["active"],
                     "source": s["summary"]["source"],
                     "sender_id": s["summary"].get("sender_id"),

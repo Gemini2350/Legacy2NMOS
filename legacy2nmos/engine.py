@@ -1750,6 +1750,15 @@ class Engine:
             monitor.receiver_renamed(nmos_id, rx.label)
         return True
 
+    def set_receiver_channels(self, nmos_id, stream_channels):
+        """Which stream channel each Dante channel of a receiver takes; a
+        running connection is made again with it. ValueError for a bad map."""
+        rx = self.receivers.set_stream_channels(nmos_id, stream_channels)
+        if not rx:
+            return False
+        self._on_receiver_status(nmos_id)
+        return True
+
     def remove_receiver(self, nmos_id):
         rx = self.receivers.remove(nmos_id)
         if not rx:
