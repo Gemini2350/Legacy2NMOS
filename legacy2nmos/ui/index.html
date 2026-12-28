@@ -59,6 +59,7 @@
   <section id="pane-dante" class="pane" hidden>
     <div class="pane-toolbar">
       <span id="devices-updated" class="note"></span>
+      <button id="btn-add-virtual" title="One NMOS receiver that connects receivers on several devices — e.g. a left and a right loudspeaker">+ Virtual device</button>
       <button id="btn-add-device">+ Add device</button>
       <button id="btn-refresh-devices" class="icon">Rescan</button>
     </div>
@@ -144,6 +145,27 @@
     <div class="modal-actions">
       <button class="secondary" data-close>Cancel</button>
       <button class="primary" id="btn-add-confirm">Add stream</button>
+    </div>
+  </div>
+</div>
+
+<!-- Virtual device modal -->
+<div class="modal-backdrop" id="modal-virtual" hidden>
+  <div class="modal">
+    <h2>Add virtual device</h2>
+    <p class="hint">One NMOS device with one receiver that connects receivers on
+    several Dante devices together. A controller patches it once; every receiver
+    ticked here gets the stream and takes the stream channels given next to it
+    — e.g. the left loudspeaker channel 1, the right one channel 2.</p>
+    <label>Name
+      <input type="text" id="virtual-label" placeholder="Stereo pair">
+    </label>
+    <div class="pick-head"><span>Receiver</span><span>takes stream channel</span></div>
+    <div id="virtual-members" class="pick-list"></div>
+    <div class="error" id="virtual-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-virtual-confirm">Add virtual device</button>
     </div>
   </div>
 </div>

@@ -25,7 +25,8 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 ANSWERS = {
     "add_manual_sdp": "hash-1", "get_sdp": "v=0\r\n",
     "add_receiver": SimpleNamespace(nmos_id="rx-1"),
-    "refresh_dante_device": True, "rename_receiver": True, "set_stream_name": True,
+    "add_virtual_device": SimpleNamespace(nmos_id="rx-1"),
+    "refresh_dante_device": True, "rename_receiver": True, "set_receiver_channels": True, "set_stream_name": True,
     "remove_stream": True, "remove_receiver": True, "remove_manual_device": True,
     "restart": None, "start": None, "stop": None, "refresh_devices": None,
     "lawo.browse": [{"path": "1"}], "lawo.set_value": None, "lawo.remove_device": True,
@@ -102,8 +103,12 @@ CASES = [
     ("POST", "/api/receivers", "/api/receivers",
      {"label": "RX", "dante_device_ip": "10.0.0.1", "dante_base_channel": 3, "channels": 4},
      {"ok": True, "nmos_id": "rx-1"}, ("add_receiver", ("RX", "10.0.0.1", 3, 4), {})),
+    ("POST", "/api/virtual", "/api/virtual", {"label": "Pair", "members": ["a", "b"]},
+     {"ok": True, "nmos_id": "rx-1"}, ("add_virtual_device", ("Pair", ["a", "b"], None), {})),
     ("POST", "/api/receiver/{id}/name", "/api/receiver/rx-1/name", {"name": "Stage"},
      {"ok": True}, ("rename_receiver", ("rx-1", "Stage"), {})),
+    ("POST", "/api/receiver/{id}/channels", "/api/receiver/rx-1/channels",
+     {"stream_channels": [2, 0]}, {"ok": True}, ("set_receiver_channels", ("rx-1", [2, 0]), {})),
     ("DELETE", "/api/receiver/{id}", "/api/receiver/rx-1", None, {"ok": True},
      ("remove_receiver", ("rx-1",), {})),
     ("POST", "/api/devices/refresh", "/api/devices/refresh", {"ip": "10.0.0.1"},
@@ -204,7 +209,7 @@ def _matches(literal, route):
     """Does a path written in the frontend ("/api/stream/" + id) fit a route?"""
     pattern = "^" + re.sub(r"\\\{[a-z]+\\\}", "[^/]*", re.escape(route)) + "$"
     return bool(re.match(pattern, literal + ("x" if literal.endswith("/") else ""))
-                or re.match(pattern, literal + "x/name") or re.match(pattern, literal + "x/1"))
+                or any(re.match(pattern, literal + "x/" + tail) for tail in ("name", "channels", "1")))
 
 
 def test_frontend_calls_only_documented_routes():
@@ -239,6 +244,7 @@ STATE_KEYS = {"version", "sap_enabled", "dante_enabled", "lawo_enabled", "cymati
 DANTE_KEYS = {"receivers", "devices", "devices_updated", "unanswered", "device_names",
               "announced"}
 RECEIVER_KEYS = {"nmos_id", "label", "dante_device_ip", "dante_base_channel", "channels",
+                 "stream_channels", "members",
                  "active", "source", "sender_id", "stream_health", "rx_status_codes",
                  "rx_flow_codes", "last_ack", "last_activation", "last_result",
                  "sender_name", "sender_device", "signal"}
@@ -269,3 +275,36 @@ def test_state_is_what_the_document_says(tmp_path, monkeypatch):
     doc = open(os.path.join(ROOT, "docs", "ui-api.md"), encoding="utf-8").read()
     for key in STATE_KEYS | DANTE_KEYS | RECEIVER_KEYS:
         assert f"`{key}`" in doc, key
+
+
+def test_channel_map_of_a_receiver(tmp_path, monkeypatch):
+    """The map is stored, shown in the state and used at once: a connection
+    that is up is made again with it."""
+    from legacy2nmos import receivers as receivers_mod
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(Config({"auto_registrar": False}))
+    e.receivers.devices = [dev("10.0.0.1", "AVIO")]
+    rx = e.receivers.add("Right", "10.0.0.1", 1, 1)
+    sent = []
+    monkeypatch.setattr(receivers_mod, "translate",
+                        lambda r, sdp, send=False: sent.append(r.sources()) or [])
+    monkeypatch.setattr(e.receivers, "_sync_prefix", lambda *a: None)
+    monkeypatch.setattr(e.receivers, "_sync_link_offset", lambda *a: (None, None))
+
+    assert e.set_receiver_channels(rx.nmos_id, [2]) is True
+    assert sent == []                                            # not connected: nothing sent
+    assert ui_state.build(e)["dante"]["receivers"][0]["stream_channels"] == [2]
+    assert Config.load()["receivers"][0]["stream_channels"] == [2]
+    assert Engine(Config.load()).receivers.get(rx.nmos_id).sources() == [2]
+
+    state = e.receivers.state[rx.nmos_id]
+    state["summary"]["active"] = True
+    state["active"] = {"master_enable": True, "sender_id": "s-1", "transport_file": {},
+                       "transport_params": [{"multicast_ip": "239.69.1.1"}]}
+    assert e.set_receiver_channels(rx.nmos_id, [1]) is True
+    assert sent == [[1]]                                         # connected: made again
+    assert Config.load()["receivers"][0]["stream_channels"] == []
+    assert e.set_receiver_channels(rx.nmos_id, [1]) is True and sent == [[1]]   # no change
+    assert e.set_receiver_channels("nope", [1]) is False
+    with pytest.raises(ValueError):
+        e.set_receiver_channels(rx.nmos_id, [1, 2])

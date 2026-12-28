@@ -66,6 +66,18 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   nur noch Rückfall. Ein neues Gerät wartet bis zu 20 s auf seine MAC.
 - LIVE UNVERIFIZIERT: nur Offline-Tests (`tests/test_device_identity.py`).
 
+## Kanal-Zuordnung und virtuelle Devices (Stand 2026-12-28)
+
+- Jeder Receiver hat `stream_channels`: welchen Stream-Kanal jeder seiner Dante-Kanäle
+  nimmt (0 = keiner, leer = der Reihe nach). `translate()` baut die `0x3201` danach.
+  Eine Änderung verbindet einen aktiven Receiver neu.
+- Virtuelles Device = `ReceiverMap` mit `members` (IDs normaler Receiver, beliebige
+  Geräte) und `dante_device_ip == ""`. Eigenes NMOS-Device mit einem Receiver; ein
+  IS-05-Patch wird an jedes Mitglied weitergereicht (`ReceiverManager._fan_out`),
+  Status = schlechtestes Mitglied. Mitglieder bleiben eigene NMOS-Receiver.
+- LIVE UNVERIFIZIERT (nur Offline-Tests, `tests/test_virtual_device.py`): ob ein Gerät
+  eine Umbelegung ohne vorheriges Abmelden annimmt, ist offen. IS-08 fehlt noch.
+
 ## OFFENE PUNKTE
 
 1. **`0x3410`-Bind**: In Dante3.pcapng nicht enthalten (nur 0x3400-Queries). Rolle

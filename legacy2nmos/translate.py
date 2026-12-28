@@ -1,7 +1,8 @@
 """Uebersetzung: NMOS-Verbindung (SDP) -> Dante-Steuerkommandos.
 
 Modell: 1 NMOS-Receiver = N Dante-RX-Kanaele (Default 2).
-  1x 0x3410 (Bind auf Basis-Kanal) + je Quellkanal 1x 0x3201.
+  Je Dante-Kanal 1x 0x3410 (Bind) + 1x 0x3201 (Map). Welcher Stream-Kanal
+  auf welchen Dante-Kanal geht, sagt `stream_channels` (Default: der Reihe nach).
 """
 from __future__ import annotations
 
@@ -19,6 +20,34 @@ class ReceiverMap:
     dante_base_channel: int
     channels: int = 2
     nmos_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    # The stream channel (1..) each Dante channel of the receiver takes, in
+    # the order of the Dante channels; 0 = none. Empty = in order (1, 2, ...).
+    # Two loudspeakers on one stereo stream: [1] on the left, [2] on the right.
+    stream_channels: list = field(default_factory=list)
+    # A virtual receiver: no Dante device of its own (dante_device_ip is ""),
+    # but the ids of ordinary receivers — on any devices — that it connects
+    # together. `channels` is then the channel count of the stream it takes.
+    members: list = field(default_factory=list)
+
+    def sources(self):
+        """Stream channel per Dante channel, one entry for each of them."""
+        chosen = list(self.stream_channels)[:self.channels]
+        return chosen + list(range(len(chosen) + 1, self.channels + 1))
+
+
+def check_stream_channels(value, channels):
+    """A channel map as it may be stored: one whole number >= 0 per Dante
+    channel (at most 64), [] for the default order. Raises ValueError."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("stream_channels must be a list")
+    if not value:
+        return []
+    if len(value) != channels:
+        raise ValueError(f"stream_channels needs {channels} entries, one per Dante channel")
+    if any(isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= 64 for c in value):
+        raise ValueError("stream_channels are whole numbers from 0 (none) to 64")
+    value = list(value)
+    return [] if value == list(range(1, channels + 1)) else value
 
 
 def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
@@ -31,29 +60,31 @@ def translate(rx: ReceiverMap, sdp: SdpParams, send: bool = False):
     Controller bindet jeden Kanal einzeln; frueher banden wir nur den Basiskanal,
     darum wurde nur Kanal 1 empfangen.
 
-    Hat der Stream weniger Kanaele als der Receiver, werden die uebrigen
-    Dante-Kanaele abgemeldet, sonst spielen sie den vorherigen Stream weiter.
+    Welcher Stream-Kanal auf welchen Dante-Kanal geht, sagt rx.sources()
+    (Default der Reihe nach). Ein Dante-Kanal ohne Stream-Kanal (0) oder mit
+    einem, den der Stream nicht hat, wird abgemeldet, sonst spielt er den
+    vorherigen Stream weiter.
     """
-    n = min(rx.channels, sdp.channels)
+    pairs = [(rx.dante_base_channel + i, src) for i, src in enumerate(rx.sources())]
+    mapped = [(dante_ch, src) for dante_ch, src in pairs if 1 <= src <= sdp.channels]
     out = []
     txid = 0x20
-    for i in range(n, rx.channels):
-        dante_ch = rx.dante_base_channel + i
+    for dante_ch, src in pairs:
+        if 1 <= src <= sdp.channels:
+            continue
         txid += 5
-        e = {"step": "clear dante-ch %d (stream has %d ch)" % (dante_ch, sdp.channels),
+        why = "no stream channel" if not src else "stream has %d ch" % sdp.channels
+        e = {"step": "clear dante-ch %d (%s)" % (dante_ch, why),
              "hex": dante.build_unsubscribe(dante_ch, txid).hex(), "required": False}
         if send:
             e["ack"] = dante.clear_subscription(rx.dante_device_ip, dante_ch, txid)
         out.append(e)
     packets = []
-    for i in range(n):
-        dante_ch = rx.dante_base_channel + i
+    for dante_ch, _ in mapped:
         txid += 5
         packets.append(("bind -> dante-ch %d" % dante_ch,
                         dante.build_bind(dante_ch, txid), 0x3410, False))
-    for i in range(n):
-        stream_ch = i + 1
-        dante_ch = rx.dante_base_channel + i
+    for dante_ch, stream_ch in mapped:
         txid += 5
         packets.append((
             "map stream-ch %d -> dante-ch %d" % (stream_ch, dante_ch),
