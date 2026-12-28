@@ -73,7 +73,9 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
 - **IS-08 Channel Mapping API:** the same channel map for controllers
   (`urn:x-nmos:control:cm-ctrl/v1.0`, one instance per Dante device). The Input is the
   stream a receiver takes, the Output its Dante channels; immediate activations only.
-  A new map connects a running receiver again.
+  A new map connects a running receiver again. For a sender the Input is the TX
+  channels of its Dante device and the Output the stream; a new map re-creates the
+  flow on the device (audio stops for a moment), the NMOS sender keeps its id.
 - **BCP-008-01 receiver monitoring via IS-12:** one NcReceiverMonitor per receiver
   (`urn:x-nmos:control:ncp/v1.0`, WebSocket port 8086). Connection status comes from the
   Dante command ACKs, stream status from the device's own subscription status, and

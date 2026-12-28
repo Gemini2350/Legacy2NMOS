@@ -40,6 +40,7 @@ route added in one place and not the others fails there.
 | `POST /api/sdp` | Add a stream from a pasted SDP |
 | `GET /api/sdp/{hash}` | The SDP of a stream |
 | `POST /api/stream/{hash}/name` | Rename a stream (its NMOS sender) |
+| `POST /api/stream/{hash}/channels` | Choose the device's TX channels a Dante flow carries (`tx_channels`, one per stream channel) — the flow is created again on the device |
 | `DELETE /api/stream/{hash}` | Remove a stream |
 | `POST /api/receivers` | Make a receiver on a Dante device |
 | `POST /api/virtual` | Make a virtual device out of receivers on several devices |
@@ -89,7 +90,7 @@ Top level:
 | `registrar`, `registrar_source`, `registrar_domain`, `auto_registrar` | The registry in use and how it was found (`manual`, `discovered`, `none`) |
 | `search_domains`, `search_domain_source` | DNS-SD search domains (`settings` or `system`) |
 | `sap_packets` | SAP packets received |
-| `streams` | The streams (NMOS senders); each without its SDP, with `signal` |
+| `streams` | The streams (NMOS senders); each without its SDP, with `signal` and `tx_channels` (the TX channels of its Dante device it carries, `null` when they cannot be chosen) |
 | `dante` | The Dante tab, see below |
 | `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs |
 | `log` | The log lines |

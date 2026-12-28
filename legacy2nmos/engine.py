@@ -803,6 +803,8 @@ class Engine:
             key = f"{stream.get('src_ip') or ''}/{where}"
         else:
             key = f"{did}/{self._stream_channels(stream) or where}"
+            # a sender whose channels were changed keeps the id it had
+            key = self.config["sender_keys"].get(key, key)
         node = self._id_namespace(did, stream.get("src_ip"))
         with self.lock:
             taken = {s.get("sender_id") for s in self.streams.values() if s is not stream}
@@ -820,6 +822,9 @@ class Engine:
         device reported at the last scan — nothing is asked here."""
         from . import dante
         ip = stream.get("src_ip") or ""
+        held = stream.get("channels_set")
+        if held and held[1] > time.time():      # just set here, not yet read back
+            return "tx" + ",".join(str(c) for c in held[0])
         names = dante.flow_channel_names(stream.get("sdp") or "")
         with self.lock:
             dev = next((d for d in self.receivers.devices if d.ip == ip), None)
@@ -1290,8 +1295,8 @@ class Engine:
             label = virtual.label
             description = "Virtual device: " + ", ".join(
                 m.label for m in self.receivers._members_of(virtual))
-        # IS-08: this device's own instance — the channels of its receivers
-        mapping = [] if virtual or not receivers else [{
+        # IS-08: this device's own instance — the channels of its receivers and senders
+        mapping = [] if virtual or not (receivers or senders) else [{
             "href": f"http://{host}:{self.config['http_port']}"
                     f"/x-nmos/channelmapping/v1.0/{did}/",
             "type": "urn:x-nmos:control:cm-ctrl/v1.0",
@@ -1714,6 +1719,96 @@ class Engine:
         self._log(f"IS-05: {stream['name'] or 'flow'} moved {old_ip}:{old_port} -> "
                   f"{new_ip}:{new_port} (flow re-created on {ip}, {variant}, "
                   f"channels {channels})")
+        return True, "ok"
+
+    # -- which TX channels of the device a flow carries --------------------
+
+    def sender_channels(self, stream):
+        """The TX channels of its Dante device a flow carries, one per channel
+        of the stream — None when they are not known or the flow is not one
+        this gateway can re-create."""
+        if (stream.get("external") or stream.get("stale")
+                or not self._known_dante_ip(stream.get("src_ip"))):
+            return None
+        text = self._stream_channels(stream)
+        if not text.startswith("tx"):
+            return None
+        return [int(c) for c in text[2:].split(",")]
+
+    def set_sender_channels(self, ref, channels):
+        """Give a Dante TX flow other TX channels of its device. `ref` is the
+        stream's hash or its NMOS sender id. Dante has no 'edit flow' we know
+        of: the flow is deleted and created again at the same address — audio
+        stops for a moment, the NMOS sender (id, label) stays.
+        -> (ok, message), or None for a stream that does not exist."""
+        from . import dante
+        with self.lock:
+            stream = self.streams.get(ref) or next(
+                (s for s in self.streams.values() if ref and s.get("sender_id") == ref), None)
+        if stream is None:
+            return None
+        current = self.sender_channels(stream)
+        if current is None:
+            return False, ("the channels of this sender cannot be changed: it is not "
+                           "a flow on a Dante device this gateway controls")
+        try:
+            channels = [int(c) for c in channels]
+        except (TypeError, ValueError):
+            return False, "give one TX channel number per channel of the stream"
+        if len(channels) != len(current):
+            return False, (f"the stream has {len(current)} channels — give "
+                           f"{len(current)} TX channels")
+        if len(set(channels)) != len(channels):
+            twice = next(c for c in channels if channels.count(c) > 1)
+            return False, f"TX channel {twice} is used twice"
+        ip, mcast, port = stream["src_ip"], stream["mcast"], stream["port"] or 5004
+        with self.receivers.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        top = dev.tx_channels if dev is not None and dev.tx_channels else 64
+        if min(channels) < 1 or max(channels) > top:
+            return False, f"{dev.name if dev else ip} has TX channels 1 to {top}"
+        if channels == current:
+            return True, "unchanged"
+        with self._flow_lock:
+            try:
+                flow_id, _ = dante.find_flow(ip, mcast)
+                if flow_id is None:
+                    return False, f"flow {mcast} not found on the device"
+                # While set, a SAP deletion of the old flow must not drop the stream.
+                stream["moving"] = True
+                if not dante.delete_tx_flow(ip, flow_id):
+                    return False, "device did not confirm removing the old flow"
+                ok, variant = dante.create_tx_flow(ip, channels, mcast, port)
+                if not ok:
+                    back, _ = dante.create_tx_flow(ip, current, mcast, port)
+                    return False, ("device rejected the flow with the new channels; "
+                                   "old flow " + ("restored" if back
+                                                  else "could NOT be restored"))
+            except (OSError, ValueError) as e:
+                return False, str(e)
+            finally:
+                stream.pop("moving", None)
+        # The device announces the new flow a moment later and its SDP then
+        # replaces this one in place; until then the channels set here count.
+        sdp = self._dante_tx_sdp(ip, mcast, port, len(channels))
+        did = self._stream_device_id(stream)
+        now = time.time()
+        with self.lock:
+            self.streams.pop(stream["hash"], None)
+            self.config["flow_channels"][f"{ip}|{mcast}:{port}"] = list(channels)
+            keys = self.config["sender_keys"]
+            old_key = f"{did}/tx" + ",".join(map(str, current))
+            new_key = f"{did}/tx" + ",".join(map(str, channels))
+            first = keys.pop(old_key, old_key)
+            if first != new_key:
+                keys[new_key] = first
+            self.config.save()
+            stream.update(hash=sdp_hash(sdp), sdp=sdp, last_seen=now, stale=False,
+                          activated_at=now, channels_set=(list(channels), now + 90))
+            self.streams[stream["hash"]] = stream
+        self._reregister_labels(stream)
+        self._log(f"{stream['name'] or 'flow'} {mcast}:{port}: TX channels {current} -> "
+                  f"{channels} (flow re-created on {ip}, {variant})")
         return True, "ok"
 
     def _dante_tx_sdp(self, device_ip, multicast, port, channels):

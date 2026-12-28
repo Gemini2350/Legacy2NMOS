@@ -53,6 +53,9 @@ DEFAULTS = {
     "auto_done_latency": {},     # device key -> the default latency applied there
     "flow_channels": {},         # "<device ip>|<mcast>:<port>" -> TX channels of
                                  # flows the gateway created (to re-create them)
+    "sender_keys": {},           # "<device id>/tx<channels>" -> the key the ids of
+                                 # that sender were made from, before its channels
+                                 # were changed (the sender keeps its NMOS id)
 }
 
 
