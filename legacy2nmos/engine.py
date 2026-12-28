@@ -1290,6 +1290,12 @@ class Engine:
             label = virtual.label
             description = "Virtual device: " + ", ".join(
                 m.label for m in self.receivers._members_of(virtual))
+        # IS-08: this device's own instance — the channels of its receivers
+        mapping = [] if virtual or not receivers else [{
+            "href": f"http://{host}:{self.config['http_port']}"
+                    f"/x-nmos/channelmapping/v1.0/{did}/",
+            "type": "urn:x-nmos:control:cm-ctrl/v1.0",
+        }]
         resource = {
             "id": did,
             "version": now_ts(),
@@ -1307,7 +1313,7 @@ class Engine:
                 # its own IS-12 address: this device's monitors only
                 "href": f"ws://{host}:{self.config['ncp_port']}/x-nmos/ncp/v1.0/{did}",
                 "type": "urn:x-nmos:control:ncp/v1.0",
-            }],
+            }] + mapping,
         }
         return self._annotate("device:" + did, resource)
 

@@ -272,3 +272,25 @@ def test_state_tells_the_mac(engine):
     heard("10.0.0.1", AVIO)
     macs = {d["ip"]: d["mac"] for d in e.state()["dante"]["devices"]}
     assert macs == {"10.0.0.1": AVIO_MAC, "10.0.0.2": ""}
+
+
+def test_commands_go_to_the_control_port_a_device_announces(monkeypatch):
+    """A device may announce another control port than 4440 over mDNS."""
+    from legacy2nmos import dante, dante_devices
+    monkeypatch.setattr(dante, "ARC_PORTS", {})
+    asked = []
+    monkeypatch.setattr(dante, "probe_aes67", lambda ip: None)
+    monkeypatch.setattr(dante, "_send_to",
+                        lambda ip, port, pkt, timeout: asked.append((ip, port)) and None)
+    service = {"host": "DVS", "addresses": ["10.0.0.50"], "port": 14337, "model": ""}
+    assert dante_devices._from_service(service).reachable is False
+    assert set(asked) == {("10.0.0.50", 14337)}
+    assert dante.arc_port("10.0.0.50") == 4440          # it did not answer there
+
+    dante.note_arc_port("10.0.0.50", 14337)             # as after an answered scan
+    del asked[:]
+    dante.query_device("10.0.0.50")
+    dante.tx_channel_numbers("10.0.0.50", ["1"])
+    assert set(asked) == {("10.0.0.50", 14337)}
+    dante.note_arc_port("10.0.0.50", 4440)
+    assert dante.arc_port("10.0.0.50") == 4440 and not dante.ARC_PORTS

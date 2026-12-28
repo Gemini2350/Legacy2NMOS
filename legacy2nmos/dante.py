@@ -29,6 +29,20 @@ import socket
 import threading
 
 ARC_PORT = 4440
+# A device may announce another control port in its mDNS record
+# (_netaudio-arc._udp); every command to it then goes there.
+ARC_PORTS: dict = {}          # device ip -> announced control port, if not 4440
+
+
+def arc_port(device_ip: str) -> int:
+    return ARC_PORTS.get(device_ip, ARC_PORT)
+
+
+def note_arc_port(device_ip: str, port) -> None:
+    if port and port != ARC_PORT:
+        ARC_PORTS[device_ip] = int(port)
+    else:
+        ARC_PORTS.pop(device_ip, None)
 
 TPL_3201 = bytes.fromhex(
     "280900700020320100000101001000000000420200000000000000000001000000"
@@ -425,7 +439,7 @@ def aes67_flow_capacity(device_ip: str, timeout: float = 1.0):
     two flows (byte 17 counted them) and 2 on an AVIO USB-C."""
     pkt = bytes.fromhex("28090022" "0095" "2600" "0000" + "00" * 6
                         + "0001000100010000" + "00" * 10)
-    resp = _send_to(device_ip, ARC_PORT, pkt, timeout)
+    resp = _send_to(device_ip, arc_port(device_ip), pkt, timeout)
     if (not resp or resp[6:8] != b"\x26\x00" or len(resp) < 17
             or resp[8:10] != b"\x00\x01"):
         return None
@@ -582,9 +596,10 @@ def parse_tx_channels(resp, labels: bool = False):
     return out
 
 
-def tx_channel_numbers(device_ip: str, names, port: int = ARC_PORT, timeout: float = 1.0):
+def tx_channel_numbers(device_ip: str, names, port: int = None, timeout: float = 1.0):
     """Map TX channel names (as a flow's SDP lists them — device names or user
     labels) to channel numbers. Returns None if any name is unknown."""
+    port = port or arc_port(device_ip)
     by_name = {}
     for labels in (False, True):
         for page in range(8):
@@ -724,12 +739,13 @@ def reboot_device(device_ip: str):
 
 
 def send(device_ip: str, pkt: bytes, timeout: float = 2.0):
-    """Sendet ein Kommando an das Geraet (UDP, Port 4440) und wartet auf Antwort."""
+    """Sendet ein Kommando an das Geraet (UDP, Port 4440 oder der per mDNS
+    angekuendigte) und wartet auf Antwort."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.settimeout(timeout)
     try:
-        s.sendto(pkt, (device_ip, ARC_PORT))
+        s.sendto(pkt, (device_ip, arc_port(device_ip)))
         return s.recvfrom(2048)[0]
     except socket.timeout:
         return None
@@ -1322,9 +1338,10 @@ def probe_aes67(device_ip: str):
         pass
 
 
-def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
+def query_device(device_ip: str, port: int = None, timeout: float = 1.0):
     """Read everything the gateway shows about a Dante device straight from the
     device. Returns None when it does not answer the name query."""
+    port = port or arc_port(device_ip)
     def ask(pkt):
         for _ in range(2):                       # one retry, UDP is lossy
             resp = _send_to(device_ip, port, pkt, timeout)
@@ -1365,7 +1382,7 @@ def query_device(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
     }
 
 
-def control_port_state(device_ip: str, port: int = ARC_PORT, timeout: float = 1.0):
+def control_port_state(device_ip: str, port: int = None, timeout: float = 1.0):
     """Why a device does not answer the control query:
     'open'    — it does answer,
     'refused' — it rejects the packet with ICMP port unreachable: nothing
@@ -1376,7 +1393,8 @@ def control_port_state(device_ip: str, port: int = ARC_PORT, timeout: float = 1.
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
-        s.connect((device_ip, port))     # connected: the ICMP error reaches us
+        # connected: the ICMP error reaches us
+        s.connect((device_ip, port or arc_port(device_ip)))
         s.send(build_arc_query(0x1002, 0x51))
         s.recv(4096)
         return "open"

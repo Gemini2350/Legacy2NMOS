@@ -155,12 +155,13 @@
     <h2>Add virtual device</h2>
     <p class="hint">One NMOS device with one receiver that connects receivers on
     several Dante devices together. A controller patches it once; every receiver
-    ticked here gets the stream and takes the stream channels given next to it
-    — e.g. the left loudspeaker channel 1, the right one channel 2.</p>
+    ticked here takes only the stream channel chosen for each of its module
+    channels — e.g. the left loudspeaker stream channel 1, the right one stream
+    channel 2 and nothing else.</p>
     <label>Name
       <input type="text" id="virtual-label" placeholder="Stereo pair">
     </label>
-    <div class="pick-head"><span>Receiver</span><span>takes stream channel</span></div>
+    <div class="pick-head"><span>Receiver</span><span>Stream channel → module channel</span></div>
     <div id="virtual-members" class="pick-list"></div>
     <div class="error" id="virtual-error"></div>
     <div class="modal-actions">

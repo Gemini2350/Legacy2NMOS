@@ -13,6 +13,7 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
   IS-05-State, Aktivierung → Übersetzung → optional senden
 - `legacy2nmos/dante.py` — reverse-engineerte Kommando-Builder (Template-and-Patch)
 - `legacy2nmos/translate.py` / `dante_sdp.py` — SDP → Dante (1 Receiver = N Kanäle)
+- `legacy2nmos/channelmap.py` — IS-08 Channel Mapping (Stream-Kanal → Dante-Kanal)
 - `legacy2nmos/is12.py` — IS-12/BCP-008-01: NcReceiverMonitor je Receiver (ws :8086)
 - `legacy2nmos/httpd.py` — HTTP-Server, verteilt nur auf drei getrennte Teile:
   `http_ui.py` (statische UI-Dateien), `http_api.py` (`/api`, einzige Schnittstelle
@@ -76,7 +77,28 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   IS-05-Patch wird an jedes Mitglied weitergereicht (`ReceiverManager._fan_out`),
   Status = schlechtestes Mitglied. Mitglieder bleiben eigene NMOS-Receiver.
 - LIVE UNVERIFIZIERT (nur Offline-Tests, `tests/test_virtual_device.py`): ob ein Gerät
-  eine Umbelegung ohne vorheriges Abmelden annimmt, ist offen. IS-08 fehlt noch.
+  eine Umbelegung ohne vorheriges Abmelden annimmt, ist offen.
+
+## IS-08 Channel Mapping (Stand 2026-12-28)
+
+- `legacy2nmos/channelmap.py` + Routen in `http_nmos.py`: je Receiver ein Input
+  `in-<receiver id>` (Kanäle des empfangenen Streams, parent = Receiver) und ein Output
+  `out-<receiver id>` (seine Dante-RX-Kanäle). Die aktive Map IST `stream_channels`.
+- Ein Output nimmt nur den Stream des eigenen Receivers oder nichts (`routable_inputs`).
+  Nur `activate_immediate`; geplante Aktivierungen → 400. Eine Aktivierung verbindet
+  einen aktiven Receiver neu, unveränderte Outputs bleiben unberührt.
+- Je Dante-Device eine eigene Instanz `/x-nmos/channelmapping/v1.0/<device id>/`
+  (Control `urn:x-nmos:control:cm-ctrl/v1.0`); ohne Device-ID alle Receiver.
+- Nur gegen die Spezifikation gebaut und offline getestet
+  (`tests/test_channel_mapping.py`) — mit keinem Controller und nicht mit dem
+  AMWA-Testtool geprüft.
+
+## Steuer-Port (ARC)
+
+- Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port
+  an und antwortet dort, gehen alle Kommandos dorthin (`dante.ARC_PORTS`,
+  `dante.arc_port`). Geräte, die nur per DNS-Discovery (Unicast-Ankündigung) gefunden
+  werden, werden weiter auf 4440 gefragt — ihr Port ist aus der Ankündigung nicht bekannt.
 
 ## OFFENE PUNKTE
 

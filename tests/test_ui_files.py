@@ -103,7 +103,10 @@ def test_nmos_apis_carry_cors_headers(nmos):
 
 def test_connection_api_base_paths(nmos):
     import json
-    for path, listing in (("/x-nmos/", ["node/", "connection/", "annotation/"]),
+    for path, listing in (("/x-nmos/", ["node/", "connection/", "channelmapping/", "annotation/"]),
+                          ("/x-nmos/channelmapping/", ["v1.0/"]),
+                          ("/x-nmos/channelmapping/v1.0/", ["inputs/", "outputs/", "map/", "io/"]),
+                          ("/x-nmos/channelmapping/v1.0/map/", ["activations/", "active/"]),
                           ("/x-nmos/connection/", ["v1.1/"]),
                           ("/x-nmos/connection/v1.1/", ["single/"]),
                           ("/x-nmos/connection/v1.1/single/", ["senders/", "receivers/"]),

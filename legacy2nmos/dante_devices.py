@@ -226,6 +226,7 @@ def _from_service(service):
         except OSError:
             info = None
         if info is not None:
+            dante.note_arc_port(ip, service["port"])   # later commands go there too
             return _device(ip, info, service["model"], fallback_name=service["host"])
     if not service["addresses"]:
         return None

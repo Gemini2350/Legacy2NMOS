@@ -265,7 +265,7 @@ button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-s
 .ingroup { color: var(--rx); white-space: nowrap; }
 
 /* picking receivers in a dialog: tick, name, stream channels */
-.pick-head, .pick { display: grid; grid-template-columns: 22px 1fr 110px; gap: 0 10px; align-items: center; }
+.pick-head, .pick { display: grid; grid-template-columns: 22px 1fr 240px; gap: 0 10px; align-items: center; }
 .pick-head { font-size: 0.72rem; color: var(--text-dim); margin-top: 4px; }
 .pick-head span:first-child { grid-column: 1 / 3; }
 .pick-list { max-height: 260px; overflow: auto; border: 1px solid var(--border); background: #fff; }
@@ -273,7 +273,9 @@ button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-s
 .pick + .pick { border-top: 1px solid var(--line); }
 .pick.taken { color: var(--text-dim); cursor: default; }
 .pick input[type="checkbox"] { width: auto; margin: 0; }
-.pick input[type="text"] { margin: 0; padding: 4px 8px; font-family: var(--mono); }
+.pick-map { display: grid; gap: 4px; }
+.pick-ch { display: grid; grid-template-columns: 120px 1fr; gap: 8px; align-items: center; font-size: 0.8rem; color: var(--text-dim); }
+.pick-ch select { margin: 0; padding: 3px 6px; width: 100%; }
 .pick-name .note { display: block; }
 .pick-list .lane-empty { padding: 12px; }
 
