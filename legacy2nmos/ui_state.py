@@ -1,0 +1,90 @@
+"""What the web UI shows: the state of the gateway as one JSON document.
+
+This is the read side of the UI API (GET /api/state, see docs/ui-api.md). It
+only reads from the engine and puts the answer together; nothing in the engine
+depends on it, and nothing here changes what the gateway does. A field the UI
+needs is added here — not in the engine.
+"""
+import time
+
+from . import __version__, dante
+from .sdp import parse_sdp
+
+
+def build(engine):
+    """The whole state as /api/state hands it out."""
+    with engine.lock:
+        streams = sorted(engine.streams.values(), key=lambda s: (s["name"] or "").lower())
+        return {
+            "version": __version__,
+            "sap_enabled": bool(engine.config["sap_enabled"]),
+            "dante_enabled": bool(engine.config["dante_enabled"]),
+            "lawo_enabled": bool(engine.config["lawo_enabled"]),
+            "cymatic_enabled": bool(engine.config["cymatic_enabled"]),
+            "running": engine.running,
+            "registry_ok": engine.registry_ok,
+            "registry_error": engine.registry_error,
+            "registrar": engine._registrar(),
+            "registrar_source": "manual" if engine.config["registrar"]
+                                else ("discovered" if engine.discovered_registrar else "none"),
+            "auto_registrar": bool(engine.config["auto_registrar"]),
+            "search_domains": engine._search_domains(),
+            "search_domain_source": "settings" if engine.config["dns_sd_domain"].strip()
+                                    else "system",
+            "registrar_domain": "" if engine.config["registrar"]
+                                else engine.discovered_domain,
+            "sap_packets": engine.sap_packets,
+            "streams": [
+                dict({k: v for k, v in s.items() if k != "sdp"},
+                     signal=stream_signal(engine, s)) for s in streams
+            ],
+            "dante": dante_view(engine, engine.receivers.as_api()),
+            "lawo": engine.lawo.as_api(),
+            "cymatic": engine.cymatic.as_api(),
+            "log": list(engine.log),
+        }
+
+
+def dante_view(engine, dante_state):
+    """The Dante tab: devices and receivers as the receiver manager reports
+    them, with what only the engine knows added — a free multicast address to
+    suggest, the MAC, a pending AES67 reboot, the names of connected senders,
+    signal on the channels."""
+    for d in dante_state["devices"]:
+        d["tx_suggest"] = engine._free_multicast(d["ip"], d.get("mcast_prefix"))
+        d["mac"] = engine._device_mac(d["ip"])
+        since = engine._aes67_pending.get(d["ip"])
+        if since is None:
+            continue
+        if d["aes67_enabled"] or time.time() - since > 600:
+            engine._aes67_pending.pop(d["ip"], None)     # applied, or given up
+        else:
+            d["aes67_reboot"] = True
+    dante_state["device_names"] = dict(engine.config["device_names"])
+    dante_state["announced"] = dante.announcement_ages()
+    for r in dante_state["receivers"]:
+        info = engine._sender_info(r.get("sender_id")) or {}
+        r["sender_name"] = info.get("label", "")
+        r["sender_device"] = info.get("device", "")
+        # signal on the receiver's own channels (None = device reports no levels)
+        r["signal"] = engine.metering.signal(
+            r["dante_device_ip"], "rx",
+            [r["dante_base_channel"] + i for i in range(r["channels"])])
+    return dante_state
+
+
+def stream_signal(engine, stream):
+    """Signal on the TX channels a Dante flow carries (the device's levels),
+    None when unknown."""
+    ip = stream.get("src_ip")
+    if not ip:
+        return None
+    channels = engine.config["flow_channels"].get(
+        f"{ip}|{stream['mcast']}:{stream['port'] or 5004}")
+    if not channels:
+        # Only a Dante flow ("Device : <flow id>") maps onto the device's
+        # Dante TX meters — a QSC's native AES67 stream from the same IP
+        # does not. Without recorded channels: any TX channel of the device.
+        if dante.flow_id_from_name(parse_sdp(stream["sdp"]).get("name", "")) is None:
+            return None
+    return engine.metering.signal(ip, "tx", channels)

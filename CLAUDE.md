@@ -14,7 +14,12 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
 - `legacy2nmos/dante.py` — reverse-engineerte Kommando-Builder (Template-and-Patch)
 - `legacy2nmos/translate.py` / `dante_sdp.py` — SDP → Dante (1 Receiver = N Kanäle)
 - `legacy2nmos/is12.py` — IS-12/BCP-008-01: NcReceiverMonitor je Receiver (ws :8086)
-- `legacy2nmos/httpd.py` — Node-API, IS-05 (Sender + Receiver), UI, JSON-API
+- `legacy2nmos/httpd.py` — HTTP-Server, verteilt nur auf drei getrennte Teile:
+  `http_ui.py` (statische UI-Dateien), `http_api.py` (`/api`, einzige Schnittstelle
+  der UI; Vertrag in `docs/ui-api.md`, `ROUTES`), `http_nmos.py` (Node-API, IS-05,
+  IS-13, Transportdateien)
+- `legacy2nmos/ui_state.py` — baut `/api/state` (liest nur aus der Engine; UI-Felder
+  gehören hierher, nicht in die Engine)
 - `legacy2nmos/discovery.py` — Registry via Unicast-DNS-SD (Default an)
 - `legacy2nmos/dante_devices.py` — Geräte-Scan: mDNS (zeroconf) + eigene ARC-Abfragen
   (`dante.query_device`); netaudio wird NICHT mehr verwendet

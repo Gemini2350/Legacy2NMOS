@@ -1,0 +1,109 @@
+# The UI API
+
+The web UI (`legacy2nmos/ui/`: `index.html`, `app.js`, `style.css`) is static
+files. It is not rendered or filled in by the backend; it reaches the gateway
+through the JSON routes below and through nothing else. Controllers and the
+registry use the NMOS APIs under `/x-nmos` instead, which the UI never calls.
+
+| Part | Paths | Module |
+| --- | --- | --- |
+| Frontend (static files) | `/`, `/ui/...`, icons | `legacy2nmos/http_ui.py` |
+| UI API (this document) | `/api/...` | `legacy2nmos/http_api.py`, `legacy2nmos/ui_state.py` |
+| NMOS APIs, transport files | `/x-nmos/...`, `/x-manifest/...` | `legacy2nmos/http_nmos.py` |
+
+`legacy2nmos/httpd.py` only hands a request to the part it belongs to.
+
+`tests/test_ui_api.py` keeps three things the same: the routes the backend
+answers (`http_api.ROUTES`), the routes `app.js` calls, and the table here. A
+route added in one place and not the others fails there.
+
+## Conventions
+
+- Bodies are JSON in both directions (`GET /api/sdp/{hash}` answers `application/sdp`).
+- A write answers `{"ok": true}`; where the engine gives a reason, also
+  `"message"`. A request the gateway refuses answers 400 (or 404 / 409) with
+  `{"ok": false, "message": ...}` or `{"error": ...}`.
+- An unknown path answers 404 `{"error": "not found"}`.
+- The UI API is same-origin only (no CORS headers); the NMOS APIs carry them.
+
+## Routes
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/state` | Everything the UI shows (see ui_state) |
+| `GET /api/config` | The settings |
+| `POST /api/config` | Write settings (CONFIG_KEYS), restart the engine |
+| `GET /api/interfaces` | Network interfaces of the host |
+| `GET /api/discover` | Look for registries by DNS-SD (?domain=) |
+| `POST /api/start` | Start the engine |
+| `POST /api/stop` | Stop the engine |
+| `POST /api/sdp` | Add a stream from a pasted SDP |
+| `GET /api/sdp/{hash}` | The SDP of a stream |
+| `POST /api/stream/{hash}/name` | Rename a stream (its NMOS sender) |
+| `DELETE /api/stream/{hash}` | Remove a stream |
+| `POST /api/receivers` | Make a receiver on a Dante device |
+| `POST /api/receiver/{id}/name` | Rename a receiver |
+| `DELETE /api/receiver/{id}` | Remove a receiver |
+| `POST /api/devices/refresh` | Ask one Dante device again (ip), or scan all |
+| `POST /api/devices/manual` | Add a Dante device by address |
+| `DELETE /api/devices/manual/{ip}` | Remove a device added by address |
+| `DELETE /api/devices/{ip}` | Forget an offline device and its receivers |
+| `POST /api/devices/latency` | Set a device's AES67 receive latency |
+| `POST /api/devices/ptpv1` | Switch a device's PTPv1 clock on or off |
+| `POST /api/devices/aes67` | Switch a device's AES67 mode on or off |
+| `POST /api/devices/reboot` | Reboot a device |
+| `POST /api/devices/rename` | Rename a device |
+| `POST /api/devices/tx` | Create an AES67 TX flow on a device |
+| `GET /api/lawo/browse` | Browse a Lawo device's Ember+ tree |
+| `POST /api/lawo/device` | Add a Lawo device |
+| `POST /api/lawo/set` | Set an Ember+ parameter |
+| `DELETE /api/lawo/device/{host}/{port}` | Remove a Lawo device |
+| `GET /api/cymatic/snapshot` | Read a Cymatic / Archwave device (?host=) |
+| `POST /api/cymatic/device` | Add a Cymatic / Archwave device |
+| `POST /api/cymatic/ttl` | Set the multicast TTL on a Cymatic device |
+| `DELETE /api/cymatic/device/{host}` | Remove a Cymatic / Archwave device |
+
+### Settings (`POST /api/config`)
+
+Only these keys are written; anything else in the body is ignored:
+`registrar`, `auto_registrar`, `dns_sd_domain`, `dns_sd_nameserver`, `interface_ip`, `sap_group`, `sap_port`, `stream_timeout`, `http_port`, `device_scan_interval`, `registry_recheck_interval`, `sap_enabled`, `dante_enabled`, `lawo_enabled`, `cymatic_enabled`, `auto_rx`, `auto_tx`, `auto_aes67`, `disable_ptpv1`, and `default_aes67_latency_us` (0 = off, at most 4 000 000).
+
+`GET /api/config` returns all settings except `manual_sdps` and `receivers`.
+
+## State (`GET /api/state`)
+
+One document with everything the page shows; the page asks for it again and
+again. It is put together in `legacy2nmos/ui_state.py`, which only reads from
+the engine. A field the UI needs is added there, not in the engine.
+
+Top level:
+
+| Field | Content |
+| --- | --- |
+| `version` | Version of the gateway |
+| `running` | The engine is started |
+| `sap_enabled`, `dante_enabled`, `lawo_enabled`, `cymatic_enabled` | Which tabs are on |
+| `registry_ok`, `registry_error` | State of the registration |
+| `registrar`, `registrar_source`, `registrar_domain`, `auto_registrar` | The registry in use and how it was found (`manual`, `discovered`, `none`) |
+| `search_domains`, `search_domain_source` | DNS-SD search domains (`settings` or `system`) |
+| `sap_packets` | SAP packets received |
+| `streams` | The streams (NMOS senders); each without its SDP, with `signal` |
+| `dante` | The Dante tab, see below |
+| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs |
+| `log` | The log lines |
+
+`dante`:
+
+| Field | Content |
+| --- | --- |
+| `devices` | The Dante devices as scanned (all fields of `DanteDevice`), plus `mac`, `tx_suggest` (a free multicast address for the next TX flow) and `aes67_reboot` |
+| `receivers` | The receivers, see below |
+| `devices_updated` | Time of the last scan |
+| `unanswered` | Devices that announced themselves and cannot be controlled (`ip`, `reason`) |
+| `device_names` | Address -> name last reported, for devices that do not answer |
+| `announced` | Address -> seconds since the device announced itself |
+
+A receiver: `nmos_id`, `label`, `dante_device_ip`, `dante_base_channel`,
+`channels`, `active`, `source`, `sender_id`, `sender_name`, `sender_device`,
+`stream_health`, `rx_status_codes`, `rx_flow_codes`, `signal`, `last_ack`,
+`last_activation`, `last_result`.

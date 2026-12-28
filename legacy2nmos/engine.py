@@ -257,37 +257,10 @@ class Engine:
     # public API for the GUI
 
     def state(self):
-        with self.lock:
-            streams = sorted(self.streams.values(), key=lambda s: (s["name"] or "").lower())
-            from . import __version__
-            return {
-                "version": __version__,
-                "sap_enabled": bool(self.config["sap_enabled"]),
-                "dante_enabled": bool(self.config["dante_enabled"]),
-                "lawo_enabled": bool(self.config["lawo_enabled"]),
-                "cymatic_enabled": bool(self.config["cymatic_enabled"]),
-                "running": self.running,
-                "registry_ok": self.registry_ok,
-                "registry_error": self.registry_error,
-                "registrar": self._registrar(),
-                "registrar_source": "manual" if self.config["registrar"]
-                                    else ("discovered" if self.discovered_registrar else "none"),
-                "auto_registrar": bool(self.config["auto_registrar"]),
-                "search_domains": self._search_domains(),
-                "search_domain_source": "settings" if self.config["dns_sd_domain"].strip()
-                                        else "system",
-                "registrar_domain": "" if self.config["registrar"]
-                                    else self.discovered_domain,
-                "sap_packets": self.sap_packets,
-                "streams": [
-                    dict({k: v for k, v in s.items() if k != "sdp"},
-                         signal=self._stream_signal(s)) for s in streams
-                ],
-                "dante": self._with_sender_names(self.receivers.as_api()),
-                "lawo": self.lawo.as_api(),
-                "cymatic": self.cymatic.as_api(),
-                "log": list(self.log),
-            }
+        """Everything the web UI shows, as /api/state hands it out. Built in
+        ui_state: the engine does not know what the UI looks like."""
+        from . import ui_state
+        return ui_state.build(self)
 
     def _free_multicast(self, ip, prefix):
         """A multicast address for this device's next TX flow that no known
@@ -305,47 +278,6 @@ class Engine:
             if candidate not in used:
                 return candidate
         return ""
-
-    def _with_sender_names(self, dante_state):
-        for d in dante_state["devices"]:
-            d["tx_suggest"] = self._free_multicast(d["ip"], d.get("mcast_prefix"))
-            d["mac"] = self._device_mac(d["ip"])
-            since = self._aes67_pending.get(d["ip"])
-            if since is None:
-                continue
-            if d["aes67_enabled"] or time.time() - since > 600:
-                self._aes67_pending.pop(d["ip"], None)     # applied, or given up
-            else:
-                d["aes67_reboot"] = True
-        dante_state["device_names"] = dict(self.config["device_names"])
-        from . import dante as _dante
-        dante_state["announced"] = _dante.announcement_ages()
-        for r in dante_state["receivers"]:
-            info = self._sender_info(r.get("sender_id")) or {}
-            r["sender_name"] = info.get("label", "")
-            r["sender_device"] = info.get("device", "")
-            # signal on the receiver's own channels (None = device reports no levels)
-            r["signal"] = self.metering.signal(
-                r["dante_device_ip"], "rx",
-                [r["dante_base_channel"] + i for i in range(r["channels"])])
-        return dante_state
-
-    def _stream_signal(self, stream):
-        """Signal on the TX channels a Dante flow carries (the device's levels),
-        None when unknown."""
-        ip = stream.get("src_ip")
-        if not ip:
-            return None
-        channels = self.config["flow_channels"].get(
-            f"{ip}|{stream['mcast']}:{stream['port'] or 5004}")
-        if not channels:
-            # Only a Dante flow ("Device : <flow id>") maps onto the device's
-            # Dante TX meters — a QSC's native AES67 stream from the same IP
-            # does not. Without recorded channels: any TX channel of the device.
-            from . import dante
-            if dante.flow_id_from_name(parse_sdp(stream["sdp"]).get("name", "")) is None:
-                return None
-        return self.metering.signal(ip, "tx", channels)
 
     def _sender_info(self, sender_id):
         """Human names for a connected sender: its label and the device it
