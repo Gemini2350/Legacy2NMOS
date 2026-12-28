@@ -171,6 +171,21 @@
   </div>
 </div>
 
+<!-- Channel matrix modal -->
+<div class="modal-backdrop" id="modal-matrix" hidden>
+  <div class="modal modal-wide">
+    <h2>Channel map · <span id="matrix-title"></span></h2>
+    <p class="hint" id="matrix-sub"></p>
+    <div id="matrix-grid" class="mx-wrap"></div>
+    <p class="hint" id="matrix-note" aria-live="polite"></p>
+    <div class="error" id="matrix-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-matrix-apply">Apply</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add receiver modal -->
 <div class="modal-backdrop" id="modal-add-rx" hidden>
   <div class="modal">

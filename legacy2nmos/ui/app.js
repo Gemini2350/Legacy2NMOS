@@ -673,15 +673,14 @@ function receiverRow(r, inVirtual) {
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
         title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button></span></td>
-    <td class="mono c-chan">${virtual ? `${r.channels}-channel stream</td><td hidden>`
+    <td class="mono c-chan">${virtual ? `${r.channels}-channel stream`
       : (inVirtual ? `${esc(r.device_name || r.dante_device_ip)} · ` : "")
         + `ch ${chRange} (${r.channels})`}${
       inVirtual && !mapNote ? ` <span class="chmap">← stream ch ${sources.join(", ")}</span>` : mapNote}${
       !inVirtual && r.group ? ` <span class="ingroup" title="This receiver is part of the virtual device ${esc(r.group)}">in ${esc(r.group)}</span>` : ""}
-      <button class="pencil" data-rxmap="${r.nmos_id}" data-rxlabel="${esc(r.label)}"
-        data-rxbase="${r.dante_base_channel}" data-rxmapval="${sources.join(",")}"
-        title="Choose which stream channel each Dante channel takes"
-        aria-label="Choose stream channels"></button></td>
+      <button class="pencil" data-rxmap="${r.nmos_id}"
+        title="Channel map: which stream channel each module channel takes"
+        aria-label="Channel map of ${esc(r.label)}"></button></td>
     <td class="c-patch">${patch}</td>
     <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
     <td class="c-cmd">${lastCmd}</td>
@@ -1013,6 +1012,93 @@ $("btn-add-rx-confirm").onclick = async () => {
   refresh();
 };
 
+// ---------------------------------------------------------------- channel matrix
+// Stream channels across, the module (Dante) channels of a receiver down — for
+// a virtual device those of all its receivers. A click marks; Apply sends.
+
+let matrix = null;      // { rows: [{ id, label, sub, base, was: [..], now: [..] }], cols }
+
+function openMatrix(id) {
+  const all = window._lastReceivers || [];
+  const rx = all.find((r) => r.nmos_id === id);
+  if (!rx) return;
+  const group = (rx.members || []).length > 0;
+  const shown = group ? rx.members.map((m) => all.find((r) => r.nmos_id === m)).filter(Boolean) : [rx];
+  const rows = shown.map((r) => ({
+    id: r.nmos_id, label: r.label, base: r.dante_base_channel,
+    sub: `${r.device_name || r.dante_device_ip} · ${r.channels} ch`,
+    was: sourcesOf(r).slice(), now: sourcesOf(r).slice() }));
+  const used = Math.max(0, ...rows.flatMap((r) => r.now));
+  matrix = { rows, cols: Math.max(8, used, group ? rx.channels : 0) };
+  $("matrix-title").textContent = rx.label;
+  $("matrix-sub").textContent = group
+    ? `Virtual device · ${rows.length} receivers`
+    : `${rows[0].sub}${rx.group ? " · in " + rx.group : ""}`;
+  $("matrix-error").textContent = "";
+  drawMatrix();
+  openModal("modal-matrix");
+}
+
+function drawMatrix() {
+  const { rows, cols } = matrix;
+  const head = Array.from({ length: cols }, (_, i) => `<th scope="col">${i + 1}</th>`).join("");
+  const body = rows.map((r, ri) => r.now.map((src, ci) => `<tr${ci === 0 ? ' class="first"' : ""}>
+      ${ci === 0 ? `<th scope="rowgroup" rowspan="${r.now.length}" class="mx-rx">
+        <b>${esc(r.label)}</b><span class="note">${esc(r.sub)}</span></th>` : ""}
+      <th scope="row" class="mx-ch">${r.base + ci}</th>
+      ${Array.from({ length: cols }, (_, k) => `<td><button type="button" class="mx-cell${
+        src === k + 1 ? " on" : ""}${r.was[ci] === k + 1 && src !== k + 1 ? " was" : ""}"
+        data-mx="${ri},${ci},${k + 1}" aria-pressed="${src === k + 1}"
+        aria-label="${esc(r.label)} module channel ${r.base + ci} takes stream channel ${k + 1}"
+        ></button></td>`).join("")}
+    </tr>`).join("")).join("");
+  $("matrix-grid").innerHTML = `<table class="mx">
+    <thead><tr><td colspan="2" class="mx-corner">Stream channel →<br>Module channel ↓</td>${head}</tr></thead>
+    <tbody>${body}</tbody></table>`;
+  const changed = rows.filter((r) => r.now.join() !== r.was.join()).length;
+  $("btn-matrix-apply").disabled = !changed;
+  $("matrix-note").textContent = changed
+    ? `${changed} receiver${changed > 1 ? "s" : ""} changed — a running connection is made again on Apply.`
+    : "Click a square to choose the stream channel; click it again for none.";
+}
+
+$("matrix-grid").addEventListener("click", (e) => {
+  const cell = e.target.closest("[data-mx]");
+  if (!cell || !matrix) return;
+  const [ri, ci, col] = cell.dataset.mx.split(",").map(Number);
+  const row = matrix.rows[ri];
+  row.now[ci] = row.now[ci] === col ? 0 : col;
+  drawMatrix();
+  const again = $("matrix-grid").querySelector(`[data-mx="${ri},${ci},${col}"]`);
+  if (again) again.focus();
+});
+
+$("btn-matrix-apply").onclick = async () => {
+  $("btn-matrix-apply").disabled = true;
+  try {
+    for (const row of matrix.rows) {
+      if (row.now.join() === row.was.join()) continue;
+      const r = await fetch("/api/receiver/" + row.id + "/channels", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stream_channels: row.now }),
+      });
+      if (!r.ok) {
+        const res = await r.json().catch(() => ({}));
+        $("matrix-error").textContent = `${row.label}: ` +
+          (res.message || res.error || "could not set the stream channels");
+        refresh();
+        return drawMatrix();
+      }
+      row.was = row.now.slice();
+    }
+    closeModals();
+    refresh();
+  } catch {
+    $("matrix-error").textContent = "The gateway did not answer.";
+    drawMatrix();
+  }
+};
+
 // ---------------------------------------------------------------- virtual device
 
 $("btn-add-virtual").onclick = () => {
@@ -1294,21 +1380,7 @@ async function handleAction(e) {
     await devicePost("/api/receiver/" + d.rxrename + "/name", { name: val.trim() });
     refresh();
   } else if (d.rxmap) {
-    const base = parseInt(d.rxbase, 10);
-    const count = d.rxmapval.split(",").length;
-    const dante = Array.from({ length: count }, (_, i) => base + i).join(", ");
-    const val = prompt(`Stream channels for "${d.rxlabel}"\n` +
-      `One number per Dante channel (${dante}), separated by commas: the channel of ` +
-      `the stream it takes, 0 for none.\nA running connection is made again.`,
-      d.rxmapval.replace(/,/g, ", "));
-    if (val === null) return;
-    const chosen = val.split(/[\s,;]+/).filter(Boolean).map(Number);
-    const r = await fetch("/api/receiver/" + d.rxmap + "/channels", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stream_channels: chosen }),
-    });
-    if (!r.ok) alert((await r.json()).message || "Could not set the stream channels");
-    refresh();
+    openMatrix(d.rxmap);
   } else if (d.rxdel) {
     if (!confirm("Remove this receiver (and unregister it from the registry)?")) return;
     await fetch("/api/receiver/" + d.rxdel, { method: "DELETE" });
