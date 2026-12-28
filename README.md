@@ -145,11 +145,3 @@ required** (already set in `docker-compose.yml`): the SAP listener needs the hos
 multicast traffic and the announced manifest URLs must carry a reachable IP. This only
 works on Linux hosts — Docker Desktop on macOS/Windows isolates the host network.
 Configuration (node IDs, manual SDPs, settings) persists in the `legacy2nmos-config` volume.
-
-## Legacy CLI
-
-The original single-file script is kept as `SAP2NMOS.py`:
-
-```sh
-python SAP2NMOS.py --registrar http://10.1.200.100:8010/x-nmos/registration/v1.3
-```
