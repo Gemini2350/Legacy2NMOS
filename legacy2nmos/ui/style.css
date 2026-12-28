@@ -739,3 +739,6 @@ label { display: block; font-size: 0.8rem; color: var(--text-dim); margin-bottom
 .mx-cell.on { background: var(--rx); border: 2px solid var(--rx); }
 .mx-cell.was { border-color: var(--rx); }
 .mx-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* a name being renamed where it stands */
+input.inline-edit { font: inherit; font-weight: 600; margin: 0; padding: 1px 6px; width: 220px; max-width: 100%; min-width: 0; border: 1px solid var(--rx); background: #fff; color: var(--text); }
