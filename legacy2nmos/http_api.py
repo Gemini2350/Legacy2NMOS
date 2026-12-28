@@ -30,6 +30,7 @@ ROUTES = (
     ("POST", "/api/stream/{hash}/name", "rename a stream (its NMOS sender)"),
     ("DELETE", "/api/stream/{hash}", "remove a stream"),
     ("POST", "/api/receivers", "make a receiver on a Dante device"),
+    ("POST", "/api/virtual", "make a virtual device out of receivers on several devices"),
     ("POST", "/api/receiver/{id}/name", "rename a receiver"),
     ("POST", "/api/receiver/{id}/channels", "choose the stream channel for each Dante channel"),
     ("DELETE", "/api/receiver/{id}", "remove a receiver"),
@@ -145,6 +146,14 @@ def post(h, engine, config, path):
                 raise ValueError("label, dante_device_ip and "
                                  "dante_base_channel (>=1) are required")
             rx = engine.add_receiver(label, ip, base_ch, channels)
+            return h.send_json({"ok": True, "nmos_id": rx.nmos_id})
+        if path == "/api/virtual":
+            body = json.loads(h.read_body() or b"{}")
+            members = body.get("members")
+            if not isinstance(members, list):
+                raise ValueError("members must be a list of receiver ids")
+            rx = engine.add_virtual_device(body.get("label") or "", members,
+                                           int(body.get("channels") or 0) or None)
             return h.send_json({"ok": True, "nmos_id": rx.nmos_id})
         if path == "/api/devices/refresh":
             import threading

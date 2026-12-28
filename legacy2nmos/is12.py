@@ -637,7 +637,7 @@ class Is12Server:
         """NMOS device id a receiver or sender (and so its monitor) belongs to."""
         rx = self.engine.receivers.get(nmos_id)
         if rx:
-            return self.engine._dante_device_id(rx.dante_device_ip)
+            return self.engine._receiver_device_id(rx)
         stream = self._own_senders().get(nmos_id)
         return self.engine._stream_device_id(stream) if stream else None
 

@@ -190,8 +190,22 @@ function renderDante(dante) {
   const streams = window._lastStreams || [];
   const sendersByIp = {};
   for (const s of streams) (sendersByIp[s.src_ip] ||= []).push(s);
+  // a virtual device is a receiver made of receivers on real devices
+  const isVirtual = (r) => (r.members || []).length > 0 || !r.dante_device_ip;
+  const byId = Object.fromEntries(receivers.map((r) => [r.nmos_id, r]));
+  const nameOf = Object.fromEntries(devices.map((d) => [d.ip, d.name]));
+  const virtuals = receivers.filter(isVirtual);
+  const groupOf = {};
+  for (const v of virtuals) for (const id of v.members || []) groupOf[id] = v.label;
   const rxByIp = {};
-  for (const r of receivers) (rxByIp[r.dante_device_ip] ||= []).push(r);
+  for (const r of receivers) {
+    if (isVirtual(r)) continue;
+    r.group = groupOf[r.nmos_id] || "";
+    r.device_name = nameOf[r.dante_device_ip] || (dante.device_names || {})[r.dante_device_ip]
+      || r.dante_device_ip;
+    (rxByIp[r.dante_device_ip] ||= []).push(r);
+  }
+  window._lastReceivers = receivers;
 
   // Devices that reach us over DNS discovery but cannot be controlled.
   $("dante-notices").innerHTML = (dante.unanswered || []).map((u) =>
@@ -217,6 +231,7 @@ function renderDante(dante) {
   const silent = (d) => d.manual && d.reachable === false;
   const known = new Set(devices.map((d) => d.ip));
   const entries = [
+    ...virtuals.map((v) => virtualEntry(v, (v.members || []).map((id) => byId[id]).filter(Boolean))),
     ...devices.filter((d) => !silent(d)).map((d) => deviceEntry(d, sendersByIp[d.ip], rxByIp[d.ip])),
     ...devices.filter(silent).map((d) => offlineEntry(d.ip, rxByIp[d.ip], true, lastName[d.ip])),
     ...Object.keys(rxByIp).filter((ip) => !known.has(ip))
@@ -291,6 +306,60 @@ function offlineEntry(ip, receivers = [], manual, name) {
   };
 }
 
+// A virtual device: one receiver made of receivers on several real devices.
+function virtualEntry(v, members) {
+  const bad = members.filter((m) => v.active && (!m.active || m.stream_health === "no_audio")).length;
+  const devices = new Set(members.map((m) => m.dante_device_ip)).size;
+  return {
+    ip: "virtual:" + v.nmos_id, name: v.label, v, members, virtual: true, offline: false,
+    d: null, senders: [], receivers: members, ptpBad: false, noAudio: bad,
+    type: `${members.length} receiver${members.length === 1 ? "" : "s"} on ${devices} device${devices === 1 ? "" : "s"}`,
+    level: bad || v.last_ack === false ? "err" : v.active ? "ok" : "idle",
+    text: [v.label, "virtual"].join(" ").toLowerCase(),
+    inner: members.map((m) => [m.label, m.device_name, m.dante_device_ip].join(" "))
+      .concat([v.sender_name, v.sender_device, v.source]).join(" ").toLowerCase(),
+  };
+}
+
+function virtualRow(e, open) {
+  const { v, members } = e;
+  const row = document.createElement("div");
+  row.className = "dev virtual" + (open ? " open" : "");
+  const dotTip = { ok: "connected", err: "problem", idle: "not connected" }[e.level];
+  row.innerHTML = `
+    <div class="dev-line" role="row">
+      <span class="c0">${expander(e.ip, open, v.label)}<span class="dot ${e.level}" title="${dotTip}"></span>
+        <span class="dev-name" title="${esc(v.label)}">${esc(v.label)}</span>
+        <button class="pencil" data-rxrename="${v.nmos_id}" data-rnval="${esc(v.label)}"
+          title="Rename this virtual device" aria-label="Rename this virtual device"></button></span>
+      <span class="c1">${badge("virtual", "virtual")}</span>
+      <span class="c2 dim">${esc(e.type)}<span class="sub">takes a ${v.channels}-channel stream</span></span>
+      <span class="c3 wide">${v.active ? badge("reg", "active") : badge("pending", "idle")}
+        ${v.sender_name ? `<span class="note" title="${esc(v.source || "")}">← ${esc(v.sender_name)}</span>` : ""}</span>
+      <span class="c5"></span>
+      <span class="c6 num${e.noAudio ? " bad" : ""}" title="${
+        e.noAudio ? `${e.noAudio} of its receivers without audio` : ""}">${
+        members.length ? `<span class="tag rx">RX</span>${members.length}` : ""}</span>
+      <span class="c7"></span>
+      <span class="c8 dev-actions">
+        <button class="icon" data-rxdel="${v.nmos_id}"
+          title="Remove this virtual device; its receivers stay">Remove</button>
+      </span>
+    </div>
+    <div class="device-body" ${open ? "" : "hidden"}>
+      <div class="lane">
+        <div class="lane-title rx">Connection</div>
+        <table><tbody>${receiverRow(v)}</tbody></table>
+      </div>
+      <div class="lane${members.length ? "" : " empty"}">
+        <div class="lane-title rx">Made of <span class="count">${members.length}</span></div>
+        ${members.length
+          ? `<table><tbody>${members.map((m) => receiverRow(m, true)).join("")}</tbody></table>` : ""}
+      </div>
+    </div>`;
+  return row;
+}
+
 function renderDeviceList(entries) {
   const counts = { offline: entries.filter((e) => e.offline).length,
                    ptp: entries.filter((e) => e.ptpBad).length,
@@ -346,7 +415,8 @@ function renderDeviceList(entries) {
   for (const e of shown) {
     // a search that only hits a sender or receiver opens the device it is on
     const open = view.open.has(e.ip) || (words.length > 0 && !hit(e, e.text));
-    list.appendChild(e.offline ? offlineRow(e, open) : deviceRow(e, open));
+    list.appendChild(e.virtual ? virtualRow(e, open)
+      : e.offline ? offlineRow(e, open) : deviceRow(e, open));
   }
 }
 
@@ -552,7 +622,9 @@ function senderRow(s, showSrc) {
     </td></tr>`;
 }
 
-function receiverRow(r) {
+// inVirtual: shown as a member of a virtual device — say which device it is on
+function receiverRow(r, inVirtual) {
+  const virtual = (r.members || []).length > 0 || !r.dante_device_ip;
   const chRange = r.channels > 1
     ? `${r.dante_base_channel}–${r.dante_base_channel + r.channels - 1}`
     : `${r.dante_base_channel}`;
@@ -600,7 +672,11 @@ function receiverRow(r) {
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
         title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button></span></td>
-    <td class="mono c-chan">ch ${chRange} (${r.channels})${mapNote}
+    <td class="mono c-chan">${virtual ? `${r.channels}-channel stream</td><td hidden>`
+      : (inVirtual ? `${esc(r.device_name || r.dante_device_ip)} · ` : "")
+        + `ch ${chRange} (${r.channels})`}${
+      inVirtual && !mapNote ? ` <span class="chmap">← stream ch ${sources.join(", ")}</span>` : mapNote}${
+      !inVirtual && r.group ? ` <span class="ingroup" title="This receiver is part of the virtual device ${esc(r.group)}">in ${esc(r.group)}</span>` : ""}
       <button class="pencil" data-rxmap="${r.nmos_id}" data-rxlabel="${esc(r.label)}"
         data-rxbase="${r.dante_base_channel}" data-rxmapval="${sources.join(",")}"
         title="Choose which stream channel each Dante channel takes"
@@ -610,7 +686,7 @@ function receiverRow(r) {
     <td class="c-cmd">${lastCmd}</td>
     <td class="mono c-source">${source}</td>
     <td class="row-actions">
-      ${details}<button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>
+      ${details}${virtual ? "" : `<button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>`}
     </td></tr>`;
 }
 
@@ -935,6 +1011,68 @@ $("btn-add-rx-confirm").onclick = async () => {
   closeModals();
   refresh();
 };
+
+// ---------------------------------------------------------------- virtual device
+
+$("btn-add-virtual").onclick = () => {
+  const receivers = (window._lastReceivers || []).filter((r) => r.dante_device_ip);
+  $("virtual-label").value = "";
+  $("virtual-error").textContent = "";
+  $("virtual-members").innerHTML = receivers.length ? receivers.map((r) => {
+    const last = r.dante_base_channel + r.channels - 1;
+    const taken = r.group ? ` <span class="note">in ${esc(r.group)}</span>` : "";
+    return `<label class="pick${r.group ? " taken" : ""}">
+      <input type="checkbox" value="${r.nmos_id}" ${r.group ? "disabled" : ""}>
+      <span class="pick-name"><b>${esc(r.label)}</b>${taken}
+        <span class="note">${esc(r.device_name || r.dante_device_ip)} · ch ${
+          r.dante_base_channel}${r.channels > 1 ? "–" + last : ""}</span></span>
+      <input type="text" class="pick-map" data-for="${r.nmos_id}" inputmode="numeric"
+        data-was="${(r.stream_channels || []).join(", ")}" value="${(r.stream_channels || []).join(", ")}"
+        aria-label="Stream channels for ${esc(r.label)}" ${r.group ? "disabled" : ""}>
+    </label>`;
+  }).join("") : `<div class="lane-empty">There are no receivers yet. Add one on a device first (the + in its Receivers line).</div>`;
+  openModal("modal-virtual");
+};
+
+$("btn-virtual-confirm").onclick = async () => {
+  const fail = (msg) => { $("virtual-error").textContent = msg; };
+  const label = $("virtual-label").value.trim();
+  const picked = [...$("virtual-members").querySelectorAll("input[type=checkbox]:checked")]
+    .map((c) => c.value);
+  if (!label) return fail("Give the virtual device a name.");
+  if (!picked.length) return fail("Tick at least one receiver.");
+  $("btn-virtual-confirm").disabled = true;
+  try {
+    await addVirtual(label, picked, fail);
+  } catch {
+    fail("The gateway did not answer.");
+  } finally {
+    $("btn-virtual-confirm").disabled = false;
+  }
+};
+
+async function addVirtual(label, picked, fail) {
+  // first the stream channels that were changed here, then the device itself
+  for (const id of picked) {
+    const box = $("virtual-members").querySelector(`.pick-map[data-for="${id}"]`);
+    if (box.value.trim() === box.dataset.was) continue;
+    const r = await fetch("/api/receiver/" + id + "/channels", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stream_channels: box.value.split(/[\s,;]+/).filter(Boolean).map(Number) }),
+    });
+    if (!r.ok) return fail((await r.json()).message || "Could not set the stream channels.");
+  }
+  const r = await fetch("/api/virtual", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label, members: picked }),
+  });
+  const res = await r.json();
+  if (!r.ok) return fail(res.error || res.message || "Could not add the virtual device.");
+  view.open.add("virtual:" + res.nmos_id);
+  saveView();
+  closeModals();
+  refresh();
+}
 
 // ---------------------------------------------------------------- create TX flow
 

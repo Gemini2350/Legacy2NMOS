@@ -107,6 +107,50 @@ class ReceiverManager:
         self.log(f"Receiver renamed: {old} -> {label}")
         return rx
 
+    def add_virtual(self, label, members, channels=None):
+        """A virtual receiver: one NMOS receiver that connects several
+        ordinary receivers — on any Dante devices — together. Which stream
+        channel goes where is each member's own channel map. `channels` is
+        the channel count of the stream it takes; by default the highest
+        stream channel a member uses. Raises ValueError."""
+        label = (label or "").strip()
+        members = list(dict.fromkeys(members or []))
+        if not label:
+            raise ValueError("a virtual device needs a name")
+        with self.lock:
+            if not members:
+                raise ValueError("a virtual device needs at least one receiver")
+            for mid in members:
+                member = self.receivers.get(mid)
+                if member is None:
+                    raise ValueError(f"no such receiver: {mid}")
+                if member.members:
+                    raise ValueError(f"{member.label} is a virtual device itself")
+                other = next((v for v in self.receivers.values() if mid in v.members), None)
+                if other:
+                    raise ValueError(f"{member.label} already belongs to {other.label}")
+            if not channels:
+                channels = max([c for mid in members for c in self.receivers[mid].sources()]
+                               + [1])
+            rx = ReceiverMap(label=label, dante_device_ip="", dante_base_channel=0,
+                             channels=int(channels), members=members)
+            self.receivers[rx.nmos_id] = rx
+            self.state[rx.nmos_id] = _fresh_state()
+            self.config["receivers"].append(asdict(rx))
+            self.config.save()
+            names = ", ".join(self.receivers[mid].label for mid in members)
+        self.log(f"Virtual device added: {rx.label} = {names} ({rx.channels}ch)")
+        return rx
+
+    def virtual_of(self, nmos_id):
+        """The virtual receiver an ordinary receiver belongs to, or None."""
+        with self.lock:
+            return next((v for v in self.receivers.values() if nmos_id in v.members), None)
+
+    def _members_of(self, rx):
+        with self.lock:
+            return [self.receivers[mid] for mid in rx.members if mid in self.receivers]
+
     def set_stream_channels(self, nmos_id, stream_channels):
         """Which stream channel each Dante channel of the receiver takes
         (persisted). A connection that is up is made again with the new map,
@@ -116,6 +160,9 @@ class ReceiverManager:
             rx = self.receivers.get(nmos_id)
             if not rx:
                 return None
+            if rx.members:
+                raise ValueError("a virtual device has no channels of its own — "
+                                 "set them on its receivers")
             chosen = check_stream_channels(stream_channels, rx.channels)
             if chosen == rx.stream_channels:
                 return rx
@@ -130,7 +177,11 @@ class ReceiverManager:
                  f"{', '.join(str(rx.dante_base_channel + i) for i in range(rx.channels))} "
                  f"<- stream ch {', '.join(str(c) if c else 'none' for c in rx.sources())}")
         if active is not None:
-            self._activate(rx, active)
+            try:
+                self._activate(rx, active)
+            except Exception as e:  # noqa: BLE001 — the map is stored either way
+                self.log(f"Receiver {rx.label}: connecting again with the new "
+                         f"stream channels failed: {e}")
         return rx
 
     def _used_channels(self, rx):
@@ -145,6 +196,13 @@ class ReceiverManager:
                 self.config["receivers"] = [
                     r for r in self.config["receivers"]
                     if r.get("nmos_id") != nmos_id]
+                # a virtual device loses a member that is removed
+                for v in self.receivers.values():
+                    if nmos_id in v.members:
+                        v.members.remove(nmos_id)
+                        for r in self.config["receivers"]:
+                            if r.get("nmos_id") == v.nmos_id:
+                                r["members"] = list(v.members)
                 self.config.save()
         if rx:
             self.log(f"Receiver removed: {rx.label}")
@@ -258,6 +316,10 @@ class ReceiverManager:
 
     def _check_link_offset(self, rx, legs):
         """Refuse a staged link offset the device cannot be given (-> 400)."""
+        if rx.members:
+            for member in self._members_of(rx):     # every device must take it
+                self._check_link_offset(member, legs)
+            return
         for leg in legs or []:
             if not isinstance(leg, dict) or LINK_OFFSET not in leg:
                 continue
@@ -337,6 +399,9 @@ class ReceiverManager:
         """IS-05 disconnect: clear the Dante RX-channel subscriptions on the
         device so it actually stops receiving — not just flip the NMOS state."""
         from . import dante
+        if rx.members:
+            return self._fan_out(rx, {"master_enable": False,
+                                      "activation": {"mode": "activate_immediate"}})
         n = rx.channels
         steps = []
         for i in range(n):
@@ -354,7 +419,96 @@ class ReceiverManager:
             self.state[rx.nmos_id]["last_ack"] = (
                 all(s["ack"] for s in steps) if steps else None)
 
+    def _fan_out(self, rx, body):
+        """Hand an IS-05 change of a virtual receiver to each of its members:
+        every member is patched as a controller would patch it, so its Dante
+        device is set up, its own state follows and it shows the sender.
+        Returns the steps of all of them; what a member refused is one failed
+        step."""
+        steps = []
+        for member in self._members_of(rx):
+            try:
+                self.patch_staged(member.nmos_id, copy.deepcopy(body))
+                with self.lock:
+                    done = copy.deepcopy(self.state[member.nmos_id]["last_result"])
+            except Exception as e:  # noqa: BLE001 — the others are still done
+                done = [{"step": str(e), "hex": "", "ack": False}]
+                self.log(f"{rx.label}: {member.label} failed: {e}")
+            for step in done:
+                step["step"] = f"{member.label}: {step['step']}"
+            steps += done
+        acks = [s.get("ack") for s in steps if "ack" in s and s.get("required", True)]
+        with self.lock:
+            self.state[rx.nmos_id]["last_result"] = steps
+            self.state[rx.nmos_id]["last_ack"] = all(acks) if acks else None
+        return steps
+
+    def _activate_virtual(self, rx, st):
+        self.log(f"IS-05 activate {rx.label}: "
+                 f"{', '.join(m.label for m in self._members_of(rx)) or 'no receivers'}")
+        body = {"sender_id": st.get("sender_id"), "master_enable": True,
+                "activation": {"mode": "activate_immediate"},
+                "transport_params": copy.deepcopy(st.get("transport_params") or [{}])}
+        if st.get("transport_file"):
+            body["transport_file"] = dict(st["transport_file"])
+        self._fan_out(rx, body)
+        leg = (st.get("transport_params") or [{}])[0] or {}
+        with self.lock:
+            state = self.state[rx.nmos_id]
+            state["last_activation"] = time.time()
+            state["active"] = _snapshot(st, master_enable=True)
+            state["summary"] = {
+                "active": True,
+                "sender_id": st.get("sender_id"),
+                "mcast": leg.get("multicast_ip") or "",
+                "source": f"{leg.get('source_ip') or ''} -> {leg.get('multicast_ip') or ''}:"
+                          f"{leg.get('destination_port') or ''} ({rx.channels}ch)",
+            }
+            st["activation"] = {"mode": None, "requested_time": None,
+                                "activation_time": _now_ts()}
+        self._update_virtual(notify=False)
+        self._notify_status(rx.nmos_id)
+
+    def _update_virtual(self, notify=True):
+        """A virtual receiver is as healthy as the worst of its members, and
+        its clock is the worst of theirs."""
+        order = ["no_audio", "warning", "unknown", "connected", "none"]
+        sync_order = ["unlocked", "syncing", "", "locked", "leader"]
+        changed = []
+        with self.lock:
+            for rid, rx in self.receivers.items():
+                if not rx.members:
+                    continue
+                state = self.state[rid]
+                members = [self.state[m.nmos_id] for m in self._members_of(rx)]
+                clocks = [m.get("clock") or {} for m in members]
+                clock = min(clocks, key=lambda c: sync_order.index(c.get("sync", ""))
+                            if c.get("sync", "") in sync_order else 0,
+                            default={"sync": "", "role": "", "gm": ""})
+                state["rx_status_codes"] = [c for m in members
+                                            for c in m.get("rx_status_codes", [])]
+                state["rx_flow_codes"] = [c for m in members for c in m.get("rx_flow_codes", [])]
+                health = "none"
+                if state["summary"]["active"]:
+                    found = {m["stream_health"] if m["summary"]["active"] else "no_audio"
+                             for m in members}
+                    health = next((h for h in order if h in found), "none")
+                if health != state["stream_health"] or clock != state.get("clock"):
+                    state["stream_health"] = health
+                    state["clock"] = dict(clock)
+                    changed.append(rid)
+        if notify:
+            for rid in changed:
+                self._notify_status(rid)
+                for fn in self._clock_listeners:
+                    try:
+                        fn(rid)
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"clock listener failed: {e}")
+
     def _activate(self, rx, st):
+        if rx.members:
+            return self._activate_virtual(rx, st)
         # Media parameters (channels, sample rate, ptime, payload type) come
         # from the SDP; the address, source and port come from the staged
         # transport_params, which the merge keeps in step with the SDP.
@@ -639,6 +793,8 @@ class ReceiverManager:
                     d.aes67_supported = False
                 by_ip[d.ip] = d
             for rid, rx in self.receivers.items():
+                if rx.members:
+                    continue                    # follows its members, see _update_virtual
                 dev = by_ip.get(rx.dante_device_ip)
                 clock = ({"sync": dev.clock_sync, "role": dev.clock_role, "gm": dev.clock_gm}
                          if dev else {"sync": "", "role": "", "gm": ""})
@@ -667,7 +823,7 @@ class ReceiverManager:
             changed = []
             for rid, rx in self.receivers.items():
                 state = self.state[rid]
-                if not state["summary"]["active"]:
+                if not state["summary"]["active"] or rx.members:
                     continue
                 dev = by_ip.get(rx.dante_device_ip)
                 if dev is None:
@@ -703,6 +859,7 @@ class ReceiverManager:
             self.log(f"RTP flow health for {self.receivers[rid].label}: "
                      f"{self.state[rid]['stream_health']} (Dante codes {codes})")
             self._notify_status(rid)
+        self._update_virtual()
 
     def late_packet_paths(self, nmos_id):
         """Late packets around a receiver, as its Dante device counts them:
@@ -773,7 +930,8 @@ class ReceiverManager:
                     "dante_device_ip": rx.dante_device_ip,
                     "dante_base_channel": rx.dante_base_channel,
                     "channels": rx.channels,
-                    "stream_channels": rx.sources(),
+                    "stream_channels": [] if rx.members else rx.sources(),
+                    "members": list(rx.members),
                     "active": s["summary"]["active"],
                     "source": s["summary"]["source"],
                     "sender_id": s["summary"].get("sender_id"),

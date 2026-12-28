@@ -257,6 +257,26 @@ button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-s
 }
 .dev-actions .menu button:hover { background: #ece8df; }
 
+/* a virtual device among the real ones */
+.dev.virtual > .dev-line { box-shadow: inset 3px 0 0 var(--rx); }
+.badge.virtual { color: var(--rx); }
+.badge.virtual::before { background: var(--rx); border-radius: 0; }
+.dot.idle { background: #c9c5ba; }
+.ingroup { color: var(--rx); white-space: nowrap; }
+
+/* picking receivers in a dialog: tick, name, stream channels */
+.pick-head, .pick { display: grid; grid-template-columns: 22px 1fr 110px; gap: 0 10px; align-items: center; }
+.pick-head { font-size: 0.72rem; color: var(--text-dim); margin-top: 4px; }
+.pick-head span:first-child { grid-column: 1 / 3; }
+.pick-list { max-height: 260px; overflow: auto; border: 1px solid var(--border); background: #fff; }
+.pick { margin: 0; padding: 6px 8px; font-size: 0.85rem; color: var(--text); cursor: pointer; }
+.pick + .pick { border-top: 1px solid var(--line); }
+.pick.taken { color: var(--text-dim); cursor: default; }
+.pick input[type="checkbox"] { width: auto; margin: 0; }
+.pick input[type="text"] { margin: 0; padding: 4px 8px; font-family: var(--mono); }
+.pick-name .note { display: block; }
+.pick-list .lane-empty { padding: 12px; }
+
 /* TX / RX in front of a count, as in the lanes below */
 .tag {
   display: inline-block;

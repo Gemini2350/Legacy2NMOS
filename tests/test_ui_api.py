@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 ANSWERS = {
     "add_manual_sdp": "hash-1", "get_sdp": "v=0\r\n",
     "add_receiver": SimpleNamespace(nmos_id="rx-1"),
+    "add_virtual_device": SimpleNamespace(nmos_id="rx-1"),
     "refresh_dante_device": True, "rename_receiver": True, "set_receiver_channels": True, "set_stream_name": True,
     "remove_stream": True, "remove_receiver": True, "remove_manual_device": True,
     "restart": None, "start": None, "stop": None, "refresh_devices": None,
@@ -102,6 +103,8 @@ CASES = [
     ("POST", "/api/receivers", "/api/receivers",
      {"label": "RX", "dante_device_ip": "10.0.0.1", "dante_base_channel": 3, "channels": 4},
      {"ok": True, "nmos_id": "rx-1"}, ("add_receiver", ("RX", "10.0.0.1", 3, 4), {})),
+    ("POST", "/api/virtual", "/api/virtual", {"label": "Pair", "members": ["a", "b"]},
+     {"ok": True, "nmos_id": "rx-1"}, ("add_virtual_device", ("Pair", ["a", "b"], None), {})),
     ("POST", "/api/receiver/{id}/name", "/api/receiver/rx-1/name", {"name": "Stage"},
      {"ok": True}, ("rename_receiver", ("rx-1", "Stage"), {})),
     ("POST", "/api/receiver/{id}/channels", "/api/receiver/rx-1/channels",
@@ -241,7 +244,7 @@ STATE_KEYS = {"version", "sap_enabled", "dante_enabled", "lawo_enabled", "cymati
 DANTE_KEYS = {"receivers", "devices", "devices_updated", "unanswered", "device_names",
               "announced"}
 RECEIVER_KEYS = {"nmos_id", "label", "dante_device_ip", "dante_base_channel", "channels",
-                 "stream_channels",
+                 "stream_channels", "members",
                  "active", "source", "sender_id", "stream_health", "rx_status_codes",
                  "rx_flow_codes", "last_ack", "last_activation", "last_result",
                  "sender_name", "sender_device", "signal"}

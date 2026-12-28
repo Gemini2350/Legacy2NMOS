@@ -910,13 +910,26 @@ class Engine:
             ok = True
             for rx in receivers:
                 ok = self._ensure_device_registered(
-                    self._dante_device_id(rx.dante_device_ip), rx.dante_device_ip) and ok
+                    self._receiver_device_id(rx), rx.dante_device_ip) and ok
                 ok = self._post("receiver", self._build_receiver(rx)) and ok
             ok = self._sync_devices() and ok
             self._receivers_synced = ok
             return ok
 
     # -- one NMOS device per Dante device ----------------------------------
+
+    def _receiver_device_id(self, rx):
+        """The NMOS device a receiver belongs to: that of its Dante device —
+        or, for a virtual receiver, a device of its own."""
+        if rx.members:
+            return str(uuid.uuid5(uuid.UUID(self.config["node_id"]),
+                                  "virtual-device/" + rx.nmos_id))
+        return self._dante_device_id(rx.dante_device_ip)
+
+    def _virtual_device(self, did):
+        """The virtual receiver whose NMOS device this is, or None."""
+        return next((rx for rx in list(self.receivers.receivers.values())
+                     if rx.members and self._receiver_device_id(rx) == did), None)
 
     def _dante_device_id(self, ip):
         """NMOS device id of a Dante device: derived from its MAC (see
@@ -1017,7 +1030,7 @@ class Engine:
             for rx in self.receivers.receivers.values():
                 if rx.dante_device_ip in self._offline:
                     continue                    # an offline device is not in the registry
-                did = self._dante_device_id(rx.dante_device_ip)
+                did = self._receiver_device_id(rx)
                 members.setdefault(did, {"ip": rx.dante_device_ip, "senders": [],
                                          "receivers": []})["receivers"].append(rx.nmos_id)
         return members
@@ -1038,7 +1051,8 @@ class Engine:
         self._remember_device_names()
         with self.lock:
             present = {d.ip for d in self.receivers.devices if d.reachable}
-            wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()}
+            wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()
+                      if not rx.members}             # a virtual one has no device
             wanted |= {s["src_ip"] for s in self.streams.values()
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
             # A device that went offline stays known under the name it had,
@@ -1270,11 +1284,17 @@ class Engine:
         label = (dev.name if dev and dev.reachable and dev.name
                  else known["label"] if known else ip)
         kind = " ".join(x for x in ((dev.manufacturer, dev.product) if dev else ()) if x)
+        description = f"Dante device {ip}" + (f" — {kind}" if kind else "")
+        virtual = self._virtual_device(did)
+        if virtual:
+            label = virtual.label
+            description = "Virtual device: " + ", ".join(
+                m.label for m in self.receivers._members_of(virtual))
         resource = {
             "id": did,
             "version": now_ts(),
             "label": label,
-            "description": f"Dante device {ip}" + (f" — {kind}" if kind else ""),
+            "description": description,
             "tags": {},
             "type": "urn:x-nmos:device:generic",
             "node_id": self.config["node_id"],
@@ -1750,6 +1770,17 @@ class Engine:
             monitor.receiver_renamed(nmos_id, rx.label)
         return True
 
+    def add_virtual_device(self, label, members, channels=None):
+        """A virtual device: one NMOS device with one receiver that connects
+        several receivers on real Dante devices together. ValueError when the
+        name or the members do not fit."""
+        rx = self.receivers.add_virtual(label, members, channels)
+        if self._node_registered:
+            self._sync_receivers()
+        if self.on_receivers_changed:
+            self.on_receivers_changed()
+        return rx
+
     def set_receiver_channels(self, nmos_id, stream_channels):
         """Which stream channel each Dante channel of a receiver takes; a
         running connection is made again with it. ValueError for a bad map."""
@@ -2178,10 +2209,13 @@ class Engine:
             "id": rx.nmos_id,
             "version": now_ts(),
             "label": rx.label,
-            "description": f"{rx.channels}ch -> {rx.dante_device_ip} "
-                           f"ch{rx.dante_base_channel}",
+            "description": (f"{rx.channels}ch -> " + ", ".join(
+                                m.label for m in self.receivers._members_of(rx))
+                            if rx.members else
+                            f"{rx.channels}ch -> {rx.dante_device_ip} "
+                            f"ch{rx.dante_base_channel}"),
             "tags": {},
-            "device_id": self._dante_device_id(rx.dante_device_ip),
+            "device_id": self._receiver_device_id(rx),
             "transport": "urn:x-nmos:transport:rtp.mcast",
             "format": "urn:x-nmos:format:audio",
             "caps": {

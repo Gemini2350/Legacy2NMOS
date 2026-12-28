@@ -24,6 +24,10 @@ class ReceiverMap:
     # the order of the Dante channels; 0 = none. Empty = in order (1, 2, ...).
     # Two loudspeakers on one stereo stream: [1] on the left, [2] on the right.
     stream_channels: list = field(default_factory=list)
+    # A virtual receiver: no Dante device of its own (dante_device_ip is ""),
+    # but the ids of ordinary receivers — on any devices — that it connects
+    # together. `channels` is then the channel count of the stream it takes.
+    members: list = field(default_factory=list)
 
     def sources(self):
         """Stream channel per Dante channel, one entry for each of them."""

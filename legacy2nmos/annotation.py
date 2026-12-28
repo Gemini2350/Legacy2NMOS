@@ -123,6 +123,8 @@ def _set_label(engine, kind, key, context, label):
         return
     if kind == "receivers":
         rx = context
+        if not label and rx.members:
+            label = "Virtual device"
         if not label:
             dev = next((d for d in engine.receivers.devices if d.ip == rx.dante_device_ip), None)
             last = rx.dante_base_channel + rx.channels - 1
