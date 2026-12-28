@@ -969,6 +969,7 @@ def parse_late_packets(data: bytes):
 def note_heartbeat(source_ip: str, data: bytes) -> bool:
     """Feed a heartbeat; True when it carried late packet counts."""
     import time
+    note_device_mac(source_ip, data)
     counts = parse_late_packets(data)
     if counts is None:
         return False
@@ -981,6 +982,59 @@ def late_packets(device_ip: str):
     import time
     ts, counts = LATE_PACKETS.get(device_ip, (0, None))
     return counts if time.time() - ts <= LATE_MAX_AGE else None
+
+
+# -- Device identity (MAC) -----------------------------------------------------
+# Every status message (ffff) and heartbeat (fffe) a device sends carries its
+# 8-byte device id at @8:16, in front of "Audinate" (@16:24). Two spellings,
+# checked against the Ethernet source address of the same frames
+# (docs/metering_avio_dc.pcap, docs/delete_flow_neutrik.pcapng):
+#   001dc1 fffe 5266a3   EUI-64: the MAC with ff fe put in the middle
+#                        (AVIO, QSC Core)
+#   40d855 0ca5c7 0000   the MAC followed by two zero bytes (Neutrik NA2)
+# The id belongs to the device, not to a port: it is what tells a device from
+# another one with the same name, and finds it again on a new address.
+DEVICE_MAC: dict = {}        # device ip -> (time, "aa:bb:cc:dd:ee:ff")
+
+
+def parse_device_mac(data: bytes):
+    """-> the MAC of the device that sent this status message / heartbeat
+    ("aa:bb:cc:dd:ee:ff"), or None when the packet carries none."""
+    if (len(data) < 24 or data[:2] not in (b"\xff\xff", b"\xff\xfe")
+            or data[16:24] != _SETTINGS_MAGIC):
+        return None
+    did = data[8:16]
+    if did[3:5] == b"\xff\xfe":
+        mac = did[:3] + did[5:]
+    elif did[6:8] == b"\x00\x00":
+        mac = did[:6]
+    else:
+        return None
+    if not any(mac) or mac == b"\xff" * 6:
+        return None
+    return ":".join(f"{b:02x}" for b in mac)
+
+
+def note_device_mac(source_ip: str, data: bytes) -> bool:
+    """Feed a status message or heartbeat; True when it told us a MAC for this
+    address that we did not have (a new device, or another one than before)."""
+    import time
+    mac = parse_device_mac(data)
+    if mac is None:
+        return False
+    known = DEVICE_MAC.get(source_ip)
+    DEVICE_MAC[source_ip] = (time.time(), mac)
+    return known is None or known[1] != mac
+
+
+def device_mac(device_ip: str, max_age: float | None = None) -> str:
+    """The MAC the device on this address last reported, or "" — with max_age
+    only when it was heard that recently (is it still there?)."""
+    import time
+    known = DEVICE_MAC.get(device_ip)
+    if not known or (max_age is not None and time.time() - known[0] > max_age):
+        return ""
+    return known[1]
 
 
 # -- Clock status (conmon type 0x0020) ----------------------------------------

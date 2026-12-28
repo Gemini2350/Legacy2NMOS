@@ -14,7 +14,12 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
 - `legacy2nmos/dante.py` — reverse-engineerte Kommando-Builder (Template-and-Patch)
 - `legacy2nmos/translate.py` / `dante_sdp.py` — SDP → Dante (1 Receiver = N Kanäle)
 - `legacy2nmos/is12.py` — IS-12/BCP-008-01: NcReceiverMonitor je Receiver (ws :8086)
-- `legacy2nmos/httpd.py` — Node-API, IS-05 (Sender + Receiver), UI, JSON-API
+- `legacy2nmos/httpd.py` — HTTP-Server, verteilt nur auf drei getrennte Teile:
+  `http_ui.py` (statische UI-Dateien), `http_api.py` (`/api`, einzige Schnittstelle
+  der UI; Vertrag in `docs/ui-api.md`, `ROUTES`), `http_nmos.py` (Node-API, IS-05,
+  IS-13, Transportdateien)
+- `legacy2nmos/ui_state.py` — baut `/api/state` (liest nur aus der Engine; UI-Felder
+  gehören hierher, nicht in die Engine)
 - `legacy2nmos/discovery.py` — Registry via Unicast-DNS-SD (Default an)
 - `legacy2nmos/dante_devices.py` — Geräte-Scan: mDNS (zeroconf) + eigene ARC-Abfragen
   (`dante.query_device`); netaudio wird NICHT mehr verwendet
@@ -47,6 +52,19 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   connectionStatus kommt weiter aus den ACKs.
 - **sender_id-Feedback**: Bei IS-05-Aktivierung wird `subscription.sender_id/active`
   gesetzt und der Receiver re-registriert (Controller sieht den verbundenen Sender).
+
+## Geräte-Identität über die MAC (Stand 2026-12-28)
+
+- Jede Statusmeldung (`ffff`) und jeder Heartbeat (`fffe`) trägt bei `@8:16` die
+  8-Byte-Geräte-ID: `001dc1 fffe 5266a3` (EUI-64: AVIO, QSC) oder `40d8550ca5c7 0000`
+  (Neutrik). Gegen die Ethernet-Absender in `docs/metering_avio_dc.pcap` und
+  `docs/delete_flow_neutrik.pcapng` geprüft (`dante.parse_device_mac`).
+- NMOS-IDs neuer Dante-Geräte: `uuid5(MAC_NAMESPACE, MAC)` (Device, Sender, Receiver) —
+  gleich auf jeder Adresse und in jeder Installation. Geräte, die eine Installation
+  schon kannte, behalten ihre alte ID (`device_ids`, einmalige Übernahme, `mac_ids`).
+- Wiedererkennen nach Adresswechsel zuerst über die MAC (`device_macs`), der Name ist
+  nur noch Rückfall. Ein neues Gerät wartet bis zu 20 s auf seine MAC.
+- LIVE UNVERIFIZIERT: nur Offline-Tests (`tests/test_device_identity.py`).
 
 ## OFFENE PUNKTE
 

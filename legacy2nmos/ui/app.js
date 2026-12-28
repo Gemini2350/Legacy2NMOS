@@ -307,7 +307,7 @@ function deviceCard(d, senders, receivers) {
         <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Rename this Dante device" aria-label="Rename this Dante device"></button>
-        <span class="mono device-ip">${esc(d.ip)}</span>
+        <span class="mono device-ip" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
         ${d.manual ? badge("manual", "manual") : ""}
         ${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
@@ -977,8 +977,7 @@ async function handleAction(e) {
     refresh();
   } else if (d.devrename) {
     const val = prompt(`New name for Dante device ${d.devrename}\n` +
-      `(1-31 characters: A-Z a-z 0-9 and "-"). Subscriptions that reference ` +
-      `the old name by name will lose their source.`, d.devname || "");
+      `(1-31 characters: A-Z a-z 0-9 and "-").`, d.devname || "");
     if (val === null || val.trim() === (d.devname || "")) return;
     await devicePost("/api/devices/rename", { ip: d.devrename, name: val.trim() });
     refresh();

@@ -4,7 +4,7 @@ import time
 import pytest
 
 from legacy2nmos import config as config_mod
-from legacy2nmos import dante_defaults, engine as engine_mod
+from legacy2nmos import dante_defaults, engine as engine_mod, ui_state
 from legacy2nmos.config import Config
 from legacy2nmos.dante_devices import DanteDevice
 from legacy2nmos.engine import Engine
@@ -605,7 +605,7 @@ def test_two_mono_flows_on_one_device(engine, monkeypatch):
     engine.receivers.devices = [avio]
 
     def suggest():
-        return engine._with_sender_names(engine.receivers.as_api())["devices"][0]["tx_suggest"]
+        return ui_state.dante_view(engine, engine.receivers.as_api())["devices"][0]["tx_suggest"]
     first = suggest()
     assert first == "239.66.97.144"
     ok, msg = engine.create_tx_flow(avio.ip, [1], first, name="Left")
