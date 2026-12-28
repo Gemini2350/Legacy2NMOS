@@ -147,3 +147,21 @@ def test_get_of_a_null_property(setup):
     assert get(1, 1, 7) == {"status": 200, "value": None}  # the root block has no touchpoints
     assert get(999, 4, 2)["status"] == 404
     assert get(mon.oid, 9, 9)["status"] == 502
+
+
+def test_monitor_keeps_its_oid_when_the_sender_comes_back(setup):
+    """A sender that is dropped and registered again (its device missed a
+    scan, the flow was set up anew) has the same monitor oid as before: a
+    controller subscribed to it keeps getting the status."""
+    e, avio, server = setup
+    oid = server.monitors["sender-1"].oid
+    e.streams["h1"]["registered"] = False
+    server.sync_senders(notify=False)
+    assert "sender-1" not in server.monitors
+    e.streams["h3"].update(registered=True, sender_id="sender-3")      # another one meanwhile
+    server.sync_senders(notify=False)
+    e.streams["h1"]["registered"] = True
+    server.sync_senders(notify=False)
+    assert server.monitors["sender-1"].oid == oid
+    assert server.monitors["sender-3"].oid not in (oid, 1, 2, 3)
+    assert server.monitors["sender-1"].descriptor()["constantOid"] is True

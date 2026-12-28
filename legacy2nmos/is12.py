@@ -450,6 +450,7 @@ class Is12Server:
         self.port = config["ncp_port"]
         self.monitors = {}        # nmos_id -> Monitor
         self._next_oid = 10
+        self._oids = {}             # nmos id -> oid, kept while the gateway runs
         self.lock = threading.RLock()
         self.loop = None
         self._clients = {}        # ws -> set(subscribed oids)
@@ -515,17 +516,27 @@ class Is12Server:
 
     # ------------------------------------------------------------ model sync
 
+    def _oid_for(self, nmos_id):
+        """The oid of a receiver's or sender's monitor. It stays the same when
+        the monitor goes and comes back — a sender is dropped and registered
+        again when its device misses a scan or its flow is set up anew — so a
+        controller that subscribed to it keeps getting its status (the
+        descriptors say constantOid)."""
+        if nmos_id not in self._oids:
+            self._oids[nmos_id] = self._next_oid
+            self._next_oid += 1
+        return self._oids[nmos_id]
+
     def sync_monitors(self, notify=True):
         with self.lock:
             current = self.engine.receivers.receivers
             added_or_removed = False
             for nmos_id, rx in current.items():
                 if nmos_id not in self.monitors:
-                    mon = self.monitors[nmos_id] = Monitor(self._next_oid, nmos_id,
+                    mon = self.monitors[nmos_id] = Monitor(self._oid_for(nmos_id), nmos_id,
                                                            rx.label)
                     mon.late_source = (lambda rid=nmos_id:
                                        self.engine.receivers.late_packet_paths(rid))
-                    self._next_oid += 1
                     added_or_removed = True
             for nmos_id, mon in list(self.monitors.items()):
                 if mon.kind == "receiver" and nmos_id not in current:
@@ -575,9 +586,8 @@ class Is12Server:
                 label = stream.get("name") or stream.get("mcast") or sender_id[:8]
                 mon = self.monitors.get(sender_id)
                 if mon is None:
-                    mon = self.monitors[sender_id] = Monitor(self._next_oid, sender_id,
-                                                             label, kind="sender")
-                    self._next_oid += 1
+                    mon = self.monitors[sender_id] = Monitor(self._oid_for(sender_id),
+                                                             sender_id, label, kind="sender")
                     changed = True
                 elif mon.label != label:
                     mon.label = label
