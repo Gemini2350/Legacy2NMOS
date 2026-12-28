@@ -172,6 +172,7 @@ function renderDante(dante) {
   const devices = dante.devices || [];
   const receivers = dante.receivers || [];
   window._lastDevices = devices;
+  window._lastDante = dante;
   $("empty-dante").hidden = devices.length > 0 || receivers.length > 0
     || (dante.unanswered || []).length > 0;
 
@@ -209,48 +210,177 @@ function renderDante(dante) {
     o.value = d.ip; o.label = d.name; dl.appendChild(o);
   }
 
-  const list = $("device-list");
-  list.innerHTML = "";
+  // every device as one entry of the list: the ones that answer, then the
+  // ones that do not right now (switched off, moved) — those with receivers
+  // here and those added by hand. They stay visible and removable.
   const lastName = dante.device_names || {};
-  // A device added by hand that does not answer is an offline device too.
   const silent = (d) => d.manual && d.reachable === false;
-  for (const d of devices) {
-    if (silent(d)) continue;
-    list.appendChild(deviceCard(d, sendersByIp[d.ip] || [], rxByIp[d.ip] || []));
-  }
-  // Devices that do not answer right now (switched off, moved): the ones with
-  // receivers here and the ones added by hand. They stay visible and removable.
   const known = new Set(devices.map((d) => d.ip));
-  for (const d of devices) {
-    if (silent(d)) list.appendChild(missingDeviceCard(d.ip, rxByIp[d.ip] || [], true, lastName[d.ip]));
-  }
-  for (const ip of Object.keys(rxByIp)) {
-    if (!known.has(ip)) list.appendChild(missingDeviceCard(ip, rxByIp[ip], false, lastName[ip]));
-  }
+  const entries = [
+    ...devices.filter((d) => !silent(d)).map((d) => deviceEntry(d, sendersByIp[d.ip], rxByIp[d.ip])),
+    ...devices.filter(silent).map((d) => offlineEntry(d.ip, rxByIp[d.ip], true, lastName[d.ip])),
+    ...Object.keys(rxByIp).filter((ip) => !known.has(ip))
+      .map((ip) => offlineEntry(ip, rxByIp[ip], false, lastName[ip])),
+  ];
+  renderDeviceList(entries);
+}
+
+// ---------------------------------------------------------------- device list
+
+// How the list is shown: search text, quick filters, sort order and which
+// devices are open. Kept in the browser, so a reload shows the same list.
+const view = (() => {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("deviceList") || "{}"); } catch { /* fresh */ }
+  return { query: "", filters: new Set(), sort: saved.sort || "", desc: !!saved.desc,
+           open: new Set(saved.open || []) };
+})();
+
+function saveView() {
+  try {
+    localStorage.setItem("deviceList", JSON.stringify(
+      { sort: view.sort, desc: view.desc, open: [...view.open] }));
+  } catch { /* private mode: the list just starts fresh next time */ }
+}
+
+function redrawDevices() {
+  lastDanteSig = "";
+  if (window._lastDante) renderDante(window._lastDante);
+}
+
+const FILTERS = [
+  ["offline", "Offline", "Devices that do not answer"],
+  ["ptp", "PTP not locked", "Devices whose clock is not locked"],
+  ["noaudio", "No audio", "Devices with a connected receiver that gets no audio"],
+];
+
+const COLUMNS = [
+  ["name", "Device"], ["ip", "Address"], ["type", "Type"], ["", "AES67"], ["", "Clock"],
+  ["tx", "TX"], ["rx", "RX"], ["", "Latency"], ["", ""],
+];
+
+function ipKey(ip) {
+  return ip.split(".").map((o) => o.padStart(3, "0")).join(".");
+}
+
+// What the list needs to know about a device that answers.
+function deviceEntry(d, senders = [], receivers = []) {
+  const noAudio = receivers.filter((r) => r.active && r.stream_health === "no_audio").length;
+  const noAck = receivers.some((r) => r.last_ack === false);
+  const ptpBad = d.aes67_enabled && !["locked", "leader"].includes(d.clock_sync);
+  const level = d.clock_sync === "unlocked" || noAudio || noAck || senders.some((s) => s.stale)
+    ? "err"
+    : ptpBad || !d.aes67_enabled || d.aes67_reboot ? "warn" : "ok";
+  return {
+    ip: d.ip, name: d.name || "", d, senders, receivers, offline: false,
+    type: deviceType(d), ptpBad, noAudio, level,
+    text: [d.name, d.ip, d.mac, deviceType(d), d.model, d.clock_gm].join(" ").toLowerCase(),
+    inner: [...senders.map((s) => [s.name, s.mcast].join(" ")),
+            ...receivers.map((r) => [r.label, r.sender_name, r.sender_device, r.source].join(" "))]
+      .join(" ").toLowerCase(),
+  };
 }
 
 // name = what the device called itself when it last answered ("" = never seen)
-function missingDeviceCard(ip, receivers, manual, name) {
-  const card = document.createElement("div");
-  card.className = "device-card";
-  card.innerHTML = `
-    <div class="device-head">
-      <div class="device-title">
-        <span class="device-name"${name ? ` title="Name the device had when it last answered"` : ""}>${
+function offlineEntry(ip, receivers = [], manual, name) {
+  return {
+    ip, name: name || "", d: null, senders: [], receivers, offline: true, manual,
+    type: "", ptpBad: false, noAudio: 0, level: "off",
+    text: [name, ip].join(" ").toLowerCase(),
+    inner: receivers.map((r) => [r.label, r.sender_name].join(" ")).join(" ").toLowerCase(),
+  };
+}
+
+function renderDeviceList(entries) {
+  const counts = { offline: entries.filter((e) => e.offline).length,
+                   ptp: entries.filter((e) => e.ptpBad).length,
+                   noaudio: entries.filter((e) => e.noAudio).length };
+  $("device-filters").innerHTML = FILTERS.map(([key, label, tip]) =>
+    `<button class="filter${view.filters.has(key) ? " on" : ""}${counts[key] ? " hit" : ""}"
+       data-filter="${key}" aria-pressed="${view.filters.has(key)}" title="${tip}"
+       ${counts[key] || view.filters.has(key) ? "" : "disabled"}>${label}
+       <span class="count">${counts[key]}</span></button>`).join("");
+
+  const words = view.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (e, text) => words.every((w) => text.includes(w));
+  let shown = entries.filter((e) =>
+    hit(e, e.text + " " + e.inner)
+    && (!view.filters.size
+      || (view.filters.has("offline") && e.offline)
+      || (view.filters.has("ptp") && e.ptpBad)
+      || (view.filters.has("noaudio") && e.noAudio)));
+  if (view.sort) {
+    const key = { name: (e) => e.name.toLowerCase(), ip: (e) => ipKey(e.ip),
+                  type: (e) => e.type.toLowerCase(), tx: (e) => e.senders.length,
+                  rx: (e) => e.receivers.length }[view.sort];
+    shown = shown.slice().sort((x, y) => {
+      const a = key(x), b = key(y);
+      return (a < b ? -1 : a > b ? 1 : 0) * (view.desc ? -1 : 1);
+    });
+  }
+
+  const list = $("device-list");
+  list.hidden = entries.length === 0;
+  $("device-tools").hidden = entries.length === 0;
+  const allOpen = shown.length > 0 && shown.every((e) => view.open.has(e.ip));
+  $("btn-expand-all").textContent = allOpen ? "Collapse all" : "Expand all";
+  $("btn-expand-all").dataset.open = allOpen ? "1" : "";
+  window._shownDevices = shown.map((e) => e.ip);
+  $("device-count").textContent = shown.length === entries.length
+    ? `${entries.length} device${entries.length === 1 ? "" : "s"}`
+    : `${shown.length} of ${entries.length} devices`;
+
+  const head = `<div class="dev-line dev-cols" role="row">` + COLUMNS.map(([key, label], i) => {
+    if (!key) return `<span class="c${i}" role="columnheader">${label}</span>`;
+    const on = view.sort === key;
+    return `<span class="c${i}" role="columnheader"
+        aria-sort="${on ? (view.desc ? "descending" : "ascending") : "none"}">
+      <button class="sort${on ? " on" : ""}" data-sort="${key}"
+        title="Sort by ${label.toLowerCase()}">${label}<span class="arrow">${
+          on ? (view.desc ? "▼" : "▲") : ""}</span></button></span>`;
+  }).join("") + `</div>`;
+
+  list.innerHTML = head + (shown.length ? "" :
+    `<div class="dev-none">No device matches${view.query ? ` “${esc(view.query)}”` : ""}.
+       <button class="icon" data-clearview="1">Show all</button></div>`);
+  for (const e of shown) {
+    // a search that only hits a sender or receiver opens the device it is on
+    const open = view.open.has(e.ip) || (words.length > 0 && !hit(e, e.text));
+    list.appendChild(e.offline ? offlineRow(e, open) : deviceRow(e, open));
+  }
+}
+
+function expander(ip, open, name) {
+  return `<button class="expand" data-expand="${esc(ip)}" aria-expanded="${open}"
+    title="${open ? "Hide" : "Show"} senders and receivers"
+    aria-label="${open ? "Hide" : "Show"} senders and receivers of ${esc(name || ip)}"></button>`;
+}
+
+function offlineRow(e, open) {
+  const { ip, receivers, manual, name } = e;
+  const row = document.createElement("div");
+  row.className = "dev offline" + (open ? " open" : "");
+  row.innerHTML = `
+    <div class="dev-line" role="row">
+      <span class="c0">${expander(ip, open, name)}<span class="dot off" title="offline"></span>
+        <span class="dev-name"${name ? ` title="Name the device had when it last answered"` : ""}>${
           esc(name) || "Device not found"}</span>
-        <span class="mono device-ip">${esc(ip)}</span>
-        ${manual ? badge("manual", "manual") : ""}
-        ${badge("stale", "offline")}
-        <span class="device-meta note">not answering${receivers.length
-          ? " — its receivers are out of the NMOS registry until it is back" : ""}</span>
-      </div>
-      <div class="device-actions">
+        ${manual ? badge("manual", "manual") : ""}</span>
+      <span class="c1 mono">${esc(ip)}</span>
+      <span class="c2"></span>
+      <span class="c3 wide">${badge("stale", "offline")}
+        <span class="note">not answering${receivers.length
+          ? " — its receivers are out of the NMOS registry until it is back" : ""}</span></span>
+      <span class="c5"></span>
+      <span class="c6 num">${receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
+      <span class="c7"></span>
+      <span class="c8 dev-actions">
         <button class="icon" data-devforget="${esc(ip)}" data-rxcount="${receivers.length}"
           data-manual="${manual ? "1" : ""}" data-devname="${esc(name || "")}"
           title="Remove this device and its receivers from the gateway">Remove device</button>
-      </div>
+      </span>
     </div>
-    <div class="device-body">
+    <div class="device-body" ${open ? "" : "hidden"}>
       <div class="lane">
         <div class="lane-title tx">Senders</div>
         <div class="lane-empty">unknown while the device is offline</div>
@@ -262,7 +392,7 @@ function missingDeviceCard(ip, receivers, manual, name) {
           : `<div class="lane-empty">none</div>`}
       </div>
     </div>`;
-  return card;
+  return row;
 }
 
 // microseconds as milliseconds without trailing zeros (2, 2.5, 10.979)
@@ -270,16 +400,17 @@ function fmtMs(us) {
   return String(Math.round(us) / 1000);
 }
 
-function deviceCard(d, senders, receivers) {
-  const card = document.createElement("div");
-  card.className = "device-card";
+function deviceRow(e, open) {
+  const { d, senders, receivers } = e;
+  const row = document.createElement("div");
+  row.className = "dev" + (open ? " open" : "");
   const rate = d.sample_rate ? (d.sample_rate / 1000) + " kHz" : "";
   const latency = d.aes67_enabled && d.aes67_latency_us
-    ? ` <span class="nowrap">· <span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">latency ${fmtMs(d.aes67_latency_us)} ms</span>
+    ? `<span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">${fmtMs(d.aes67_latency_us)} ms</span>
        <button class="pencil" data-latency="${esc(d.ip)}" data-devname="${esc(d.name)}"
          data-latval="${d.aes67_latency_us}" data-latmin="${d.aes67_latency_min_us || 0}"
          data-latmax="${d.aes67_latency_max_us || 0}"
-         title="Set AES67 receive latency" aria-label="Set AES67 receive latency"></button></span>`
+         title="Set AES67 receive latency" aria-label="Set AES67 receive latency"></button>`
     : "";
 
   // the lane's "+" sits in its title line; an empty lane is that line alone
@@ -301,24 +432,33 @@ function deviceCard(d, senders, receivers) {
           title="Remove this manually added device">Remove device</button>` : "",
   ].filter(Boolean);
 
-  card.innerHTML = `
-    <div class="device-head">
-      <div class="device-title">
-        <span class="device-name">${esc(d.name) || "&lt;unnamed&gt;"}</span>
+  const dotTip = { ok: "all fine", warn: "needs attention", err: "problem" }[e.level];
+  const rxTip = e.noAudio ? `${e.noAudio} connected receiver${e.noAudio === 1 ? "" : "s"} without audio` : "";
+  row.innerHTML = `
+    <div class="dev-line" role="row">
+      <span class="c0">${expander(d.ip, open, d.name)}<span class="dot ${e.level}" title="${dotTip}"></span>
+        <span class="dev-name" title="${esc(d.name)}">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Rename this Dante device" aria-label="Rename this Dante device"></button>
-        <span class="mono device-ip" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
-        ${d.manual ? badge("manual", "manual") : ""}
-        ${d.aes67_enabled ? badge("reg", "AES67")
+        ${d.manual ? badge("manual", "manual") : ""}</span>
+      <span class="c1 mono" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
+      <span class="c2 dim" title="${esc([d.model ? "Dante model " + d.model : "", rate,
+        `${d.tx_channels} TX / ${d.rx_channels} RX channels`].filter(Boolean).join(" · "))}">${
+        esc(e.type)}<span class="sub">${[rate, `${d.tx_channels}tx/${d.rx_channels}rx`]
+          .filter(Boolean).join(" · ")}</span></span>
+      <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
-        ${clockBadges(d)}
-        ${d.aes67_reboot ? badge("pending", "reboot required") : ""}
-        <span class="device-sub"><span title="${esc(d.model ? "Dante model " + d.model : "")}">${esc(deviceType(d))}</span> · ${rate}
-          · ${d.tx_channels}tx/${d.rx_channels}rx${latency}</span>
-      </div>
-      <div class="device-actions">
+        ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
+      <span class="c4">${clockBadges(d)}${d.clock_gm
+        ? `<span class="gm mono" title="PTP grandmaster this device follows${
+            d.clock_domain != null ? " (domain " + d.clock_domain + ")" : ""}">GM ${esc(d.clock_gm)}</span>` : ""}</span>
+      <span class="c5 num">${senders.length ? `<span class="tag tx">TX</span>${senders.length}` : ""}</span>
+      <span class="c6 num${e.noAudio ? " bad" : ""}" title="${rxTip}">${
+        receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
+      <span class="c7">${latency}</span>
+      <span class="c8 dev-actions">
         ${!d.aes67_enabled && d.aes67_supported !== false ? `<button class="icon" data-aes67on="${esc(d.ip)}"
           data-devname="${esc(d.name)}" data-aes67unknown="${d.aes67_supported === true ? "" : "1"}"
           title="Enable AES67 mode on this device (needs a reboot)">Enable AES67</button>` : ""}
@@ -330,9 +470,9 @@ function deviceCard(d, senders, receivers) {
         ${menuItems.length ? `<button class="icon" data-menu="${esc(d.ip)}" aria-haspopup="true"
           aria-expanded="${openMenu === d.ip}" title="More actions" aria-label="More actions">&#8943;</button>
         <div class="menu" ${openMenu === d.ip ? "" : "hidden"}>${menuItems.join("")}</div>` : ""}
-      </div>
+      </span>
     </div>
-    <div class="device-body">
+    <div class="device-body" ${open ? "" : "hidden"}>
       ${lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
         `<button class="icon add" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device" aria-label="Create TX flow">+</button>`)}
@@ -340,8 +480,54 @@ function deviceCard(d, senders, receivers) {
         `<button class="icon add" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
           title="Add an NMOS receiver on this device" aria-label="Add receiver">+</button>`)}
     </div>`;
-  return card;
+  return row;
 }
+
+// Opening a device, sorting, filtering: none of it asks the backend.
+$("device-list").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  let ip = btn && btn.dataset.expand;
+  if (btn && btn.dataset.sort) {
+    const key = btn.dataset.sort;
+    if (view.sort !== key) { view.sort = key; view.desc = false; }
+    else if (!view.desc) view.desc = true;
+    else { view.sort = ""; view.desc = false; }       // third click: as scanned
+  } else if (btn && btn.dataset.clearview) {
+    view.query = ""; view.filters.clear(); $("device-search").value = "";
+  } else if (!ip) {
+    // a click on the line itself (not on one of its buttons) opens it too
+    const line = !btn && !e.target.closest(".menu") && e.target.closest(".dev-line:not(.dev-cols)");
+    if (!line || String(getSelection())) return;
+    ip = line.querySelector("button[data-expand]").dataset.expand;
+  }
+  if (ip) view.open.has(ip) ? view.open.delete(ip) : view.open.add(ip);
+  saveView();
+  redrawDevices();
+});
+
+$("device-filters").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-filter]");
+  if (!btn) return;
+  const key = btn.dataset.filter;
+  view.filters.has(key) ? view.filters.delete(key) : view.filters.add(key);
+  redrawDevices();
+});
+
+$("device-search").addEventListener("input", (e) => {
+  view.query = e.target.value.trim();
+  redrawDevices();
+});
+$("device-search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && e.target.value) { e.target.value = ""; view.query = ""; redrawDevices(); }
+});
+
+$("btn-expand-all").onclick = () => {
+  const shown = window._shownDevices || [];
+  if ($("btn-expand-all").dataset.open) shown.forEach((ip) => view.open.delete(ip));
+  else shown.forEach((ip) => view.open.add(ip));
+  saveView();
+  redrawDevices();
+};
 
 function senderRow(s, showSrc) {
   let status;

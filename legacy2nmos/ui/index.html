@@ -63,7 +63,14 @@
       <button id="btn-refresh-devices" class="icon">Rescan</button>
     </div>
     <div id="dante-notices"></div>
-    <div id="device-list"></div>
+    <div id="device-tools" class="list-tools" hidden>
+      <input id="device-search" type="search" placeholder="Search devices, senders, receivers…"
+        aria-label="Search devices" autocomplete="off" spellcheck="false">
+      <div id="device-filters" class="filters" role="group" aria-label="Quick filters"></div>
+      <span id="device-count" class="note"></span>
+      <button id="btn-expand-all" class="icon">Expand all</button>
+    </div>
+    <div id="device-list" role="table" aria-label="Dante devices"></div>
     <div id="empty-dante" class="empty" hidden>
       No Dante devices found.<br>
       <small>Discovery needs mDNS access to the Dante network. A device in another
