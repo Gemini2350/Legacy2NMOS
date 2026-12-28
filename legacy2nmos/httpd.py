@@ -2,7 +2,7 @@
 
     /, /ui/...        the web UI — static files                  (http_ui)
     /api/...          the gateway's own JSON API, used by the UI  (http_api)
-    /x-nmos/...,      NMOS Node, Connection and Annotation APIs
+    /x-nmos/...,      NMOS Node, Connection, Channel Mapping and Annotation APIs
     /x-manifest/...   and the transport files                     (http_nmos)
 
 This module only takes a request and hands it to the one it belongs to. The
@@ -70,12 +70,16 @@ def make_server(engine, config):
             path = self.route()
             if path.startswith(http_api.PREFIX):
                 return http_api.post(self, engine, config, path)
+            if http_nmos.is_nmos(path):
+                return http_nmos.post(self, engine, path)
             return self.not_found()
 
         def do_DELETE(self):
             path = self.route()
             if path.startswith(http_api.PREFIX):
                 return http_api.delete(self, engine, config, path)
+            if http_nmos.is_nmos(path):
+                return http_nmos.delete(self, engine, path)
             return self.not_found()
 
         def do_OPTIONS(self):

@@ -544,6 +544,7 @@ class ReceiverManager:
                 "active": True,
                 "sender_id": st.get("sender_id"),
                 "mcast": sdp.multicast_ip,
+                "channels": sdp.channels,
                 "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
                           f"({sdp.channels}ch)",
             }

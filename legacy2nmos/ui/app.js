@@ -214,7 +214,8 @@ function renderDante(dante) {
       ? "refuses control: its UDP port 4440 is closed. A device enrolled in a " +
         "Dante Domain does that — remove it from the domain to use it here."
       : "does not answer on UDP 4440. Check routing and firewall from this " +
-        "host to the device.") + "</div>").join("");
+        "host to the device — for a virtual soundcard also the firewall of " +
+        "the computer it runs on.") + "</div>").join("");
 
   const dl = $("device-ips");
   dl.innerHTML = "";
@@ -1026,13 +1027,30 @@ $("btn-add-virtual").onclick = () => {
       <span class="pick-name"><b>${esc(r.label)}</b>${taken}
         <span class="note">${esc(r.device_name || r.dante_device_ip)} · ch ${
           r.dante_base_channel}${r.channels > 1 ? "–" + last : ""}</span></span>
-      <input type="text" class="pick-map" data-for="${r.nmos_id}" inputmode="numeric"
-        data-was="${(r.stream_channels || []).join(", ")}" value="${(r.stream_channels || []).join(", ")}"
-        aria-label="Stream channels for ${esc(r.label)}" ${r.group ? "disabled" : ""}>
+      <span class="pick-map" data-for="${r.nmos_id}" data-was="${sourcesOf(r).join(",")}">${
+        sourcesOf(r).map((src, i) => `<span class="pick-ch">
+          <select aria-label="Stream channel for ${esc(r.label)}, module channel ${r.dante_base_channel + i}"
+            ${r.group ? "disabled" : ""}>${streamOptions(src)}</select>
+          <span>→ module ch ${r.dante_base_channel + i}</span></span>`).join("")}</span>
     </label>`;
   }).join("") : `<div class="lane-empty">There are no receivers yet. Add one on a device first (the + in its Receivers line).</div>`;
   openModal("modal-virtual");
 };
+
+// the stream channel each module (Dante) channel of a receiver takes
+function sourcesOf(r) {
+  return (r.stream_channels || []).length ? r.stream_channels
+    : Array.from({ length: r.channels }, (_, i) => i + 1);
+}
+
+function streamOptions(selected) {
+  const top = Math.max(8, selected);
+  let html = `<option value="0"${selected ? "" : " selected"}>nothing</option>`;
+  for (let n = 1; n <= top; n++) {
+    html += `<option value="${n}"${n === selected ? " selected" : ""}>Stream ch ${n}</option>`;
+  }
+  return html;
+}
 
 $("btn-virtual-confirm").onclick = async () => {
   const fail = (msg) => { $("virtual-error").textContent = msg; };
@@ -1055,10 +1073,11 @@ async function addVirtual(label, picked, fail) {
   // first the stream channels that were changed here, then the device itself
   for (const id of picked) {
     const box = $("virtual-members").querySelector(`.pick-map[data-for="${id}"]`);
-    if (box.value.trim() === box.dataset.was) continue;
+    const chosen = [...box.querySelectorAll("select")].map((s) => Number(s.value));
+    if (chosen.join(",") === box.dataset.was) continue;
     const r = await fetch("/api/receiver/" + id + "/channels", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stream_channels: box.value.split(/[\s,;]+/).filter(Boolean).map(Number) }),
+      body: JSON.stringify({ stream_channels: chosen }),
     });
     if (!r.ok) return fail((await r.json()).message || "Could not set the stream channels.");
   }

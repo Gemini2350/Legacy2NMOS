@@ -1,15 +1,17 @@
 """The NMOS side of the HTTP server: IS-04 Node API, IS-05 Connection API
-(senders and receivers), IS-13 Annotation API and the transport files. What
+(senders and receivers), IS-08 Channel Mapping API, IS-13 Annotation API and
+the transport files. What
 controllers and the registry talk to — the web UI never does.
 
 Each function gets the request handler `h` and the engine.
 """
 import json
 
-from . import annotation
+from . import annotation, channelmap
 
 PREFIXES = ("/x-nmos", "/x-manifest/")
 ANNOTATION = "/x-nmos/annotation/v1.0"
+MAPPING = "/x-nmos/channelmapping"
 
 
 def is_nmos(raw_path):
@@ -133,9 +135,94 @@ def patch(h, engine, path):
     return h.send_json({"error": "not found"}, 404)
 
 
+# ---- IS-08 channel mapping API ----
+
+def mapping_path(path):
+    """-> (device id or None, the path below …/channelmapping/v1.0 as a list),
+    or None when the path is not below it. A device id right after the
+    version selects that device's instance of the API."""
+    parts = path[len(MAPPING):].strip("/").split("/")
+    if parts[0] != "v1.0":
+        return None
+    parts = parts[1:]
+    if parts and channelmap.is_device_id(parts[0]):
+        return parts[0], parts[1:]
+    return None, parts
+
+
+def mapping_missing(h):
+    return h.send_json({"code": 404, "error": "not found", "debug": None}, 404)
+
+
+def mapping_get(h, engine, path):
+    if path == MAPPING:
+        return h.send_json(["v1.0/"])
+    found = mapping_path(path)
+    if found is None:
+        return mapping_missing(h)
+    scope, parts = found
+    if not parts:
+        return h.send_json(["inputs/", "outputs/", "map/", "io/"])
+    io = channelmap.io(engine, scope)
+    if parts == ["io"]:
+        return h.send_json(io)
+    if parts[0] in ("inputs", "outputs"):
+        kind = io[parts[0]]
+        if len(parts) == 1:
+            return h.send_json([key + "/" for key in kind])
+        entry = kind.get(parts[1])
+        fields = {"properties": "properties", "channels": "channels", "caps": "caps",
+                  **({"parent": "parent"} if parts[0] == "inputs" else {"sourceid": "source_id"})}
+        if entry is None:
+            return mapping_missing(h)
+        if len(parts) == 2:
+            return h.send_json([name + "/" for name in fields])
+        if len(parts) == 3 and parts[2] in fields:
+            return h.send_json(entry[fields[parts[2]]])
+        return mapping_missing(h)
+    if parts == ["map"]:
+        return h.send_json(["activations/", "active/"])
+    if parts == ["map", "active"]:
+        return h.send_json(channelmap.active(engine, scope))
+    if len(parts) == 3 and parts[:2] == ["map", "active"]:
+        one = channelmap.active(engine, scope, parts[2])
+        return h.send_json(one) if one else mapping_missing(h)
+    if parts == ["map", "activations"]:
+        return h.send_json({})          # immediate only: nothing is ever pending
+    return mapping_missing(h)
+
+
+def post(h, engine, path):
+    """POST of an NMOS API: only IS-08 has one (…/map/activations)."""
+    found = mapping_path(path) if path.startswith(MAPPING + "/") else None
+    if found is None:
+        return h.not_found()
+    if found[1] != ["map", "activations"]:
+        return mapping_missing(h)
+    try:
+        try:
+            body = json.loads(h.read_body() or b"null")
+        except ValueError:
+            raise channelmap.MapError(400, "The request body is not JSON")
+        return h.send_json(channelmap.activate(engine, body, found[0]))
+    except channelmap.MapError as e:
+        return h.send_json(e.body(), e.status)
+    except Exception as e:  # noqa: BLE001
+        return h.send_json({"code": 500, "error": str(e), "debug": None}, 500)
+
+
+def delete(h, engine, path):
+    """DELETE of an NMOS API: an IS-08 activation — none is ever pending."""
+    if path.startswith(MAPPING + "/") and mapping_path(path):
+        return mapping_missing(h)
+    return h.not_found()
+
+
 # ---- NMOS node + connection API ----
 
 def get(h, engine, path):
+    if path == MAPPING or path.startswith(MAPPING + "/"):
+        return mapping_get(h, engine, path)
     if path == "/x-nmos/annotation" or path.startswith("/x-nmos/annotation/"):
         return annotation_get(h, engine, path)
     res = engine.node_resources()
@@ -159,7 +246,7 @@ def get(h, engine, path):
     # the base of the Connection API, down from the href in a device's
     # controls. Bulk operation is not implemented and so not listed.
     if path == "/x-nmos":
-        return h.send_json(["node/", "connection/", "annotation/"])
+        return h.send_json(["node/", "connection/", "channelmapping/", "annotation/"])
     if path == "/x-nmos/node":
         return h.send_json(["v1.3/"])
     if path == "/x-nmos/connection":
