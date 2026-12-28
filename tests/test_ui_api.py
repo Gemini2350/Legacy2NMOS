@@ -98,6 +98,8 @@ CASES = [
     ("GET", "/api/sdp/{hash}", "/api/sdp/abc", None, "v=0\r\n", ("get_sdp", ("abc",), {})),
     ("POST", "/api/stream/{hash}/name", "/api/stream/abc/name", {"name": "Foyer"},
      {"ok": True}, ("set_stream_name", ("abc", "Foyer"), {})),
+    ("POST", "/api/stream/{hash}/channels", "/api/stream/abc/channels", {"tx_channels": [2, 1]},
+     {"ok": True, "message": "ok"}, ("set_sender_channels", ("abc", [2, 1]), {})),
     ("DELETE", "/api/stream/{hash}", "/api/stream/abc", None, {"ok": True},
      ("remove_stream", ("abc",), {"suppress": True})),
     ("POST", "/api/receivers", "/api/receivers",

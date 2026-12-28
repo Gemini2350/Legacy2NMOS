@@ -87,6 +87,12 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 - Ein Output nimmt nur den Stream des eigenen Receivers oder nichts (`routable_inputs`).
   Nur `activate_immediate`; geplante Aktivierungen → 400. Eine Aktivierung verbindet
   einen aktiven Receiver neu, unveränderte Outputs bleiben unberührt.
+- Sender: Input `in-<device id>` (TX-Kanäle des Geräts), Output `out-<sender id>`
+  (Kanäle des Streams, `source_id` = Source). Jeder TX-Kanal höchstens einmal, nichts
+  ungeroutet. Eine neue Map löscht den Flow und legt ihn an derselben Adresse neu an
+  (`Engine.set_sender_channels`, kurzer Unterbruch); die Sender-ID bleibt über
+  `config["sender_keys"]` erhalten. Nur für Flows auf Dante-Geräten, deren TX-Kanäle
+  bekannt sind. LIVE UNVERIFIZIERT.
 - Je Dante-Device eine eigene Instanz `/x-nmos/channelmapping/v1.0/<device id>/`
   (Control `urn:x-nmos:control:cm-ctrl/v1.0`); ohne Device-ID alle Receiver.
 - Nur gegen die Spezifikation gebaut und offline getestet

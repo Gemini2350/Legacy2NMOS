@@ -35,8 +35,9 @@ def build(engine):
                                 else engine.discovered_domain,
             "sap_packets": engine.sap_packets,
             "streams": [
-                dict({k: v for k, v in s.items() if k != "sdp"},
-                     signal=stream_signal(engine, s)) for s in streams
+                dict({k: v for k, v in s.items() if k not in ("sdp", "channels_set")},
+                     signal=stream_signal(engine, s),
+                     tx_channels=engine.sender_channels(s)) for s in streams
             ],
             "dante": dante_view(engine, engine.receivers.as_api()),
             "lawo": engine.lawo.as_api(),

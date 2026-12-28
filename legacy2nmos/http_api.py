@@ -28,6 +28,7 @@ ROUTES = (
     ("POST", "/api/sdp", "add a stream from a pasted SDP"),
     ("GET", "/api/sdp/{hash}", "the SDP of a stream"),
     ("POST", "/api/stream/{hash}/name", "rename a stream (its NMOS sender)"),
+    ("POST", "/api/stream/{hash}/channels", "choose the device's TX channels a Dante flow carries"),
     ("DELETE", "/api/stream/{hash}", "remove a stream"),
     ("POST", "/api/receivers", "make a receiver on a Dante device"),
     ("POST", "/api/virtual", "make a virtual device out of receivers on several devices"),
@@ -221,6 +222,14 @@ def post(h, engine, config, path):
             body = json.loads(h.read_body() or b"{}")
             ok = engine.set_stream_name(stream, body.get("name") or "")
             return h.send_json({"ok": ok}, 200 if ok else 404)
+        if path.startswith("/api/stream/") and path.endswith("/channels"):
+            stream = path[len("/api/stream/"):-len("/channels")]
+            body = json.loads(h.read_body() or b"{}")
+            done = engine.set_sender_channels(stream, body.get("tx_channels") or [])
+            if done is None:
+                return h.send_json({"ok": False, "message": "no such stream"}, 404)
+            return h.send_json({"ok": done[0], "message": done[1]},
+                               200 if done[0] else 400)
         if path == "/api/devices/tx":
             body = json.loads(h.read_body() or b"{}")
             ip = (body.get("ip") or "").strip()

@@ -139,7 +139,8 @@ let lastSapSig = "";
 function renderSap(streams) {
   $("empty-sap").hidden = streams.length > 0;
   const sig = JSON.stringify(streams.map((s) => [s.hash, s.name, s.mcast, s.port,
-    s.format, s.src_ip, s.origin, s.registered, s.external, s.stale, s.signal]));
+    s.format, s.src_ip, s.origin, s.registered, s.external, s.stale, s.signal,
+    s.tx_channels]));
   const body = $("sap-rows");
   if (sig !== lastSapSig) {
     lastSapSig = sig;
@@ -178,7 +179,7 @@ function renderDante(dante) {
 
   const sig = JSON.stringify([devices, receivers, dante.unanswered || [], dante.device_names || {},
     (window._lastStreams || []).map((s) => [s.hash, s.name, s.mcast, s.src_ip,
-      s.registered, s.external, s.stale, s.signal])]);
+      s.registered, s.external, s.stale, s.signal, s.tx_channels])]);
   if (sig === lastDanteSig) {
     $("device-list").querySelectorAll("td[data-ts]").forEach((td) => {
       td.textContent = ago(parseFloat(td.dataset.ts));
@@ -611,7 +612,11 @@ function senderRow(s, showSrc) {
       <button class="pencil" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
         title="Set the NMOS name" aria-label="Set the NMOS name"></button></span></td>
     <td class="mono c-addr">${esc(s.mcast)}:${s.port ?? ""}</td>
-    <td class="c-format">${esc(s.format)}</td>
+    <td class="c-format">${esc(s.format)}${s.tx_channels ? ` <span class="chmap"
+      title="TX channels of the device this stream carries">← TX ${s.tx_channels.join(", ")}</span>
+      <button class="pencil" data-txmap="${s.hash}"
+        title="Channel map: which TX channel of the device each stream channel carries"
+        aria-label="Channel map of ${esc(s.name)}"></button>` : ""}</td>
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
@@ -1029,7 +1034,7 @@ function openMatrix(id) {
     sub: `${r.device_name || r.dante_device_ip} · ${r.channels} ch`,
     was: sourcesOf(r).slice(), now: sourcesOf(r).slice() }));
   const used = Math.max(0, ...rows.flatMap((r) => r.now));
-  matrix = { rows, cols: Math.max(8, used, group ? rx.channels : 0) };
+  matrix = { rows, cols: Math.max(8, used, group ? rx.channels : 0), tx: false, names: {} };
   $("matrix-title").textContent = rx.label;
   $("matrix-sub").textContent = group
     ? `Virtual device · ${rows.length} receivers`
@@ -1039,9 +1044,28 @@ function openMatrix(id) {
   openModal("modal-matrix");
 }
 
+// A sender: the TX channels of its device across, the channels of the stream
+// down. Every stream channel carries one TX channel, each TX channel once.
+function openSenderMatrix(hash) {
+  const s = (window._lastStreams || []).find((x) => x.hash === hash);
+  if (!s || !s.tx_channels) return;
+  const dev = (window._lastDevices || []).find((x) => x.ip === s.src_ip) || {};
+  matrix = { tx: true, names: dev.tx_names || {},
+    cols: Math.max(dev.tx_channels || 0, ...s.tx_channels),
+    rows: [{ id: s.hash, label: s.name || s.mcast, base: 1,
+      sub: `${dev.name || s.src_ip} · ${s.tx_channels.length} ch`,
+      was: s.tx_channels.slice(), now: s.tx_channels.slice() }] };
+  $("matrix-title").textContent = s.name || s.mcast;
+  $("matrix-sub").textContent = `Sender on ${dev.name || s.src_ip} · ${s.mcast}:${s.port}`;
+  $("matrix-error").textContent = "";
+  drawMatrix();
+  openModal("modal-matrix");
+}
+
 function drawMatrix() {
-  const { rows, cols } = matrix;
-  const head = Array.from({ length: cols }, (_, i) => `<th scope="col">${i + 1}</th>`).join("");
+  const { rows, cols, tx, names } = matrix;
+  const head = Array.from({ length: cols }, (_, i) =>
+    `<th scope="col" title="${esc(names[i + 1] || "")}">${i + 1}</th>`).join("");
   const body = rows.map((r, ri) => r.now.map((src, ci) => `<tr${ci === 0 ? ' class="first"' : ""}>
       ${ci === 0 ? `<th scope="rowgroup" rowspan="${r.now.length}" class="mx-rx">
         <b>${esc(r.label)}</b><span class="note">${esc(r.sub)}</span></th>` : ""}
@@ -1049,17 +1073,22 @@ function drawMatrix() {
       ${Array.from({ length: cols }, (_, k) => `<td><button type="button" class="mx-cell${
         src === k + 1 ? " on" : ""}${r.was[ci] === k + 1 && src !== k + 1 ? " was" : ""}"
         data-mx="${ri},${ci},${k + 1}" aria-pressed="${src === k + 1}"
-        aria-label="${esc(r.label)} module channel ${r.base + ci} takes stream channel ${k + 1}"
+        aria-label="${esc(r.label)} ${tx ? `stream channel ${ci + 1} carries TX channel ${k + 1}`
+          : `module channel ${r.base + ci} takes stream channel ${k + 1}`}"
         ></button></td>`).join("")}
     </tr>`).join("")).join("");
   $("matrix-grid").innerHTML = `<table class="mx">
-    <thead><tr><td colspan="2" class="mx-corner">Stream channel →<br>Module channel ↓</td>${head}</tr></thead>
+    <thead><tr><td colspan="2" class="mx-corner">${tx ? "Device TX channel →<br>Stream channel ↓"
+      : "Stream channel →<br>Module channel ↓"}</td>${head}</tr></thead>
     <tbody>${body}</tbody></table>`;
   const changed = rows.filter((r) => r.now.join() !== r.was.join()).length;
   $("btn-matrix-apply").disabled = !changed;
-  $("matrix-note").textContent = changed
-    ? `${changed} receiver${changed > 1 ? "s" : ""} changed — a running connection is made again on Apply.`
-    : "Click a square to choose the stream channel; click it again for none.";
+  $("matrix-note").textContent = tx
+    ? (changed ? "Apply creates the flow again on the device — audio stops for a moment at every receiver."
+      : "Click a square to choose the TX channel a stream channel carries. Each TX channel goes in once.")
+    : changed
+      ? `${changed} receiver${changed > 1 ? "s" : ""} changed — a running connection is made again on Apply.`
+      : "Click a square to choose the stream channel; click it again for none.";
 }
 
 $("matrix-grid").addEventListener("click", (e) => {
@@ -1067,7 +1096,14 @@ $("matrix-grid").addEventListener("click", (e) => {
   if (!cell || !matrix) return;
   const [ri, ci, col] = cell.dataset.mx.split(",").map(Number);
   const row = matrix.rows[ri];
-  row.now[ci] = row.now[ci] === col ? 0 : col;
+  if (matrix.tx) {
+    // each TX channel once: the stream channel that had it takes ours instead
+    const other = row.now.indexOf(col);
+    if (other >= 0 && other !== ci) row.now[other] = row.now[ci];
+    row.now[ci] = col;
+  } else {
+    row.now[ci] = row.now[ci] === col ? 0 : col;
+  }
   drawMatrix();
   const again = $("matrix-grid").querySelector(`[data-mx="${ri},${ci},${col}"]`);
   if (again) again.focus();
@@ -1078,9 +1114,10 @@ $("btn-matrix-apply").onclick = async () => {
   try {
     for (const row of matrix.rows) {
       if (row.now.join() === row.was.join()) continue;
-      const r = await fetch("/api/receiver/" + row.id + "/channels", {
+      const r = await fetch(matrix.tx ? "/api/stream/" + row.id + "/channels"
+        : "/api/receiver/" + row.id + "/channels", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stream_channels: row.now }),
+        body: JSON.stringify(matrix.tx ? { tx_channels: row.now } : { stream_channels: row.now }),
       });
       if (!r.ok) {
         const res = await r.json().catch(() => ({}));
@@ -1381,6 +1418,8 @@ async function handleAction(e) {
     refresh();
   } else if (d.rxmap) {
     openMatrix(d.rxmap);
+  } else if (d.txmap) {
+    openSenderMatrix(d.txmap);
   } else if (d.rxdel) {
     if (!confirm("Remove this receiver (and unregister it from the registry)?")) return;
     await fetch("/api/receiver/" + d.rxdel, { method: "DELETE" });

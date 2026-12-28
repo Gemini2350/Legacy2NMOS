@@ -194,3 +194,96 @@ def test_every_device_has_its_own_instance(cm):
     vdev = e._receiver_device_id(v)
     assert not [c for c in e._build_dante_device(vdev, "")["controls"]
                 if c["type"].startswith("urn:x-nmos:control:cm-ctrl")]
+
+
+# ---- senders: which TX channels of the device a flow carries ----
+
+@pytest.fixture
+def flow(cm, monkeypatch):
+    """A 2-channel flow of Speaker-L (4 TX channels) carrying TX 1 and 2."""
+    from legacy2nmos import dante
+    e = cm.engine
+    e.receivers.devices[0].tx_channels = 4
+    e.receivers.devices[0].tx_names = {1: "Mic L", 2: "Mic R"}
+    sdp = e._dante_tx_sdp("10.0.0.11", "239.69.0.11", 5004, 2)
+    e.config["flow_channels"]["10.0.0.11|239.69.0.11:5004"] = [1, 2]
+    h = e._ingest(sdp, origin="dante-tx")
+    stream = e.streams[h]
+    stream["source_id"], stream["flow_id"], stream["sender_id"] = e._stream_ids(stream)
+    device = []                      # what the device was asked to do
+    monkeypatch.setattr(dante, "find_flow", lambda ip, mcast, *a, **k: (7, ""))
+    monkeypatch.setattr(dante, "delete_tx_flow",
+                        lambda ip, fid, *a, **k: device.append(("delete", fid)) or True)
+    monkeypatch.setattr(dante, "create_tx_flow",
+                        lambda ip, ch, mcast, port=5004, *a, **k:
+                        device.append(("create", list(ch), mcast, port))
+                        or (ch != [3, 4], "aes67"))
+    cm.stream, cm.device = stream, device
+    return cm
+
+
+def test_a_sender_is_an_output_of_its_device_tx_channels(flow):
+    e, s = flow.engine, flow.stream
+    did = e._stream_device_id(s)
+    tin, out = "in-" + did, "out-" + s["sender_id"]
+    io = flow("GET", "/io")[1]
+    assert io["inputs"][tin]["parent"] == {"id": None, "type": None}
+    assert [c["label"] for c in io["inputs"][tin]["channels"]] == ["Mic L", "Mic R", "TX 3", "TX 4"]
+    assert io["outputs"][out]["source_id"] == s["source_id"]
+    assert io["outputs"][out]["caps"] == {"routable_inputs": [tin]}      # none unrouted
+    assert len(io["outputs"][out]["channels"]) == 2
+    assert flow("GET", f"/map/active/{out}")[1]["map"][out] == {
+        "0": {"input": tin, "channel_index": 0}, "1": {"input": tin, "channel_index": 1}}
+    # in the instance of its own device, next to that device's receivers
+    assert out + "/" in flow("GET", f"/{did}/outputs")[1]
+    other = e._receiver_device_id(flow.right)
+    assert out + "/" not in flow("GET", f"/{other}/outputs")[1]
+
+
+def test_a_new_map_creates_the_flow_again_and_the_sender_keeps_its_id(flow):
+    e, s = flow.engine, flow.stream
+    did, ids = e._stream_device_id(s), e._stream_ids(s)
+    tin, out = "in-" + did, "out-" + s["sender_id"]
+    # stream channel 1 now carries TX 3; channel 2 stays on TX 2
+    status, _ = post(flow, {out: {"0": {"input": tin, "channel_index": 2}}})
+    assert status == 200
+    assert flow.device == [("delete", 7), ("create", [3, 2], "239.69.0.11", 5004)]
+    assert e.sender_channels(s) == [3, 2] and s["sender_id"] == ids[2]
+    assert e.config["flow_channels"]["10.0.0.11|239.69.0.11:5004"] == [3, 2]
+    assert e.streams[s["hash"]] is s
+    # the ids are derived the same way after a restart, with the new channels
+    s.pop("channels_set")
+    assert e._stream_ids(s) == ids
+    # back to where it was: nothing is left behind
+    assert e.set_sender_channels(s["hash"], [1, 2]) == (True, "ok")
+    assert e.config["sender_keys"] == {} and e._stream_ids(s) == ids
+
+    # the same again changes nothing on the device
+    del flow.device[:]
+    assert post(flow, {out: {"0": {"input": tin, "channel_index": 0}}})[0] == 200
+    assert flow.device == []
+
+
+def test_what_a_flow_cannot_carry(flow):
+    e, s = flow.engine, flow.stream
+    did = e._stream_device_id(s)
+    tin, out = "in-" + did, "out-" + s["sender_id"]
+    for entry in ({"input": None, "channel_index": None},              # unrouted
+                  {"input": tin, "channel_index": 1},                  # TX 2 twice
+                  {"input": tin, "channel_index": 4},                  # no TX 5
+                  {"input": "in-" + flow.left.nmos_id, "channel_index": 0}):
+        status, body = post(flow, {out: {"0": entry}})
+        assert status == 400 and body["code"] == 400, entry
+    assert flow.device == [] and e.sender_channels(s) == [1, 2]
+    # the device refuses the new flow: the old one is put back, the map stays
+    status, body = post(flow, {out: {"0": {"input": tin, "channel_index": 2},
+                                     "1": {"input": tin, "channel_index": 3}}})
+    assert status == 500 and "restored" in body["error"]
+    assert flow.device[-1] == ("create", [1, 2], "239.69.0.11", 5004)
+    assert e.sender_channels(s) == [1, 2]
+
+    assert e.set_sender_channels("nope", [1, 2]) is None
+    assert e.set_sender_channels(s["hash"], [1])[0] is False
+    manual = e.streams[e._ingest(e._dante_tx_sdp("10.9.9.9", "239.1.1.1", 5004, 2), "manual")]
+    assert e.sender_channels(manual) is None                 # not a Dante device's flow
+    assert e.set_sender_channels(manual["hash"], [2, 1])[0] is False
