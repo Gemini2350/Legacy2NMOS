@@ -34,6 +34,8 @@ function applyFeatureTabs(vis) {
 
 // ---------------------------------------------------------------- polling
 
+let inlineEditing = false;   // a name is being renamed in place (editInPlace)
+
 async function refresh() {
   let state;
   try {
@@ -42,6 +44,7 @@ async function refresh() {
     setChip($("registry-chip"), "err", "backend offline");
     return;
   }
+  if (inlineEditing) return;      // a name is being typed: the lists stay as they are
 
   running = state.running;
   $("btn-toggle").textContent = running ? "Stop" : "Start";
@@ -498,6 +501,9 @@ function deviceRow(e, open) {
     d.aes67_enabled && d.clock_ptpv1 !== "off"
       ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : "",
+    d.aes67_enabled && d.clock_ptpv1 === "off"
+      ? `<button data-ptpv1on="${esc(d.ip)}"
+          title="Switch PTPv1 (the Dante-native clock) on again on this device">Enable PTPv1</button>` : "",
     !d.aes67_reboot ? `<button data-reboot="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Reboot this device">Reboot device</button>` : "",
     d.manual ? `<button data-devdel="${esc(d.ip)}"
@@ -1399,9 +1405,9 @@ async function handleAction(e) {
     $("sdp-view").textContent = await r.text();
     openModal("modal-sdp");
   } else if (d.rename) {
-    const val = prompt("NMOS name for this sender\n" +
-      "(empty = use the device's own name)", d.rnval || "");
-    if (val === null) return;
+    const val = await editInPlace(btn, d.rnval || "",
+      { placeholder: "the device's own name", hint: "Empty = the device's own name" });
+    if (val === null || val.trim() === (d.rnval || "")) return;
     await fetch("/api/stream/" + d.rename + "/name", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: val.trim() }),
@@ -1412,7 +1418,7 @@ async function handleAction(e) {
     await fetch("/api/stream/" + d.del, { method: "DELETE" });
     refresh();
   } else if (d.rxrename) {
-    const val = prompt("Name of this NMOS receiver", d.rnval || "");
+    const val = await editInPlace(btn, d.rnval || "");
     if (val === null || !val.trim() || val.trim() === d.rnval) return;
     await devicePost("/api/receiver/" + d.rxrename + "/name", { name: val.trim() });
     refresh();
@@ -1465,8 +1471,8 @@ async function handleAction(e) {
     await devicePost("/api/devices/refresh", { ip: d.devrefresh });
     refresh();
   } else if (d.devrename) {
-    const val = prompt(`New name for Dante device ${d.devrename}\n` +
-      `(1-31 characters: A-Z a-z 0-9 and "-").`, d.devname || "");
+    const val = await editInPlace(btn, d.devname || "",
+      { maxLength: 31, hint: "1-31 characters: A-Z a-z 0-9 and -" });
     if (val === null || val.trim() === (d.devname || "")) return;
     await devicePost("/api/devices/rename", { ip: d.devrename, name: val.trim() });
     refresh();
@@ -1504,12 +1510,20 @@ async function handleAction(e) {
     const res = await r.json();
     if (!r.ok) alert("Latency: " + (res.message || "failed to set."));
     refresh();
+  } else if (d.ptpv1on) {
+    const r = await fetch("/api/devices/ptpv1", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: d.ptpv1on, enabled: true }),
+    });
+    const res = await r.json().catch(() => ({}));
+    alert(res.message || (r.ok ? "PTPv1 enabled." : "Request failed."));
+    refresh();
   } else if (d.ptpv1off) {
     if (!confirm(`Disable PTPv1 (the Dante-native clock) on ${d.devname || d.ptpv1off}?\n\n` +
       `WARNING: this stops the device's Dante clock. Only do this on a pure ` +
       `AES67 / ST-2110 island where PTPv2 provides the clock. If this device ` +
       `clocks a Dante network, that network loses sync.\n\n` +
-      `PTPv2 stays on. You can re-enable PTPv1 by rebooting the device.`)) return;
+      `PTPv2 stays on. "Enable PTPv1" in the same menu switches it on again.`)) return;
     const r = await fetch("/api/devices/ptpv1", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ip: d.ptpv1off, enabled: false }),
@@ -1518,6 +1532,44 @@ async function handleAction(e) {
     alert(res.message || (r.ok ? "PTPv1 disabled." : "Request failed."));
     refresh();
   }
+}
+
+// Rename in place: the name turns into a field where it stands. Enter saves,
+// Escape or leaving the field keeps the old name. -> the new text, or null.
+function editInPlace(btn, value, opts = {}) {
+  const shown = btn.previousElementSibling;
+  if (!shown || inlineEditing) return Promise.resolve(null);
+  inlineEditing = true;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "inline-edit";
+  input.value = value;
+  input.setAttribute("aria-label", btn.getAttribute("aria-label") || "Name");
+  if (opts.placeholder) input.placeholder = opts.placeholder;
+  if (opts.maxLength) input.maxLength = opts.maxLength;
+  input.title = (opts.hint ? opts.hint + " · " : "") + "Enter saves, Esc cancels";
+  shown.hidden = true;
+  btn.hidden = true;
+  shown.after(input);
+  input.focus();
+  input.select();
+  return new Promise((resolve) => {
+    const done = (result) => {
+      if (!inlineEditing) return;
+      inlineEditing = false;
+      input.remove();
+      shown.hidden = false;
+      btn.hidden = false;
+      resolve(result);
+    };
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") done(input.value);
+      else if (e.key === "Escape") done(null);
+    });
+    input.addEventListener("blur", () => done(null));
+  });
 }
 
 async function devicePost(path, body) {
