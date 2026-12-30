@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" width="880" height="330">
   <defs>
     <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
     <radialGradient id="g1" cx="78%" cy="-10%" r="70%"><stop offset="0" stop-color="#2bb3c0" stop-opacity=".16"/><stop offset="1" stop-color="#2bb3c0" stop-opacity="0"/></radialGradient>
     <radialGradient id="g2" cx="0%" cy="110%" r="60%"><stop offset="0" stop-color="#f2713a" stop-opacity=".16"/><stop offset="1" stop-color="#f2713a" stop-opacity="0"/></radialGradient>
   </defs>
-  <rect width="880" height="300" rx="18" fill="#101214"/>
-  <rect width="880" height="300" rx="18" fill="url(#g1)"/>
-  <rect width="880" height="300" rx="18" fill="url(#g2)"/>
+  <rect width="880" height="330" rx="18" fill="#101214"/>
+  <rect width="880" height="330" rx="18" fill="url(#g1)"/>
+  <rect width="880" height="330" rx="18" fill="url(#g2)"/>
   <!-- legacy devices on the left, NMOS resources on the right, the gateway joins them -->
   <g stroke="#ffffff" stroke-opacity=".28" stroke-width="2" fill="none" stroke-linecap="round">
     <path d="M384 54 H410 C428 54 428 81 446 81 H496"/>
@@ -20,5 +20,18 @@
   <rect x="496" y="44" width="20" height="20" rx="5" fill="#ffffff" fill-opacity=".12"/>
   <rect x="496" y="98" width="20" height="20" rx="5" fill="#ffffff" fill-opacity=".12"/>
   <text x="440" y="186" text-anchor="middle" textLength="470" lengthAdjust="spacingAndGlyphs" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="66" font-weight="700" letter-spacing="-1.5" fill="#f6f3ec">Legacy<tspan fill="#f2713a">2</tspan>NMOS</text>
-  <text x="440" y="240" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" font-weight="500" fill="#a8a49a">The open-source gateway from <tspan fill="#f6f3ec" font-weight="600">Dante</tspan> and <tspan fill="#f6f3ec" font-weight="600">AES67</tspan> to <tspan fill="#f6f3ec" font-weight="600">NMOS</tspan></text>
+  <text x="440" y="240" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="500" fill="#a8a49a">The open-source gateway from <tspan fill="#f6f3ec" font-weight="600">Dante</tspan> and <tspan fill="#f6f3ec" font-weight="600">AES67</tspan> to <tspan fill="#f6f3ec" font-weight="600">NMOS</tspan> and <tspan fill="#f6f3ec" font-weight="600">ST 2110</tspan></text>
+  <!-- what the gateway speaks -->
+  <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" text-anchor="middle">
+    <rect x="239" y="264" width="96" height="26" rx="13" fill="#2bb3c0" fill-opacity=".16" stroke="#2bb3c0" stroke-opacity=".7"/>
+    <text x="287" y="281.5" fill="#7fdbe4">ST 2110-30</text>
+    <rect x="345" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="376" y="281.5" fill="#c9c5bb">IS-04</text>
+    <rect x="417" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="448" y="281.5" fill="#c9c5bb">IS-05</text>
+    <rect x="489" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="520" y="281.5" fill="#c9c5bb">IS-08</text>
+    <rect x="561" y="264" width="80" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="601" y="281.5" fill="#c9c5bb">BCP-008</text>
+  </g>
 </svg>
