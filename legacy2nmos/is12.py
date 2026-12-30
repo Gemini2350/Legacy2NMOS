@@ -136,6 +136,11 @@ def _monitor_status(rx_state):
         "warning": (PARTIALLY_HEALTHY, "Dante subscription warning"),
         "no_audio": (UNHEALTHY, "Dante RTP flow monitor reports no audio — "
                                 "no RTP packets are arriving at the device"),
+        # connected to a stream that lacks the channel this receiver takes
+        # (a mono stream on the second speaker of a pair): nothing can play
+        "no_channel": (UNHEALTHY, "the stream has %s channel(s) and none of them "
+                                  "is one this receiver takes — nothing is subscribed"
+                       % (rx_state["summary"].get("channels") or "too few")),
         "none": (INACTIVE, "no RTP flow on the Dante receiver"),
         # No status code from the device (not polled yet / channel not reported)
         # is "no status" — grey, not an amber warning.

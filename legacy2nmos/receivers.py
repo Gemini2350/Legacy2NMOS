@@ -42,7 +42,7 @@ def _fresh_state():
         "last_result": [],       # translate() steps of the last activation
         "last_ack": None,        # True/False: did the device ACK the commands
         "last_activation": 0,
-        "stream_health": "none",  # 'connected' | 'no_audio' | 'none'
+        "stream_health": "none",  # 'connected' | 'no_audio' | 'no_channel' | 'none'
         "rx_status_codes": [],     # raw per-channel Dante subscription codes
         "clock": {"sync": "", "role": "", "gm": ""},   # PTP state of the device
         "link_offset_us": None,   # AES67 latency the device had when the running
@@ -187,6 +187,14 @@ class ReceiverManager:
     def _used_channels(self, rx):
         """The Dante channels of a receiver that take a stream channel."""
         return [rx.dante_base_channel + i for i, src in enumerate(rx.sources()) if src]
+
+    def _fed_channels(self, rx, state):
+        """The Dante channels of a receiver the connected stream really feeds:
+        those whose stream channel the stream has. A mono stream feeds nothing
+        to a receiver that takes stream channel 2."""
+        have = (state.get("summary") or {}).get("channels")
+        return [rx.dante_base_channel + i for i, src in enumerate(rx.sources())
+                if src and (not have or src <= have)]
 
     def remove(self, nmos_id):
         with self.lock:
@@ -472,7 +480,7 @@ class ReceiverManager:
     def _update_virtual(self, notify=True):
         """A virtual receiver is as healthy as the worst of its members, and
         its clock is the worst of theirs."""
-        order = ["no_audio", "warning", "unknown", "connected", "none"]
+        order = ["no_audio", "no_channel", "warning", "unknown", "connected", "none"]
         sync_order = ["unlocked", "syncing", "", "locked", "leader"]
         changed = []
         with self.lock:
@@ -714,7 +722,7 @@ class ReceiverManager:
                     state = self.state[rx_id]
                     if not state["summary"]["active"]:
                         continue
-                    channels = self._used_channels(rx)
+                    channels = self._fed_channels(rx, state)
                     subscribed = all(d.rx_status.get(c, 0) != 0 for c in channels)
                     if subscribed:
                         self.log(f"Device of {rx.label} came back and its "
@@ -827,15 +835,22 @@ class ReceiverManager:
                 if not state["summary"]["active"] or rx.members:
                     continue
                 dev = by_ip.get(rx.dante_device_ip)
+                fed = self._fed_channels(rx, state)
                 if dev is None:
                     health = "unknown"
                     codes = []
+                elif self._used_channels(rx) and not fed:
+                    # connected, but the stream has none of the channels this
+                    # receiver takes: nothing is subscribed, and that is a fault
+                    health = "no_channel"
+                    codes = [dev.rx_status.get(rx.dante_base_channel + i)
+                             for i in range(rx.channels)]
                 else:
                     channels = [rx.dante_base_channel + i for i in range(rx.channels)]
                     codes = [dev.rx_status.get(ch) for ch in channels]
                     # a channel that takes no stream channel is silent on purpose
                     healths = {stream_health(dev.rx_status.get(ch), dev.rx_flow.get(ch))
-                               for ch in self._used_channels(rx)}
+                               for ch in fed}
                     # Worst colour wins: red (no audio) > yellow (warning) >
                     # green (connected) > grey (none / no stream). A channel with
                     # no code (None -> 'none') counts as grey, not a failure.

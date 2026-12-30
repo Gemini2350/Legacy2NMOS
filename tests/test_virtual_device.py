@@ -135,3 +135,28 @@ def test_what_cannot_be_a_virtual_device(pair):
     with pytest.raises(ValueError):
         e.set_receiver_channels(v.nmos_id, [1])
     assert e.receivers.virtual_of(left.nmos_id) is v and e.receivers.virtual_of("x") is None
+
+
+def test_a_mono_stream_on_a_pair_is_a_fault_on_the_second_speaker(pair):
+    """Seen live: a 1-channel stream patched to a stereo pair. The speaker that
+    takes stream channel 2 gets nothing subscribed — that used to read as
+    "no status" in BCP-008, it is a fault."""
+    e, left, right, sent, cleared = pair
+    v = e.add_virtual_device("Stereo pair", [left.nmos_id, right.nmos_id])
+    mono = dict(ACTIVATE, transport_file={"data": SDP.replace("48000/2", "48000/1"),
+                                          "type": "application/sdp"})
+    e.receivers.patch_staged(v.nmos_id, mono)
+    for d in e.receivers.devices:
+        d.rx_status, d.rx_flow = ({1: 10}, {1: 0}) if d.ip == "10.0.0.11" else ({1: 0}, {1: 0})
+    e.receivers._update_stream_health()
+
+    states = e.receivers.state
+    assert states[left.nmos_id]["stream_health"] == "connected"
+    assert states[right.nmos_id]["stream_health"] == "no_channel"
+    assert states[v.nmos_id]["stream_health"] == "no_channel"
+    status, message = is12._monitor_status(states[right.nmos_id])["stream"]
+    assert status == is12.UNHEALTHY and "1 channel" in message
+    # a stream that has the channel is judged by the device again
+    e.receivers.patch_staged(v.nmos_id, dict(ACTIVATE))
+    e.receivers._update_stream_health()
+    assert states[right.nmos_id]["stream_health"] == "none"

@@ -285,7 +285,7 @@ function ipKey(ip) {
 
 // What the list needs to know about a device that answers.
 function deviceEntry(d, senders = [], receivers = []) {
-  const noAudio = receivers.filter((r) => r.active && r.stream_health === "no_audio").length;
+  const noAudio = receivers.filter((r) => r.active && ["no_audio", "no_channel"].includes(r.stream_health)).length;
   const noAck = receivers.some((r) => r.last_ack === false);
   const ptpBad = d.aes67_enabled && !["locked", "leader"].includes(d.clock_sync);
   const level = d.clock_sync === "unlocked" || noAudio || noAck || senders.some((s) => s.stale)
@@ -313,7 +313,7 @@ function offlineEntry(ip, receivers = [], manual, name) {
 
 // A virtual device: one receiver made of receivers on several real devices.
 function virtualEntry(v, members) {
-  const bad = members.filter((m) => v.active && (!m.active || m.stream_health === "no_audio")).length;
+  const bad = members.filter((m) => v.active && (!m.active || ["no_audio", "no_channel"].includes(m.stream_health))).length;
   const devices = new Set(members.map((m) => m.dante_device_ip)).size;
   return {
     ip: "virtual:" + v.nmos_id, name: v.label, v, members, virtual: true, offline: false,
@@ -651,6 +651,7 @@ function receiverRow(r, inVirtual) {
   if (r.active) {
     const fmap = { connected: ["reg", "audio"], warning: ["pending", "warning"],
       no_audio: ["stale", "NO AUDIO"],
+      no_channel: ["stale", "NO STREAM CHANNEL"],
       none: ["idle", "no status"], unknown: ["idle", "no status"] };
     const [cls, label] = fmap[r.stream_health] || fmap.unknown;
     const codes = (r.rx_status_codes || []).join(",");
