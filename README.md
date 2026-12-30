@@ -13,8 +13,12 @@ container or as a desktop app (Windows/macOS) with a web UI.
 - **NMOS → Dante:** an IS-05 patch to a receiver is translated into Dante control
   commands and sent to the device, with BCP-008-01 receiver monitoring so the
   controller sees whether the audio arrives.
+- **Channel mapping:** which stream channel goes to which Dante channel is set in a
+  matrix in the UI or over IS-08 — for receivers and for senders.
 - **Other sources:** SAP-announced AES67 streams and pasted SDPs can be registered as
   senders too.
+
+![The Dante tab: a virtual device made of two loudspeakers, and a stagebox with its senders](docs/screenshots/devices.jpg)
 
 ## Quick start (Docker, Linux host)
 
@@ -25,20 +29,81 @@ docker run -d --name legacy2nmos \
   gemini2350/legacy2nmos:latest
 ```
 
-Open the UI at `http://<host>:8085/ui/`. The NMOS registry is found automatically via
-unicast DNS-SD, and the Dante devices on the network appear on the Dante tab. To update:
+Open the UI at `http://<host>:8085/ui/`. The NMOS registry is found over DNS-SD and the
+Dante devices appear on the Dante tab — also from other subnets, see
+[DNS-SD](#dns-sd-registry-and-devices-across-subnets). To update:
 
 ```sh
 docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
 # then re-run the docker run command above
 ```
 
+## DNS-SD: registry and devices across subnets
+
+Both the NMOS registry and the Dante devices are found over ordinary (unicast) DNS, so
+neither has to sit in the gateway's subnet. Two kinds of records do it.
+
+### 1. The NMOS registry
+
+The gateway looks for `_nmos-register._tcp` (and the older `_nmos-registration._tcp`)
+in its DNS search domain — the one from the host's resolver, or the one entered under
+**Settings**. A registry needs these three records in that zone (BIND syntax, zone
+`example.net`):
+
+```
+_nmos-register._tcp        PTR  reg1._nmos-register._tcp
+reg1._nmos-register._tcp   SRV  0 0 8010 registry.example.net.
+reg1._nmos-register._tcp   TXT  "api_proto=http" "api_ver=v1.3" "api_auth=false" "pri=10"
+registry                   A    192.0.2.10
+```
+
+`SRV` names the host and port of the Registration API, `TXT` says how to talk to it
+(`api_ver` may list several versions; the lowest `pri` wins when there are several
+registries). A registrar URL entered by hand under **Settings** overrides the lookup.
+
+### 2. Dante devices in other subnets
+
+A Dante device asks DNS where its Domain Manager is. Point that lookup at the gateway
+and every device using that DNS domain reports in by itself, from any subnet:
+
+```
+default._dante-ddm-d._udp   SRV  0 0 8000 legacy2nmos.example.net.
+legacy2nmos                 A    192.0.2.20
+```
+
+1. Add the `SRV` record to the zone that is the **devices'** search domain. The target
+   is the host the gateway runs on, the port is `8000`.
+2. Hand the devices that DNS server and that search domain by DHCP: option 6 (DNS
+   server) and option 15 (domain name) or option 119 (domain search).
+3. Each device resolves the record and announces itself to the gateway on **UDP 8000**.
+   The gateway only notes the sender — it never answers as a Domain Manager, the
+   device stays unmanaged — and then queries the device directly.
+
+What to mind:
+
+- Do **not** publish `_dante-ddm-c._tcp`: that makes Dante Controller ask for a domain
+  login.
+- Do not use this in a network that has a real Dante Domain Manager; the record is
+  the one it uses.
+- The routers and firewalls in between must let UDP 8000 through from the devices to
+  the gateway, and the gateway through to the devices' control ports (UDP 4440, 8700
+  and 8800).
+- A device announces itself for a few minutes after it resolved the record; from then
+  on it is kept for as long as it answers. One that stops answering returns with its
+  next announcement.
+- Without DNS, a device in another subnet can be added by its address with
+  **+ Add device**.
+
 ## Features
 
 ### Dante devices
 
-- **Discovery without a Dante library:** devices are found by mDNS and queried directly;
-  a device in another subnet can be added by address.
+- **Discovery without a Dante library:** devices are found on the local network and,
+  [over DNS-SD](#dns-sd-registry-and-devices-across-subnets), in any other subnet; each
+  is queried directly. A device can also be added by address.
+- **A list with search, quick filters and sorting:** offline, PTP not locked, no audio.
+  The clock column shows PTPv2 and PTPv1 state; the grandmaster and domain are in its
+  tooltip.
 - **One NMOS device per Dante device**, with ids derived from the device's MAC address:
   they are the same on every address and in every installation. A device that changes
   its address is recognised by its MAC.
@@ -46,7 +111,7 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   ids when it is back. Its card stays on the Dante tab marked offline; **Remove device**
   deletes it for good, with its receivers.
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
-  rename, reboot, set the AES67 receive latency, switch off PTPv1.
+  rename, reboot, set the AES67 receive latency, switch PTPv1 off and on.
 - **New devices are set up by default:** AES67 mode is switched on (the device reboots),
   and each device gets a 2-channel receiver and a 2-channel TX flow. Each of the three
   can be switched off in the settings.
@@ -67,9 +132,12 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   gives the range the device takes, `/active` the delay of the running connection. The
   latency belongs to the device, so all its receivers share it.
 - **Channel map and virtual devices:** every receiver chooses which channel of the
-  stream each of its Dante channels takes (or none). A virtual device is one NMOS
-  receiver made of receivers on several Dante devices: one patch connects them all,
-  each with its own channels — a left and a right loudspeaker on one stereo stream.
+  stream each of its Dante channels takes (or none), in a matrix. A virtual device is
+  one NMOS receiver made of receivers on several Dante devices: one patch connects
+  them all, each with its own channels — a left and a right loudspeaker on one stereo
+  stream.
+
+  ![Channel map of a virtual device: the left loudspeaker takes stream channel 1, the right one channel 2](docs/screenshots/channel-map.jpg)
 - **IS-08 Channel Mapping API:** the same channel map for controllers
   (`urn:x-nmos:control:cm-ctrl/v1.0`, one instance per Dante device). The Input is the
   stream a receiver takes, the Output its Dante channels; immediate activations only.
@@ -87,16 +155,17 @@ docker pull gemini2350/legacy2nmos:latest && docker rm -f legacy2nmos
   Source/Flow/Sender (IS-04 v1.3) with SDP manifest and IS-05 connection API. Sender ids
   follow the TX channels, so they stay the same when the multicast address changes.
 - **Create a TX flow** from the UI: channels, multicast address and name; a free
-  address is suggested.
+  address is suggested. Which TX channels a flow carries can be changed afterwards in
+  the same matrix (the flow is created again on the device).
 - **BCP-008-02 sender monitoring via IS-12:** one NcSenderMonitor per sender, with the
   device's PTP state as sync status.
 
 ### NMOS
 
-- **Registry auto-discovery via unicast DNS-SD** (`_nmos-register._tcp` /
-  `_nmos-registration._tcp`), on by default; search domain and DNS server can be set,
-  and a registrar URL entered by hand overrides discovery. Without a registry the
-  gateway keeps running and registers when one becomes reachable.
+- **Registry auto-discovery via unicast DNS-SD**, on by default — the records are
+  [above](#dns-sd-registry-and-devices-across-subnets); search domain and DNS server
+  can be set. Without a registry the gateway keeps running and registers when one
+  becomes reachable.
 - **IS-13 Annotation API:** a controller can set label, description and tags of the
   node, devices, senders and receivers. A new label on a Dante device's NMOS device
   renames the Dante device itself.
@@ -163,7 +232,8 @@ docker compose up -d --build                   # or build locally
 ```
 
 The container runs headless; the web UI works from any browser. **Host networking is
-required** (already set in `docker-compose.yml`): Dante discovery (mDNS) and the SAP listener need the
-host's multicast traffic, and the announced manifest URLs must carry a reachable IP. This only
+required** (already set in `docker-compose.yml`): device discovery, the devices' status
+messages and the SAP listener need the host's multicast traffic, UDP 8000 must reach the
+gateway, and the announced manifest URLs must carry a reachable IP. This only
 works on Linux hosts — Docker Desktop on macOS/Windows isolates the host network.
 Configuration (node IDs, manual SDPs, settings) persists in the `legacy2nmos-config` volume.
