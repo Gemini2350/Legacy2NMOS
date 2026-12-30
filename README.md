@@ -1,4 +1,4 @@
-# Legacy2NMOS
+<p align="center"><img src="docs/banner.svg" alt="Legacy2NMOS, the open-source gateway from Dante and AES67 to NMOS"></p>
 
 [![Docker](https://github.com/Gemini2350/Legacy2NMOS/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Gemini2350/Legacy2NMOS/actions/workflows/docker-publish.yml)
 [![Docker Hub](https://img.shields.io/docker/v/gemini2350/legacy2nmos?label=docker%20hub)](https://hub.docker.com/r/gemini2350/legacy2nmos)
