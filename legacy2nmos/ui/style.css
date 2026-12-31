@@ -474,6 +474,43 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 .lane td.c-cmd { order: 4; }
 .lane td.row-actions { order: 5; }
 .lane td.c-source { order: 11; flex: 1 1 100%; }
+/* On a wide window a sender or receiver is one line, in columns that line up
+   from row to row; the two-line form above is what a narrow window gets. */
+@media (min-width: 1000px) {
+  .lane { padding: 5px 12px; }
+  .lane-title { margin-bottom: 1px; }
+  .lane tr.tx-row, .lane tr.rx-row {
+    display: grid;
+    align-items: center;
+    column-gap: 14px;
+    padding: 3px 0;
+  }
+  .lane tr.tx-row::before, .lane tr.rx-row::before { content: none; }
+  .lane tr.tx-row {
+    grid-template-columns: minmax(110px, 1fr) 160px minmax(0, 1fr) 150px max-content 84px;
+  }
+  .lane tr.rx-row {
+    grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.5fr) minmax(0, 1.5fr)
+      58px 150px max-content 104px;
+  }
+  .lane tr.tx-row td, .lane tr.rx-row td { grid-row: 1; min-width: 0; }
+  .lane tr.tx-row td.name, .lane tr.rx-row td.name { grid-column: 1; font-size: 0.84rem; }
+  .lane tr.tx-row td.c-addr { grid-column: 2; }
+  .lane tr.tx-row td.c-format { grid-column: 3; }
+  .lane tr.tx-row td.c-status { grid-column: 4; }
+  .lane tr.tx-row td.c-ago { grid-column: 5; }
+  .lane tr.tx-row td.row-actions { grid-column: 6; }
+  .lane tr.rx-row td.c-chan { grid-column: 2; }
+  .lane tr.rx-row td.c-source { grid-column: 3; }
+  /* the source may be cut (its tooltip has all of it); the channel cell may
+     not, its pencil sits at the end */
+  .lane tr.rx-row td.c-source { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lane tr.rx-row td.c-patch { grid-column: 4; }
+  .lane tr.rx-row td.c-flow { grid-column: 5; }
+  .lane tr.rx-row td.c-cmd { grid-column: 6; }
+  .lane tr.rx-row td.row-actions { grid-column: 7; }
+  .lane tr.tx-row .icon, .lane tr.rx-row .icon { padding-top: 1px; padding-bottom: 1px; }
+}
 /* when a flow was last seen only matters once it is gone */
 .lane tr:not(.stale) td.c-ago { display: none; }
 .row-actions { text-align: right; white-space: nowrap; }

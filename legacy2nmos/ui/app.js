@@ -66,7 +66,8 @@ async function refresh() {
   }
 
   const chip = $("registry-chip");
-  chip.title = state.registrar || "";
+  chip.title = [state.registrar, state.registrar_domain
+    ? "found by DNS-SD in " + state.registrar_domain : ""].filter(Boolean).join(" · ");
   const auto = state.registrar_source === "discovered" ? " (auto)" : "";
   const where = registryHost(state.registrar);
   if (!state.registrar) {
@@ -79,7 +80,6 @@ async function refresh() {
       "registry " + where + auto + " — " + (state.registry_error || "unreachable"));
   }
   renderSearchDomain(state);
-  $("sap-chip").textContent = "SAP: " + state.sap_packets;
 
   const dante = state.dante || { receivers: [], devices: [] };
 
@@ -102,24 +102,14 @@ function registryHost(url) {
   try { return new URL(url).host; } catch { return url || ""; }
 }
 
-// The DNS search domain the registry is looked up in — and was found in.
+// The DNS search domain the registry is looked up in — and was found in:
+// said in Settings, next to the field that sets it.
 function renderSearchDomain(state) {
-  const chip = $("domain-chip");
   const domains = state.search_domains || [];
   const found = state.registrar_domain || "";
   const manual = state.registrar_source === "manual";
   const from = state.search_domain_source === "settings"
     ? "set in Settings" : "the DNS search domains of this host";
-  chip.hidden = manual || !state.auto_registrar;     // only while DNS-SD is in use
-  if (!domains.length) {
-    setChip(chip, "warn", "no search domain");
-    chip.title = "This host has no DNS search domain, so a registry cannot be found " +
-      "by DNS-SD. Set a domain in Settings or give the host a search domain.";
-  } else {
-    setChip(chip, "neutral", "search domain " + (found || domains.join(", ")));
-    chip.title = (found ? `Registry found by DNS-SD in ${found}. ` : "") +
-      `Searched: ${domains.join(", ")} (${from}).`;
-  }
   const line = $("search-domains");
   if (line) {
     line.textContent = domains.length
@@ -612,7 +602,7 @@ function senderRow(s, showSrc) {
   else if (s.registered) status = badge("reg", "registered");
   else status = badge("pending", "pending");
   const src = showSrc ? `<td class="mono">${esc(s.src_ip)}</td>` : "";
-  return `<tr class="${s.stale ? "stale" : ""}">
+  return `<tr class="tx-row${s.stale ? " stale" : ""}">
     <td class="name" title="${esc(s.name)}"><span class="name-wrap">
       <span class="name-text">${esc(s.name) || "<i>unnamed</i>"}</span>
       <button class="pencil" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
@@ -680,7 +670,7 @@ function receiverRow(r, inVirtual) {
     details = `<button class="icon" data-rxdetail="${r.nmos_id}"
       title="What was last sent to the device, and its answer">details</button> `;
   }
-  return `<tr>
+  return `<tr class="rx-row">
     <td class="name" title="${esc(r.label)}"><span class="name-wrap">
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
