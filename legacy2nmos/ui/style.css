@@ -438,17 +438,7 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 /* the lane's "+" (or why there is none) at the right end of its title */
 .lane-title .add { margin-left: auto; padding: 0 8px; font-size: 0.95rem; line-height: 1.3; }
 .lane-hint { margin-left: auto; font-weight: 400; font-size: 0.76rem; color: var(--text-dim); }
-.lane-title.tx::before, .lane-title.rx::before {
-  display: inline-block;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #fff;
-  padding: 1px 6px;
-  margin-right: 8px;
-}
-.lane-title.tx::before { content: "TX"; background: var(--accent); }
-.lane-title.rx::before { content: "RX"; background: var(--rx); }
+/* the title says Senders or Receivers; no TX/RX label in front of it */
 .lane-empty { color: var(--text-dim); font-size: 0.82rem; padding: 6px 0; }
 
 /* A stream inside a card takes two lines: name, status and actions on the
@@ -864,3 +854,8 @@ td.name .tags { display: flex; margin: 2px 0 0; }
   overflow: hidden; white-space: nowrap; }
 .dev-line .c2 .sub .tags { display: flex; flex-wrap: nowrap; margin: 0; }
 .dev-line .c2 .sub .tagchip { flex: none; }
+/* TX is orange, RX is petrol: the counts of a device and the titles of its lanes */
+.dev-line .c5.num { color: var(--accent); font-weight: 700; }
+.dev-line .c6.num:not(.bad) { color: var(--rx); font-weight: 700; }
+.lane:not(.empty) .lane-title.tx { color: var(--accent); }
+.lane:not(.empty) .lane-title.rx { color: var(--rx); }
