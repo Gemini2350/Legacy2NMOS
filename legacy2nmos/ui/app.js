@@ -1388,7 +1388,6 @@ $("btn-settings").onclick = async () => {
   $("cfg-default-latency").value = cfg.default_aes67_latency_us
     ? fmtMs(cfg.default_aes67_latency_us) : "";
   $("cfg-disable-ptpv1").checked = cfg.disable_ptpv1 === true;
-  $("cfg-name-channels").checked = cfg.name_channels === true;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-autoreg").checked = !!cfg.auto_registrar;
@@ -1412,7 +1411,6 @@ $("btn-settings-save").onclick = async () => {
   const body = {
     default_aes67_latency_us: Math.round(latencyMs * 1000),
     disable_ptpv1: disablePtpv1,
-    name_channels: $("cfg-name-channels").checked,
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
     lawo_enabled: $("cfg-lawo-enabled").checked,
