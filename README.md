@@ -8,6 +8,12 @@ with its transmit flows as senders and its receive channels as receivers, so an 
 controller can patch Dante like any other ST 2110-30 equipment. Runs as a Docker
 container or as a desktop app (Windows/macOS) with a web UI.
 
+**Dante becomes a full member of an ST 2110 / AES67 network:** discovered, named,
+patched, channel-mapped and monitored over NMOS, next to the native 2110 equipment.
+**The Dante devices are discovered across subnets by DNS-SD**, so they do not have to
+sit in the gateway's subnet — see
+[DNS-SD: registry and devices across subnets](#dns-sd-registry-and-devices-across-subnets).
+
 > This is built on reverse engineering from packet captures. Legacy2NMOS is an
 > independent project. It is not affiliated with, endorsed by or supported by Audinate.
 > I would love to see tests with as many devices as possible, plus issues and pull
