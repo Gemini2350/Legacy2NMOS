@@ -2514,9 +2514,10 @@ class Engine:
     def _receiver_caps(self, rx):
         """What a stream must be for this receiver to play it (BCP-004-01).
 
-        - channel count: at least the highest stream channel the receiver
-          takes — a loudspeaker on stream channel 2 needs a stream with two
-          channels, a mono one feeds it nothing;
+        - channel count: at least the lowest stream channel the receiver
+          takes, so that the stream feeds it something — a two-channel
+          receiver plays a mono stream on its first channel, a loudspeaker on
+          stream channel 2 needs a stream with two channels;
         - sample rate: the one the Dante device runs at (48 kHz while the
           device has not reported one);
         - sample depth: what the two media types carry.
@@ -2524,7 +2525,7 @@ class Engine:
         A virtual device needs what all its members need. The packet time is
         left out: which ones a device takes is not verified."""
         members = self.receivers._members_of(rx) if rx.members else [rx]
-        need = max([c for m in members for c in m.sources()] or [0]) or rx.channels or 1
+        need = max([min([c for c in m.sources() if c] or [1]) for m in members] or [1])
         rates = []
         with self.receivers.lock:
             for m in members:

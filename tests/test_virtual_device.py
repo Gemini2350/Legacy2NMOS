@@ -181,6 +181,11 @@ def test_caps_say_what_stream_a_receiver_needs(pair, monkeypatch):
     assert caps(right)[count] == {"minimum": 2, "maximum": 8}
     v = e.add_virtual_device("Stereo pair", [left.nmos_id, right.nmos_id])
     assert caps(v)[count] == {"minimum": 2, "maximum": 8}
+    # a two-channel receiver takes a mono stream too: it plays on its first channel
+    both = e.receivers.add("Both", left.dante_device_ip, 1, 2)
+    assert both.sources() == [1, 2]
+    assert caps(both)[count] == {"minimum": 1, "maximum": 8}
+    e.receivers.remove(both.nmos_id)
 
     # the sample rate is the one the device runs at, 48 kHz while unknown
     assert caps(left)[rate] == {"enum": [{"numerator": 48000, "denominator": 1}]}
