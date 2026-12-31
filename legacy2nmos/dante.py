@@ -696,6 +696,44 @@ def set_device_name(device_ip: str, name: str, timeout: float = 2.0) -> bool:
     return bool(resp and resp[6:8] == b"\x10\x01" and resp[8:10] == b"\x00\x01")
 
 
+# ---------------------------------------------------------------------------
+# Channel names. Taken from the netaudio project (its command builder gives
+# these bytes), NOT from a capture of ours:
+#   TX label:  27ff <len> <txid> 2013 0000 0201 0000 <ch:2> 0018 000000000000 <name> 00
+#   RX name:   27ff <len> <txid> 3001 0000 0201 <ch:2> 0014 00000000 <name> 00
+# 0018 / 0014 is where the name starts in the packet. Without a name (the
+# packet ends after the zeros) the channel gets its factory name back.
+# netaudio allows letters, digits and hyphens, at most 31 characters, and
+# channels up to 255. LIVE UNVERIFIED.
+# ---------------------------------------------------------------------------
+def build_set_channel_name(direction: str, channel: int, name: str = "", txid: int = 0) -> bytes:
+    """Name a TX ('tx') or RX ('rx') channel; an empty name resets it."""
+    if direction not in ("tx", "rx"):
+        raise ValueError("direction must be tx or rx")
+    if not 1 <= channel <= 255:
+        raise ValueError("channel must be 1..255")
+    if name and not (len(name) <= 31 and _NAME_RE.match(name)):
+        raise ValueError("channel name: letters, digits and hyphens, at most 31 "
+                         "characters, no hyphen at either end")
+    ch = channel.to_bytes(2, "big")
+    if direction == "tx":
+        opcode, body = b"\x20\x13", b"\x02\x01\x00\x00" + ch + b"\x00\x18" + b"\x00" * 6
+    else:
+        opcode, body = b"\x30\x01", b"\x02\x01" + ch + b"\x00\x14" + b"\x00" * 4
+    if name:
+        body += name.encode("ascii") + b"\x00"
+    return (b"\x27\xff" + (10 + len(body)).to_bytes(2, "big") + (txid & 0xFFFF).to_bytes(2, "big")
+            + opcode + b"\x00\x00" + body)
+
+
+def set_channel_name(device_ip: str, direction: str, channel: int, name: str = "",
+                     timeout: float = 2.0) -> bool:
+    """Name (or with "" reset) a channel; True iff the device acks."""
+    pkt = build_set_channel_name(direction, channel, name, txid=0x79)
+    resp = send(device_ip, pkt, timeout=timeout)
+    return bool(resp and resp[6:8] == pkt[6:8] and resp[8:10] == b"\x00\x01")
+
+
 def _build_settings(seq: int, op: bytes, value: int, mac: bytes | None) -> bytes:
     mac = mac or host_mac()
     if len(mac) != 6:

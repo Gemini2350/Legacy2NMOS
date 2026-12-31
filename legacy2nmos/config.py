@@ -50,7 +50,11 @@ DEFAULTS = {
     "default_aes67_latency_us": 0,   # AES67 receive latency written once to every
                                  # AES67 Dante device (µs); 0 = leave the devices alone
     "disable_ptpv1": False,      # switch PTPv1 (the Dante-native clock) off on every
-                                 # AES67 device — only for pure AES67/ST-2110 islands
+                                 # device with PTPv2 on — only for pure AES67/ST-2110 islands
+    "name_channels": False,      # name the Dante channels of every AES67 device
+                                 # after the senders and receivers that use them
+    "channel_names": {},         # device (MAC, else its key) -> {"tx5": "Drums-1"}:
+                                 # the names this gateway has written there
     "auto_done_latency": {},     # device key -> the default latency applied there
     "flow_channels": {},         # "<device ip>|<mcast>:<port>" -> TX channels of
                                  # flows the gateway created (to re-create them)

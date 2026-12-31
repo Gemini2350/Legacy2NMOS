@@ -64,7 +64,7 @@ CONFIG_KEYS = ("registrar", "auto_registrar", "dns_sd_domain",
                "sap_enabled", "dante_enabled",
                "lawo_enabled", "cymatic_enabled",
                "auto_rx", "auto_tx", "auto_aes67",
-               "disable_ptpv1")
+               "disable_ptpv1", "name_channels")
 
 
 def get(h, engine, config, path):

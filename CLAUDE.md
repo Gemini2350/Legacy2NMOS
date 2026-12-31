@@ -137,6 +137,19 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   (`clock_ptpv2` weder leer noch "off"), nicht am AES67-Modus. Einschalten geht immer.
 - LIVE UNVERIFIZIERT: Pegel über den Statuskanal und 0xfd als Stille.
 
+## Dante-Kanalnamen (Stand 2026-12-31)
+
+- Option `name_channels` (aus): `Engine._apply_channel_names` benennt bei jedem Scan die
+  Kanäle jedes erreichbaren AES67-Geräts nach seinen Sendern und Receivern
+  (`channelnames.plan`: „Drums-1", „Drums-2"; ein Kanal = nur der Name; Gerätename vorn
+  wird abgeschnitten; ein Sender, der noch seine Flow-Nummer als Namen hat, benennt
+  nichts). Geschrieben wird nur, was sich gegenüber `config["channel_names"]` ändert;
+  ein nicht mehr benutzter Kanal bekommt den Werksnamen zurück.
+- Befehle `dante.build_set_channel_name`: TX-Label `0x2013`, RX-Name `0x3001`, Bytes wie
+  sie netaudio baut — KEIN eigener Capture. Nur Buchstaben, Ziffern, Bindestrich, ≤ 31.
+- LIVE UNVERIFIZIERT. Offen: ob ein neues TX-Label einen laufenden AES67-Flow stört und
+  ob sich dadurch das SDP des Flows (Kanalnamen in `i=`) und damit der Sender ändert.
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port
