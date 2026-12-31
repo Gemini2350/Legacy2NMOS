@@ -33,6 +33,7 @@ ROUTES = (
     ("POST", "/api/receivers", "make a receiver on a Dante device"),
     ("POST", "/api/virtual", "make a virtual device out of receivers on several devices"),
     ("POST", "/api/receiver/{id}/name", "rename a receiver"),
+    ("POST", "/api/notes/{kind}/{id}", "set the description and tags of a device, sender or receiver"),
     ("POST", "/api/receiver/{id}/channels", "choose the stream channel for each Dante channel"),
     ("DELETE", "/api/receiver/{id}", "remove a receiver"),
     ("POST", "/api/devices/refresh", "ask one Dante device again (ip), or scan all"),
@@ -200,6 +201,12 @@ def post(h, engine, config, path):
                 ok, msg = engine.rename_device(ip, body.get("name") or "")
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
+        if path.startswith("/api/notes/"):
+            kind, _, rid = path[len("/api/notes/"):].partition("/")
+            if kind not in ("devices", "senders", "receivers"):
+                return h.send_json({"ok": False, "message": "no such kind"}, 404)
+            ok, msg = engine.set_notes(kind, rid, json.loads(h.read_body() or b"{}"))
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path.startswith("/api/receiver/") and path.endswith("/name"):
             rid = path[len("/api/receiver/"):-len("/name")]
             body = json.loads(h.read_body() or b"{}")

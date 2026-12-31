@@ -784,3 +784,22 @@ input.inline-edit { font: inherit; font-weight: 600; margin: 0; padding: 1px 6px
 .about { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
 .about h3 { margin: 0 0 4px; font-size: 0.85rem; }
 .about p { margin: 0 0 4px; font-size: 0.82rem; }
+
+/* Tags (IS-13): chips after a name, and the button that opens their editor */
+.tags { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-left: 4px; vertical-align: middle; }
+.tagchip {
+  font: inherit; font-size: 0.7rem; line-height: 1.3; padding: 0 6px; border-radius: 8px;
+  border: 1px solid var(--border); background: transparent; color: inherit; cursor: pointer;
+  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tagchip.inherited { border-style: dashed; opacity: 0.7; }
+.tagchip:hover { border-color: currentColor; }
+.tagbtn {
+  font: inherit; font-size: 0.75rem; line-height: 1; padding: 1px 4px; margin-left: 2px;
+  border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: 0.35;
+  cursor: pointer;
+}
+.tagbtn:hover, .tagbtn.has { opacity: 0.9; }
+#notes-tags { width: 100%; font: inherit; resize: vertical; }
+.dev-line .c2 .tags { display: flex; margin: 2px 0 0; }
+td.name .tags { display: flex; margin: 2px 0 0; }

@@ -162,10 +162,54 @@ def test_description_and_tags(api):
         assert body["description"] == "Notiz" and body["tags"] == {USER + "k": ["v"]}
     # a sender's notes are kept with its address, so they survive a new sender id
     assert e.config["annotations"]["sender:239.69.1.1:5004"]["description"] == "Notiz"
-    # reset everything
+    # reset everything: what is left is what the receiver inherits from its device
     body = call(f"node/receivers/{rid}", {"description": None, "tags": None})[1]
-    assert body["tags"] == {} and body["description"].startswith("2ch -> 10.0.0.1")
+    assert body["tags"] == {USER + "k": ["v"]}
+    assert body["description"].startswith("2ch -> 10.0.0.1")
     assert "receiver:" + rid not in e.config["annotations"]
+
+
+def test_senders_and_receivers_inherit_the_tags_of_their_device(api):
+    e, call, x = api
+    rid, sid = x["rx"].nmos_id, x["stream"]["sender_id"]
+    x["posts"].clear()
+    call(f"node/devices/{x['d1']}", {"tags": {USER + "location": ["Regie 1"],
+                                               USER + "rack": ["3"]}})
+    # both went to the registry again, with the device's tags
+    assert "receiver" in x["posts"] and "sender" in x["posts"]
+    assert call(f"node/receivers/{rid}")[1]["tags"] == {USER + "location": ["Regie 1"],
+                                                         USER + "rack": ["3"]}
+    assert call(f"node/senders/{sid}")[1]["tags"][USER + "location"] == ["Regie 1"]
+    # the receiver of the other device has none of it
+    other = next(r for r in e.receivers.receivers.values() if r.dante_device_ip == "10.0.0.2")
+    assert call(f"node/receivers/{other.nmos_id}")[1]["tags"] == {}
+    # a tag of its own with the same name wins; the device keeps its own
+    call(f"node/receivers/{rid}", {"tags": {USER + "rack": ["7"]}})
+    assert call(f"node/receivers/{rid}")[1]["tags"] == {USER + "location": ["Regie 1"],
+                                                         USER + "rack": ["7"]}
+    assert call(f"node/devices/{x['d1']}")[1]["tags"][USER + "rack"] == ["3"]
+    assert e.config["annotations"]["receiver:" + rid]["tags"] == {USER + "rack": ["7"]}
+
+    # what the UI is told: own tags and inherited ones apart, without the prefix
+    from legacy2nmos import ui_state
+    state = ui_state.build(e)
+    r = next(r for r in state["dante"]["receivers"] if r["nmos_id"] == rid)
+    assert r["tags"] == {"rack": ["7"]} and r["device_tags"] == {"location": ["Regie 1"]}
+    d = next(d for d in state["dante"]["devices"] if d["ip"] == "10.0.0.1")
+    assert d["nmos_id"] == x["d1"] and d["tags"] == {"location": ["Regie 1"], "rack": ["3"]}
+    s = next(s for s in state["streams"] if s["sender_id"] == sid)
+    assert s["tags"] == {} and s["device_tags"] == {"location": ["Regie 1"], "rack": ["3"]}
+
+    # the UI's editor sends the whole set: what is left out is removed
+    assert e.set_notes("receivers", rid, {"description": "Abhöre",
+                                          "tags": {"owner": ["Oli", "Tom"], "spare": []}}) == (True, "ok")
+    assert e.config["annotations"]["receiver:" + rid] == {
+        "description": "Abhöre", "tags": {USER + "owner": ["Oli", "Tom"], USER + "spare": []}}
+    assert call(f"node/receivers/{rid}")[1]["tags"][USER + "rack"] == ["3"]      # inherited again
+    assert e.set_notes("receivers", rid, {"description": "", "tags": {}}) == (True, "ok")
+    assert "receiver:" + rid not in e.config["annotations"]
+    ok, message = e.set_notes("devices", "nope", {"tags": {"a": ["b"]}})
+    assert not ok and "no such device" in message
 
 
 def test_what_is_refused(api):

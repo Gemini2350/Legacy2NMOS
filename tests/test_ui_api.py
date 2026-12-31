@@ -109,6 +109,10 @@ CASES = [
      {"ok": True, "nmos_id": "rx-1"}, ("add_virtual_device", ("Pair", ["a", "b"], None), {})),
     ("POST", "/api/receiver/{id}/name", "/api/receiver/rx-1/name", {"name": "Stage"},
      {"ok": True}, ("rename_receiver", ("rx-1", "Stage"), {})),
+    ("POST", "/api/notes/{kind}/{id}", "/api/notes/receivers/rx-1",
+     {"description": "Regie", "tags": {"location": ["Regie 1"]}}, {"ok": True, "message": "ok"},
+     ("set_notes", ("receivers", "rx-1",
+                    {"description": "Regie", "tags": {"location": ["Regie 1"]}}), {})),
     ("POST", "/api/receiver/{id}/channels", "/api/receiver/rx-1/channels",
      {"stream_channels": [2, 0]}, {"ok": True}, ("set_receiver_channels", ("rx-1", [2, 0]), {})),
     ("DELETE", "/api/receiver/{id}", "/api/receiver/rx-1", None, {"ok": True},
@@ -249,7 +253,8 @@ RECEIVER_KEYS = {"nmos_id", "label", "dante_device_ip", "dante_base_channel", "c
                  "stream_channels", "members",
                  "active", "source", "sender_id", "stream_health", "rx_status_codes",
                  "rx_flow_codes", "last_ack", "last_activation", "last_result",
-                 "sender_name", "sender_device", "signal"}
+                 "sender_name", "sender_device", "signal",
+                 "description", "tags", "device_tags"}
 
 
 def test_state_is_what_the_document_says(tmp_path, monkeypatch):
@@ -270,9 +275,11 @@ def test_state_is_what_the_document_says(tmp_path, monkeypatch):
     assert set(state["dante"]["receivers"][0]) == RECEIVER_KEYS
     device = state["dante"]["devices"][0]
     assert {"ip", "name", "mac", "tx_suggest", "aes67_enabled", "reachable", "rx_channels",
-            "tx_channels", "clock_sync", "rx_status"} <= set(device)
+            "tx_channels", "clock_sync", "rx_status", "nmos_id", "description", "tags",
+            "device_tags"} <= set(device)
     stream = state["streams"][0]
     assert "sdp" not in stream and "signal" in stream and stream["hash"] == "h1"
+    assert {"description", "tags", "device_tags"} <= set(stream)
     assert set(state["lawo"]) == set(state["cymatic"]) == {"devices"}
     doc = open(os.path.join(ROOT, "docs", "ui-api.md"), encoding="utf-8").read()
     for key in STATE_KEYS | DANTE_KEYS | RECEIVER_KEYS:

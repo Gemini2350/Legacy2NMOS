@@ -99,6 +99,20 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   (`tests/test_channel_mapping.py`) — mit keinem Controller und nicht mit dem
   AMWA-Testtool geprüft.
 
+## IS-13 Tags und Beschreibung (Stand 2026-12-31)
+
+- `legacy2nmos/annotation.py`: Label, Description und User-Tags (`urn:x-nmos:tag:user:`)
+  je Node, Device, Sender, Receiver; gespeichert in `config["annotations"]`.
+- Vererbung: Sender und Receiver tragen die Tags ihres Devices (`Engine._annotate`,
+  `device_tags`); ein eigener Tag gleichen Namens gewinnt. Ein geerbter Tag lässt sich
+  am Sender/Receiver nicht löschen, nur überschreiben. Eine Änderung am Device
+  registriert seine Sender und Receiver neu (`_republish_members`).
+- UI: Chips (geerbte gestrichelt), Editor über `#`, Suche findet Tags, Klick auf einen
+  Chip filtert. Route `POST /api/notes/{kind}/{id}` → `annotation.set_notes` (ganzer
+  Satz eigener Tags). Nur für Ressourcen, die als NMOS-Ressource existieren (Gerät mit
+  Sender oder Receiver, online).
+- Mit keinem Controller geprüft (nur Offline-Tests, `tests/test_annotation.py`).
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port

@@ -8,7 +8,9 @@ What a new label does depends on what the resource stands for:
 - a receiver: the receiver's name (as the pencil in the UI);
 - the node and the gateway's own device: stored in the configuration.
 Descriptions and user tags are stored in the configuration and survive
-restarts. Sources and flows are not offered (IS-13 lets a Node leave them out).
+restarts. A sender and a receiver also show the tags of their device; one of
+their own with the same name replaces it, and an inherited tag cannot be
+removed on the sender or receiver, only on the device. Sources and flows are not offered (IS-13 lets a Node leave them out).
 
 Status codes as the specification asks: 400 for a body that does not meet the
 schema, 404 for an unknown resource, 500 for a request that cannot be processed
@@ -191,3 +193,37 @@ def patch(engine, kind, rid, body):
     engine.config.save()
     engine.republish(kind, rid, context)
     return resource(engine, kind, rid)
+
+
+def short_tags(tags):
+    """User tags without the namespace, as the UI shows them: name -> values."""
+    return {name[len(USER_TAG):]: list(values) for name, values in (tags or {}).items()
+            if name.startswith(USER_TAG) and name != USER_TAG}
+
+
+def set_notes(engine, kind, rid, body):
+    """What the UI's editor sends: `description` ("" = the default text) and
+    `tags`, the whole set of the resource's own user tags by their short names
+    (name -> values); a tag that is not in it is removed. Either may be left
+    out. Returns the updated resource; raises AnnotationError."""
+    if not isinstance(body, dict):
+        raise AnnotationError(400, "the request body has to be a JSON object")
+    change = {}
+    if "description" in body:
+        change["description"] = body["description"] or None
+    if "tags" in body:
+        wanted = body["tags"] or {}
+        if not isinstance(wanted, dict):
+            raise AnnotationError(400, "tags has to be an object")
+        key, _, _ = _target(engine, kind, rid)
+        stored = (engine.config["annotations"].get(key) or {}).get("tags") or {}
+        tags = {name: None for name in stored}
+        for name, values in wanted.items():
+            name = str(name).strip()
+            if not name:
+                raise AnnotationError(400, "a tag needs a name")
+            if isinstance(values, str):
+                values = [values]
+            tags[USER_TAG + name] = values
+        change["tags"] = tags
+    return patch(engine, kind, rid, change)
