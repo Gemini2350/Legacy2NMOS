@@ -23,15 +23,19 @@
   <text x="440" y="240" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="500" fill="#a8a49a">The open-source gateway from <tspan fill="#f6f3ec" font-weight="600">Dante</tspan> and <tspan fill="#f6f3ec" font-weight="600">AES67</tspan> to <tspan fill="#f6f3ec" font-weight="600">NMOS</tspan> and <tspan fill="#f6f3ec" font-weight="600">ST 2110</tspan></text>
   <!-- what the gateway speaks -->
   <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" text-anchor="middle">
-    <rect x="239" y="264" width="96" height="26" rx="13" fill="#2bb3c0" fill-opacity=".16" stroke="#2bb3c0" stroke-opacity=".7"/>
-    <text x="287" y="281.5" fill="#7fdbe4">ST 2110-30</text>
+    <rect x="167" y="264" width="96" height="26" rx="13" fill="#2bb3c0" fill-opacity=".16" stroke="#2bb3c0" stroke-opacity=".7"/>
+    <text x="215" y="281.5" fill="#7fdbe4">ST 2110-30</text>
+    <rect x="273" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="304" y="281.5" fill="#c9c5bb">IS-04</text>
     <rect x="345" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
-    <text x="376" y="281.5" fill="#c9c5bb">IS-04</text>
+    <text x="376" y="281.5" fill="#c9c5bb">IS-05</text>
     <rect x="417" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
-    <text x="448" y="281.5" fill="#c9c5bb">IS-05</text>
+    <text x="448" y="281.5" fill="#c9c5bb">IS-08</text>
     <rect x="489" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
-    <text x="520" y="281.5" fill="#c9c5bb">IS-08</text>
-    <rect x="561" y="264" width="80" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
-    <text x="601" y="281.5" fill="#c9c5bb">BCP-008</text>
+    <text x="520" y="281.5" fill="#c9c5bb">IS-12</text>
+    <rect x="561" y="264" width="62" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="592" y="281.5" fill="#c9c5bb">IS-13</text>
+    <rect x="633" y="264" width="80" height="26" rx="13" fill="#ffffff" fill-opacity=".06" stroke="#ffffff" stroke-opacity=".18"/>
+    <text x="673" y="281.5" fill="#c9c5bb">BCP-008</text>
   </g>
 </svg>

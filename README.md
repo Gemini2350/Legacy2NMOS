@@ -29,7 +29,7 @@ sit in the gateway's subnet — see
 - **Other sources:** SAP-announced AES67 streams and pasted SDPs can be registered as
   senders too.
 
-![The Dante tab: a virtual device made of two loudspeakers, and a stagebox with its senders](docs/screenshots/devices.jpg)
+![The Dante tab: a virtual device made of two loudspeakers, a stagebox with its senders, and tags on devices](docs/screenshots/devices.jpg)
 
 ## Quick start (Docker, Linux host)
 
@@ -174,12 +174,15 @@ What to mind:
 ### NMOS
 
 - **Registry auto-discovery via unicast DNS-SD**, on by default — the records are
-  [above](#dns-sd-registry-and-devices-across-subnets); search domain and DNS server
-  can be set. Without a registry the gateway keeps running and registers when one
+  [above](#dns-sd-registry-and-devices-across-subnets). Without a registry the gateway keeps running and registers when one
   becomes reachable.
 - **IS-13 Annotation API:** a controller can set label, description and tags of the
   node, devices, senders and receivers. A new label on a Dante device's NMOS device
-  renames the Dante device itself.
+  renames the Dante device itself. The same tags are set in the UI ("+ Tag"); senders
+  and receivers inherit the tags of their device.
+- **Asset tags and group hint (BCP-002-02, BCP-002-01):** every device carries
+  manufacturer, product, instance id (the MAC of a Dante device) and function; the
+  receivers a virtual device joins carry a group hint.
 - Persistent ids and orphan cleanup: a restart never leaves stale resources in the
   registry.
 
