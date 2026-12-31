@@ -686,9 +686,9 @@ function senderRow(s, showSrc) {
 // The column titles of a lane; they show on a wide window, where senders and
 // receivers are laid out in the same columns.
 const LANE_COLS = {
-  tx: `<tr class="lane-cols"><td class="name">Sender</td><td class="c-addr">Multicast</td>
+  tx: `<tr class="lane-cols"><td class="name">Name</td><td class="c-addr">Multicast</td>
     <td class="c-format">Format · TX channels</td><td class="c-level">Level</td></tr>`,
-  rx: `<tr class="lane-cols"><td class="name">Receiver</td><td class="c-chan">Dante channels</td>
+  rx: `<tr class="lane-cols"><td class="name">Name</td><td class="c-chan">Dante channels</td>
     <td class="c-source">Source</td><td class="c-level">Level</td></tr>`,
 };
 const laneTable = (kind, rows) => `<table><tbody>${LANE_COLS[kind]}${rows.join("")}</tbody></table>`;
