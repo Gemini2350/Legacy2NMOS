@@ -113,6 +113,16 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Sender oder Receiver, online).
 - Mit keinem Controller geprüft (nur Offline-Tests, `tests/test_annotation.py`).
 
+## Asset-Tags und Grouphint (Stand 2026-12-31)
+
+- BCP-002-02 (`Engine._asset_tags`): Node und jedes Device tragen Manufacturer, Product
+  und Instance-ID, Devices zusätzlich Function. Dante-Device: was das Gerät meldet, MAC
+  als Instance-ID, Function "Dante device"; meldet es nichts: "Unknown" / "Dante device".
+  Virtuelles Device und eigenes Device: Gemini2350 / Legacy2NMOS.
+- BCP-002-01 (`Engine._group_hint`): die Mitglieder eines virtuellen Devices tragen
+  `urn:x-nmos:tag:grouphint/v1.0` = `<Name des virtuellen Devices>:<Receiver-Name>:node`.
+- Mit keinem Controller geprüft.
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port
