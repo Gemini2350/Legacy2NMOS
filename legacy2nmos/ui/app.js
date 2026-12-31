@@ -273,6 +273,41 @@ function ipKey(ip) {
   return ip.split(".").map((o) => o.padStart(3, "0")).join(".");
 }
 
+// ---- descriptions and tags (IS-13): shown as chips, edited in one dialog
+
+const notesIndex = {};      // "kind/id" -> what the editor shows for it
+
+function tagLines(tags) {
+  return Object.entries(tags || {}).map(([k, v]) => (v.length ? `${k}: ${v.join(", ")}` : k));
+}
+
+// own tags, then the ones inherited from the device; a click searches for it
+function tagChips(x) {
+  const chip = (cls, from) => ([k, v]) => {
+    const text = v.length ? `${k}: ${v.join(", ")}` : k;
+    return `<button class="tagchip${cls}" data-tagfind="${esc(text)}"
+      title="${esc(text)}${from} — click to show everything with this tag">${esc(text)}</button>`;
+  };
+  const html = Object.entries(x.tags || {}).map(chip("", "")).join("")
+    + Object.entries(x.device_tags || {}).map(chip(" inherited", " (from the device)")).join("");
+  return html ? `<span class="tags">${html}</span>` : "";
+}
+
+// the button that opens the editor; nothing for what is not an NMOS resource
+function notesButton(kind, id, x, label) {
+  if (!id) return "";
+  notesIndex[`${kind}/${id}`] = { label, description: x.description || "",
+    tags: x.tags || {}, device_tags: x.device_tags || {} };
+  const has = x.description || Object.keys(x.tags || {}).length;
+  return `<button class="tagbtn${has ? " has" : ""}" data-notes="${kind}/${id}"
+    title="${esc(x.description || "Description and tags")}"
+    aria-label="Description and tags of ${esc(label)}">#</button>`;
+}
+
+function tagSearchText(x) {
+  return [...tagLines(x.tags), ...tagLines(x.device_tags), x.description || ""].join(" ");
+}
+
 // What the list needs to know about a device that answers.
 function deviceEntry(d, senders = [], receivers = []) {
   const noAudio = receivers.filter((r) => r.active && ["no_audio", "no_channel"].includes(r.stream_health)).length;
@@ -284,9 +319,11 @@ function deviceEntry(d, senders = [], receivers = []) {
   return {
     ip: d.ip, name: d.name || "", d, senders, receivers, offline: false,
     type: deviceType(d), ptpBad, noAudio, level,
-    text: [d.name, d.ip, d.mac, deviceType(d), d.model, d.clock_gm].join(" ").toLowerCase(),
-    inner: [...senders.map((s) => [s.name, s.mcast].join(" ")),
-            ...receivers.map((r) => [r.label, r.sender_name, r.sender_device, r.source].join(" "))]
+    text: [d.name, d.ip, d.mac, deviceType(d), d.model, d.clock_gm, tagSearchText(d)]
+      .join(" ").toLowerCase(),
+    inner: [...senders.map((s) => [s.name, s.mcast, tagSearchText(s)].join(" ")),
+            ...receivers.map((r) => [r.label, r.sender_name, r.sender_device, r.source,
+                                     tagSearchText(r)].join(" "))]
       .join(" ").toLowerCase(),
   };
 }
@@ -310,7 +347,7 @@ function virtualEntry(v, members) {
     d: null, senders: [], receivers: members, ptpBad: false, noAudio: bad,
     type: `${members.length} receiver${members.length === 1 ? "" : "s"} on ${devices} device${devices === 1 ? "" : "s"}`,
     level: v.active ? "ok" : "idle",
-    text: [v.label, "virtual"].join(" ").toLowerCase(),
+    text: [v.label, "virtual", tagSearchText(v)].join(" ").toLowerCase(),
     inner: members.map((m) => [m.label, m.device_name, m.dante_device_ip].join(" "))
       .concat([v.sender_name, v.sender_device, v.source]).join(" ").toLowerCase(),
   };
@@ -326,9 +363,10 @@ function virtualRow(e, open) {
       <span class="c0">${expander(e.ip, open, v.label)}<span class="dot ${e.level}" title="${dotTip}"></span>
         <span class="dev-name" title="${esc(v.label)}">${esc(v.label)}</span>
         <button class="pencil" data-rxrename="${v.nmos_id}" data-rnval="${esc(v.label)}"
-          title="Rename this virtual device" aria-label="Rename this virtual device"></button></span>
+          title="Rename this virtual device" aria-label="Rename this virtual device"></button>
+        ${notesButton("receivers", v.nmos_id, v, v.label)}</span>
       <span class="c1">${badge("virtual", "virtual")}</span>
-      <span class="c2 dim">${esc(e.type)}<span class="sub">takes a ${v.channels}-channel stream</span></span>
+      <span class="c2 dim">${esc(e.type)}<span class="sub">takes a ${v.channels}-channel stream</span>${tagChips(v)}</span>
       <span class="c3 wide">${v.active ? badge("reg", "active") : badge("pending", "idle")}
         ${v.sender_name ? `<span class="note" title="${esc(v.source || "")}">← ${esc(v.sender_name)}</span>` : ""}</span>
       <span class="c5"></span>
@@ -508,12 +546,13 @@ function deviceRow(e, open) {
         <span class="dev-name" title="${esc(d.name)}">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Rename this Dante device" aria-label="Rename this Dante device"></button>
+        ${notesButton("devices", d.nmos_id, d, d.name)}
         ${d.manual ? badge("manual", "manual") : ""}</span>
       <span class="c1 mono" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
       <span class="c2 dim" title="${esc([d.model ? "Dante model " + d.model : "", rate,
         `${d.tx_channels} TX / ${d.rx_channels} RX channels`].filter(Boolean).join(" · "))}">${
         esc(e.type)}<span class="sub">${[rate, `${d.tx_channels}tx/${d.rx_channels}rx`]
-          .filter(Boolean).join(" · ")}</span></span>
+          .filter(Boolean).join(" · ")}</span>${tagChips(d)}</span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
@@ -606,7 +645,9 @@ function senderRow(s, showSrc) {
     <td class="name" title="${esc(s.name)}"><span class="name-wrap">
       <span class="name-text">${esc(s.name) || "<i>unnamed</i>"}</span>
       <button class="pencil" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
-        title="Set the NMOS name" aria-label="Set the NMOS name"></button></span></td>
+        title="Set the NMOS name" aria-label="Set the NMOS name"></button>
+      ${s.registered && !s.external ? notesButton("senders", s.sender_id, s, s.name) : ""}</span>${
+      tagChips(s)}</td>
     <td class="mono c-addr">${esc(s.mcast)}:${s.port ?? ""}</td>
     <td class="c-format">${esc(s.format)}${s.tx_channels ? ` <span class="chmap"
       title="TX channels of the device this stream carries">← TX ${s.tx_channels.join(", ")}</span>
@@ -674,7 +715,8 @@ function receiverRow(r, inVirtual) {
     <td class="name" title="${esc(r.label)}"><span class="name-wrap">
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
-        title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button></span></td>
+        title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button>
+      ${notesButton("receivers", r.nmos_id, r, r.label)}</span>${tagChips(r)}</td>
     <td class="mono c-chan">${virtual ? `${r.channels}-channel stream`
       : (inVirtual ? `${esc(r.device_name || r.dante_device_ip)} · ` : "")
         + `ch ${chRange} (${r.channels})`}${
@@ -1727,3 +1769,52 @@ $("log-toggle").onclick = () => {
 
 refresh();
 setInterval(refresh, 2000);
+
+// ---------------------------------------------------- description and tags
+
+let notesTarget = "";
+
+document.addEventListener("click", (e) => {
+  const find = e.target.closest("[data-tagfind]");
+  if (find) {                                   // show everything with this tag
+    $("device-search").value = find.dataset.tagfind;
+    view.query = find.dataset.tagfind;
+    redrawDevices();
+    return;
+  }
+  const open = e.target.closest("[data-notes]");
+  if (!open) return;
+  const n = notesIndex[open.dataset.notes];
+  if (!n) return;
+  notesTarget = open.dataset.notes;
+  $("notes-title").textContent = n.label || "unnamed";
+  $("notes-description").value = n.description;
+  $("notes-tags").value = tagLines(n.tags).join("\n");
+  const inherited = tagLines(n.device_tags);
+  $("notes-inherited").textContent = inherited.length
+    ? "From the device: " + inherited.join(" · ") : "";
+  $("notes-error").textContent = "";
+  openModal("modal-notes");
+  $("notes-tags").focus();
+});
+
+$("btn-notes-save").addEventListener("click", async () => {
+  const tags = {};
+  for (const line of $("notes-tags").value.split("\n")) {
+    if (!line.trim()) continue;
+    const at = line.indexOf(":");
+    const name = (at < 0 ? line : line.slice(0, at)).trim();
+    if (!name) { $("notes-error").textContent = "A tag needs a name before the colon."; return; }
+    tags[name] = at < 0 ? [] : line.slice(at + 1).split(",").map((v) => v.trim()).filter(Boolean);
+  }
+  const r = await fetch("/api/notes/" + notesTarget, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ description: $("notes-description").value.trim(), tags }),
+  });
+  if (!r.ok) {
+    $("notes-error").textContent = (await r.json().catch(() => ({}))).message || "Request failed.";
+    return;
+  }
+  closeModals();
+  refresh();
+});

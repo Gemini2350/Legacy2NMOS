@@ -2218,16 +2218,50 @@ class Engine:
         return "sender:" + self._flow_key(stream.get("mcast"), stream.get("port"))
 
     def _annotate(self, key, resource):
-        """Put the label, description and tags a controller set over IS-13
-        (annotation.py) on an IS-04 resource."""
+        """Put the label, description and tags set over IS-13 (annotation.py)
+        or in the UI on an IS-04 resource. A sender or a receiver also carries
+        the tags of its device; a tag of its own with the same name wins."""
         notes = self.config["annotations"].get(key) or {}
         if notes.get("label"):
             resource["label"] = notes["label"]
         if notes.get("description"):
             resource["description"] = notes["description"]
-        if notes.get("tags"):
-            resource["tags"] = {**resource.get("tags", {}), **notes["tags"]}
+        inherited = self.device_tags(resource.get("device_id"))
+        if inherited or notes.get("tags"):
+            resource["tags"] = {**resource.get("tags", {}), **inherited,
+                                **(notes.get("tags") or {})}
         return resource
+
+    def set_notes(self, kind, rid, body):
+        """The UI's editor: description and tags of a device, a sender or a
+        receiver, stored where IS-13 stores them. -> (ok, message)."""
+        from . import annotation
+        try:
+            annotation.set_notes(self, kind, rid, body)
+        except annotation.AnnotationError as e:
+            return False, str(e)
+        return True, "ok"
+
+    def device_tags(self, device_id):
+        """The tags of an NMOS device, as its senders and receivers inherit them."""
+        if not device_id:
+            return {}
+        return dict((self.config["annotations"].get("device:" + device_id) or {})
+                    .get("tags") or {})
+
+    def _republish_members(self, device_id):
+        """The senders and receivers of a device again — they carry its tags."""
+        own = self.config["device_id"]
+        with self.lock:
+            streams = [s for s in self.streams.values()
+                       if s.get("registered") and not s.get("external")
+                       and (s.get("device_id") or own) == device_id]
+            receivers = [rx.nmos_id for rx in self.receivers.receivers.values()
+                         if self._receiver_device_id(rx) == device_id]
+        for stream in streams:
+            self._reregister_labels(stream)
+        for rid in receivers:
+            self._on_receiver_status(rid)
 
     def republish(self, kind, rid, context=None):
         """After an IS-13 change: the IS-04 resource gets a new version and
@@ -2243,8 +2277,10 @@ class Engine:
                                      ("label", "description", "tags", "version")})
             if self._node_registered:
                 self._post("device", self._device)
+            self._republish_members(rid)
         elif kind == "devices":
             self._sync_devices()
+            self._republish_members(rid)
         elif kind == "senders":
             self._reregister_labels(context)
         elif kind == "receivers":

@@ -8,6 +8,7 @@ needs is added here — not in the engine.
 import time
 
 from . import __version__, dante
+from .annotation import short_tags
 from .sdp import parse_sdp
 
 
@@ -37,6 +38,8 @@ def build(engine):
             "streams": [
                 dict({k: v for k, v in s.items() if k not in ("sdp", "channels_set")},
                      signal=stream_signal(engine, s),
+                     **notes(engine, engine._sender_notes_key(s),
+                             s.get("device_id") or engine.config["device_id"]),
                      tx_channels=engine.sender_channels(s)) for s in streams
             ],
             "dante": dante_view(engine, engine.receivers.as_api()),
@@ -46,12 +49,29 @@ def build(engine):
         }
 
 
+def notes(engine, key, device_id=None):
+    """What was noted on a resource (IS-13 or the UI): its description ("" =
+    the default text), its own tags and the tags it inherits from its device —
+    without those a tag of its own replaces."""
+    own = engine.config["annotations"].get(key) or {}
+    tags = short_tags(own.get("tags"))
+    inherited = {name: values for name, values
+                 in short_tags(engine.device_tags(device_id)).items() if name not in tags}
+    return {"description": own.get("description", ""), "tags": tags,
+            "device_tags": inherited}
+
+
 def dante_view(engine, dante_state):
     """The Dante tab: devices and receivers as the receiver manager reports
     them, with what only the engine knows added — a free multicast address to
     suggest, the MAC, a pending AES67 reboot, the names of connected senders,
     signal on the channels."""
+    # the NMOS device of a Dante device — only one with a sender or a receiver has one
+    device_ids = {m["ip"]: did for did, m in engine._device_members().items() if m["ip"]}
     for d in dante_state["devices"]:
+        d["nmos_id"] = device_ids.get(d["ip"], "")
+        d.update(notes(engine, "device:" + d["nmos_id"]) if d["nmos_id"]
+                 else {"description": "", "tags": {}, "device_tags": {}})
         d["tx_suggest"] = engine._free_multicast(d["ip"], d.get("mcast_prefix"))
         d["mac"] = engine._device_mac(d["ip"])
         since = engine._aes67_pending.get(d["ip"])
@@ -67,6 +87,9 @@ def dante_view(engine, dante_state):
         info = engine._sender_info(r.get("sender_id")) or {}
         r["sender_name"] = info.get("label", "")
         r["sender_device"] = info.get("device", "")
+        rx = engine.receivers.get(r["nmos_id"])
+        r.update(notes(engine, "receiver:" + r["nmos_id"],
+                       engine._receiver_device_id(rx) if rx else None))
         # signal on the receiver's own channels (None = device reports no levels)
         r["signal"] = engine.metering.signal(
             r["dante_device_ip"], "rx",

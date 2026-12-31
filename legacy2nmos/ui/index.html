@@ -305,6 +305,27 @@
   </div>
 </div>
 
+<!-- Description and tags (IS-13) -->
+<div class="modal-backdrop" id="modal-notes" hidden>
+  <div class="modal">
+    <h2>Description and tags &middot; <span id="notes-title"></span></h2>
+    <label>Description
+      <input type="text" id="notes-description" placeholder="empty = the default text">
+    </label>
+    <label>Tags, one per line
+      <textarea id="notes-tags" rows="4" placeholder="location: Regie 1&#10;owner: Oli, Tom"></textarea>
+    </label>
+    <p class="note" id="notes-inherited"></p>
+    <p class="note">Stored as NMOS user tags (IS-13); controllers see them, and a tag on a
+      device is also on its senders and receivers.</p>
+    <div class="error" id="notes-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-notes-save">Save</button>
+    </div>
+  </div>
+</div>
+
 <!-- Settings modal -->
 <div class="modal-backdrop" id="modal-settings" hidden>
   <div class="modal">

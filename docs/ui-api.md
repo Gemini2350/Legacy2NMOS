@@ -45,6 +45,7 @@ route added in one place and not the others fails there.
 | `POST /api/receivers` | Make a receiver on a Dante device |
 | `POST /api/virtual` | Make a virtual device out of receivers on several devices |
 | `POST /api/receiver/{id}/name` | Rename a receiver |
+| `POST /api/notes/{kind}/{id}` | Set the description and tags of a device, sender or receiver |
 | `POST /api/receiver/{id}/channels` | Choose the stream channel for each Dante channel |
 | `DELETE /api/receiver/{id}` | Remove a receiver |
 | `POST /api/devices/refresh` | Ask one Dante device again (ip), or scan all |
@@ -109,7 +110,17 @@ Top level:
 A receiver: `nmos_id`, `label`, `dante_device_ip`, `dante_base_channel`,
 `channels`, `stream_channels`, `members`, `active`, `source`, `sender_id`, `sender_name`, `sender_device`,
 `stream_health`, `rx_status_codes`, `rx_flow_codes`, `signal`, `last_ack`,
-`last_activation`, `last_result`.
+`last_activation`, `last_result`, and its notes (`description`, `tags`, `device_tags`).
+
+Notes: every device, stream and receiver carries `description` ("" = the default
+text), `tags` (its own user tags, name -> values, without the
+`urn:x-nmos:tag:user:` prefix) and `device_tags` (the tags it inherits from its
+device and does not replace with one of its own). A device also has `nmos_id`,
+the id of its NMOS device — empty while it has neither a sender nor a receiver,
+and then it cannot take notes. `POST /api/notes/{kind}/{id}` (`kind` = `devices`,
+`senders` or `receivers`, `id` = the NMOS id) takes `{"description": "...",
+"tags": {name: [values]}}`; `tags` is the whole set, a tag left out is removed.
+This is the store the IS-13 Annotation API writes to.
 
 `stream_channels` has one entry per Dante channel of the receiver: the stream
 channel (1 upwards) that channel takes, 0 for none. `POST
