@@ -564,8 +564,7 @@ function deviceRow(e, open) {
       <span class="c1 mono" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
       <span class="c2 dim" title="${esc([d.model ? "Dante model " + d.model : "", rate,
         `${d.tx_channels} TX / ${d.rx_channels} RX channels`].filter(Boolean).join(" · "))}">${
-        esc(e.type)}<span class="sub">${[rate, `${d.tx_channels}tx/${d.rx_channels}rx`]
-          .filter(Boolean).join(" · ")}</span>${tagChips(d)}</span>
+        esc(e.type)}<span class="sub">${rate}</span>${tagChips(d)}</span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
