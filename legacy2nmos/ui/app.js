@@ -384,12 +384,12 @@ function virtualRow(e, open) {
     <div class="device-body" ${open ? "" : "hidden"}>
       <div class="lane">
         <div class="lane-title rx">Connection</div>
-        <table><tbody>${receiverRow(v)}</tbody></table>
+        ${laneTable("rx", [receiverRow(v)])}
       </div>
       <div class="lane${members.length ? "" : " empty"}">
         <div class="lane-title rx">Made of <span class="count">${members.length}</span></div>
         ${members.length
-          ? `<table><tbody>${members.map((m) => receiverRow(m, true)).join("")}</tbody></table>` : ""}
+          ? laneTable("rx", members.map((m) => receiverRow(m, true))) : ""}
       </div>
     </div>`;
   return row;
@@ -486,16 +486,11 @@ function offlineRow(e, open) {
       </span>
     </div>
     <div class="device-body" ${open ? "" : "hidden"}>
-      <div class="lane">
-        <div class="lane-title tx">Senders</div>
-        <div class="lane-empty">unknown while the device is offline</div>
-      </div>
-      <div class="lane">
-        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span></div>
-        ${receivers.length
-          ? `<table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>`
-          : `<div class="lane-empty">none</div>`}
-      </div>
+      ${receivers.length ? `<div class="lane">
+        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span>
+          <span class="lane-hint">senders are unknown while the device is offline</span></div>
+        ${laneTable("rx", receivers.map((r) => receiverRow(r)))}
+      </div>` : `<div class="lane-empty">Not answering — its senders and receivers are unknown.</div>`}
     </div>`;
   return row;
 }
@@ -523,8 +518,13 @@ function deviceRow(e, open) {
       <div class="lane${rows.length ? "" : " empty"}">
         <div class="lane-title ${kind}">${label} <span class="count">${rows.length}</span>
           ${d.aes67_enabled ? add : `<span class="lane-hint">needs AES67 mode</span>`}</div>
-        ${rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : ""}
+        ${rows.length ? laneTable(kind, rows) : ""}
       </div>`;
+  // without AES67 mode there is nothing to list: one line says so
+  const body = !d.aes67_enabled && !senders.length && !receivers.length
+    ? `<div class="lane-empty">Senders and receivers need AES67 mode${
+        d.aes67_supported === false ? ", which this device does not have." : " — switch it on with Enable AES67."}</div>`
+    : null;
 
   // PTPv1 can be switched off while PTPv2 is on — then PTPv2 still carries the
   // clock. That does not depend on the AES67 mode: a Q-SYS Core locks to PTPv2
@@ -585,10 +585,10 @@ function deviceRow(e, open) {
       </span>
     </div>
     <div class="device-body" ${open ? "" : "hidden"}>
-      ${lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
+      ${body || lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
         `<button class="icon add" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device" aria-label="Create TX flow">+</button>`)}
-      ${lane("rx", "Receivers", receivers.map((r) => receiverRow(r)),
+      ${body ? "" : lane("rx", "Receivers", receivers.map((r) => receiverRow(r)),
         `<button class="icon add" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
           title="Add an NMOS receiver on this device" aria-label="Add receiver">+</button>`)}
     </div>`;
@@ -664,13 +664,27 @@ function senderRow(s, showSrc) {
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
-    <td class="c-status">${status}${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>
+    ${showSrc ? `<td class="c-status">${status}${signalIcon(s.signal)}</td>`
+      : `<td class="c-status">${status}</td>
+    <td class="c-level">${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>`}
     <td class="c-ago" data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
       <button class="icon" data-sdp="${s.hash}" title="View SDP">SDP</button>
       <button class="icon" data-del="${s.hash}" title="Remove stream">&#10005;</button>
     </td></tr>`;
 }
+
+// The column titles of a lane; they show on a wide window, where senders and
+// receivers are laid out in the same columns.
+const LANE_COLS = {
+  tx: `<tr class="lane-cols"><td class="name">Sender</td><td class="c-addr">Multicast</td>
+    <td class="c-format">Format · TX channels</td><td class="c-status">NMOS</td>
+    <td class="c-level">Level</td></tr>`,
+  rx: `<tr class="lane-cols"><td class="name">Receiver</td><td class="c-chan">Dante channels</td>
+    <td class="c-source">Source</td><td class="c-patch">Connection</td>
+    <td class="c-flow">Audio · level</td></tr>`,
+};
+const laneTable = (kind, rows) => `<table><tbody>${LANE_COLS[kind]}${rows.join("")}</tbody></table>`;
 
 // inVirtual: shown as a member of a virtual device — say which device it is on
 function receiverRow(r, inVirtual) {
