@@ -384,12 +384,12 @@ function virtualRow(e, open) {
     <div class="device-body" ${open ? "" : "hidden"}>
       <div class="lane">
         <div class="lane-title rx">Connection</div>
-        <table><tbody>${receiverRow(v)}</tbody></table>
+        ${laneTable("rx", [receiverRow(v)])}
       </div>
       <div class="lane${members.length ? "" : " empty"}">
         <div class="lane-title rx">Made of <span class="count">${members.length}</span></div>
         ${members.length
-          ? `<table><tbody>${members.map((m) => receiverRow(m, true)).join("")}</tbody></table>` : ""}
+          ? laneTable("rx", members.map((m) => receiverRow(m, true))) : ""}
       </div>
     </div>`;
   return row;
@@ -486,16 +486,11 @@ function offlineRow(e, open) {
       </span>
     </div>
     <div class="device-body" ${open ? "" : "hidden"}>
-      <div class="lane">
-        <div class="lane-title tx">Senders</div>
-        <div class="lane-empty">unknown while the device is offline</div>
-      </div>
-      <div class="lane">
-        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span></div>
-        ${receivers.length
-          ? `<table><tbody>${receivers.map((r) => receiverRow(r)).join("")}</tbody></table>`
-          : `<div class="lane-empty">none</div>`}
-      </div>
+      ${receivers.length ? `<div class="lane">
+        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span>
+          <span class="lane-hint">senders are unknown while the device is offline</span></div>
+        ${laneTable("rx", receivers.map((r) => receiverRow(r)))}
+      </div>` : `<div class="lane-empty">Not answering — its senders and receivers are unknown.</div>`}
     </div>`;
   return row;
 }
@@ -523,15 +518,25 @@ function deviceRow(e, open) {
       <div class="lane${rows.length ? "" : " empty"}">
         <div class="lane-title ${kind}">${label} <span class="count">${rows.length}</span>
           ${d.aes67_enabled ? add : `<span class="lane-hint">needs AES67 mode</span>`}</div>
-        ${rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : ""}
+        ${rows.length ? laneTable(kind, rows) : ""}
       </div>`;
+  // without AES67 mode there is nothing to list: one line says so
+  const body = !d.aes67_enabled && !senders.length && !receivers.length
+    ? `<div class="lane-empty">Senders and receivers need AES67 mode${
+        d.aes67_supported === false ? ", which this device does not have." : " — switch it on with Enable AES67."}</div>`
+    : null;
 
-  // rarely used actions live behind the "more" button
+  // PTPv1 can be switched off while PTPv2 is on — then PTPv2 still carries the
+  // clock. That does not depend on the AES67 mode: a Q-SYS Core locks to PTPv2
+  // without it. Switching PTPv1 on again is always offered.
+  const ptpv2On = !!d.clock_ptpv2 && d.clock_ptpv2 !== "off";
   const menuItems = [
-    d.aes67_enabled && d.clock_ptpv1 !== "off"
+    d.reachable ? `<button data-identify="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Flash this device's ID LED for a few seconds (Dante Controller's Identify)">Identify</button>` : "",
+    d.reachable && ptpv2On && d.clock_ptpv1 !== "off"
       ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
-          title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : "",
-    d.aes67_enabled && d.clock_ptpv1 === "off"
+          title="Disable PTPv1 (the Dante-native clock) on this device — offered while PTPv2 is on, which then carries the clock. Stops its Dante-native clock.">Disable PTPv1</button>` : "",
+    d.reachable && d.clock_ptpv1 === "off"
       ? `<button data-ptpv1on="${esc(d.ip)}"
           title="Switch PTPv1 (the Dante-native clock) on again on this device">Enable PTPv1</button>` : "",
     !d.aes67_reboot ? `<button data-reboot="${esc(d.ip)}" data-devname="${esc(d.name)}"
@@ -580,10 +585,10 @@ function deviceRow(e, open) {
       </span>
     </div>
     <div class="device-body" ${open ? "" : "hidden"}>
-      ${lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
+      ${body || lane("tx", "Senders", senders.map((s) => senderRow(s, false)),
         `<button class="icon add" data-createtx="${esc(d.ip)}" data-txname="${esc(d.name)}"
           title="Create a multicast TX flow (NMOS sender) on this device" aria-label="Create TX flow">+</button>`)}
-      ${lane("rx", "Receivers", receivers.map((r) => receiverRow(r)),
+      ${body ? "" : lane("rx", "Receivers", receivers.map((r) => receiverRow(r)),
         `<button class="icon add" data-mkrx="${esc(d.ip)}" data-mkname="${esc(d.name)}"
           title="Add an NMOS receiver on this device" aria-label="Add receiver">+</button>`)}
     </div>`;
@@ -659,13 +664,27 @@ function senderRow(s, showSrc) {
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
-    <td class="c-status">${status}${signalIcon(s.signal)}</td>
+    ${showSrc ? `<td class="c-status">${status}${signalIcon(s.signal)}</td>`
+      : `<td class="c-status">${status}</td>
+    <td class="c-level">${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>`}
     <td class="c-ago" data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
       <button class="icon" data-sdp="${s.hash}" title="View SDP">SDP</button>
       <button class="icon" data-del="${s.hash}" title="Remove stream">&#10005;</button>
     </td></tr>`;
 }
+
+// The column titles of a lane; they show on a wide window, where senders and
+// receivers are laid out in the same columns.
+const LANE_COLS = {
+  tx: `<tr class="lane-cols"><td class="name">Sender</td><td class="c-addr">Multicast</td>
+    <td class="c-format">Format · TX channels</td><td class="c-status">NMOS</td>
+    <td class="c-level">Level</td></tr>`,
+  rx: `<tr class="lane-cols"><td class="name">Receiver</td><td class="c-chan">Dante channels</td>
+    <td class="c-source">Source</td><td class="c-patch">Connection</td>
+    <td class="c-flow">Audio · level</td></tr>`,
+};
+const laneTable = (kind, rows) => `<table><tbody>${LANE_COLS[kind]}${rows.join("")}</tbody></table>`;
 
 // inVirtual: shown as a member of a virtual device — say which device it is on
 function receiverRow(r, inVirtual) {
@@ -728,7 +747,8 @@ function receiverRow(r, inVirtual) {
         title="Channel map: which stream channel each module channel takes"
         aria-label="Channel map of ${esc(r.label)}"></button></td>
     <td class="c-patch">${patch}</td>
-    <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
+    <td class="c-flow">${flow}${signalIcon(r.signal)}${virtual ? "" : meter(r.dante_device_ip, "rx",
+      Array.from({ length: r.channels }, (_, i) => r.dante_base_channel + i))}</td>
     <td class="c-cmd">${lastCmd}</td>
     <td class="mono c-source">${source}</td>
     <td class="row-actions">
@@ -893,6 +913,47 @@ function statusCls(s) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+// Level meter: one bar per Dante channel, filled in by pollLevels(). It stays
+// hidden while the device reports no levels.
+function meter(ip, dir, channels) {
+  if (!ip || !channels || !channels.length) return "";
+  return `<span class="meter" data-meter="${esc(ip)}|${dir}|${channels.join(",")}" hidden>${
+    channels.map(() => "<i></i>").join("")}</span>`;
+}
+
+const METER_FLOOR = -60;          // dBFS at the bottom of a bar
+let levels = {};                  // device ip -> {tx: [dBFS | null], rx: [...]}
+
+function applyLevels() {
+  for (const el of document.querySelectorAll(".meter")) {
+    const [ip, dir, list] = el.dataset.meter.split("|");
+    const values = (levels[ip] || {})[dir];
+    el.hidden = !values;
+    if (!values) continue;
+    const text = [];
+    list.split(",").forEach((ch, i) => {
+      const db = values[ch - 1];
+      const bar = el.children[i];
+      const on = db !== null && db !== undefined;
+      bar.style.setProperty("--l", on
+        ? Math.max(6, Math.min(100, (1 - db / METER_FLOOR) * 100)) + "%" : "0%");
+      bar.className = !on ? "" : db > -6 ? "hot" : db > -18 ? "warm" : "";
+      text.push(`ch ${ch}: ${on ? db + " dBFS" : "silent"}`);
+    });
+    el.title = text.join(" · ");
+  }
+}
+
+async function pollLevels() {
+  if (document.hidden || !document.querySelector(".meter")) return;
+  try {
+    levels = await (await fetch("/api/levels")).json();
+  } catch {
+    levels = {};
+  }
+  applyLevels();
+}
 
 // Signal indicator from the device's metering (Dante Controller's speaker
 // icon): green = signal, dim = silence, nothing = device reports no levels.
@@ -1480,6 +1541,9 @@ async function handleAction(e) {
       `Audio on this device is interrupted while it restarts.`)) return;
     await devicePost("/api/devices/reboot", { ip: d.reboot });
     refresh();
+  } else if (d.identify) {
+    await devicePost("/api/devices/identify", { ip: d.identify });
+    // nothing to refresh — the device just flashes its LED
   } else if (d.devrefresh) {
     btn.disabled = true;
     await devicePost("/api/devices/refresh", { ip: d.devrefresh });
@@ -1750,8 +1814,10 @@ $("log-toggle").onclick = () => {
   $("log-arrow").innerHTML = log.hidden ? "&#9662;" : "&#9652;";
 };
 
-refresh();
-setInterval(refresh, 2000);
+// a fresh list has empty meters: fill them from the last levels at once
+refresh().then(applyLevels);
+setInterval(() => refresh().then(applyLevels), 2000);
+setInterval(pollLevels, 500);
 
 // ---------------------------------------------------- description and tags
 

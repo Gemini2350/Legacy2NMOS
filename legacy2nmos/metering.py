@@ -143,7 +143,29 @@ class Metering:
                     self._levels[ip] = (time.time(), parsed[0], parsed[1])
         sock.close()
 
+    def feed_heartbeat(self, ip, data):
+        """A heartbeat that arrived elsewhere — by unicast on the status
+        channel, which is how one from another subnet gets here."""
+        counts = next(((d[2], d[3]) for d in self._get_devices() if d[0] == ip), None)
+        if not counts:
+            return
+        parsed = dante.parse_heartbeat_levels(data, *counts)
+        if parsed:
+            with self._lock:
+                self._levels[ip] = (time.time(), parsed[0], parsed[1])
+
     # -- queries ---------------------------------------------------------
+
+    def decibels(self):
+        """-> {device ip: {"tx": [...], "rx": [...]}} for every device that
+        reported recently: the level of each channel in dBFS (0 = full scale),
+        None for silence."""
+        now = time.time()
+        with self._lock:
+            entries = {ip: e for ip, e in self._levels.items() if now - e[0] <= FRESH}
+        return {ip: {"tx": [dante.level_db(v) for v in tx],
+                     "rx": [dante.level_db(v) for v in rx]}
+                for ip, (_, tx, rx) in entries.items()}
 
     def levels(self, ip):
         """-> (tx_levels, rx_levels) if the device reported recently, else None."""
@@ -164,4 +186,4 @@ class Metering:
             values = [values[c - 1] for c in channels if 1 <= c <= len(values)]
         if not values:
             return None
-        return any(v < dante.LEVEL_SILENCE for v in values)
+        return any(dante.level_db(v) is not None for v in values)

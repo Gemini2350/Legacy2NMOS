@@ -185,6 +185,10 @@ Ausgeschlossen, mehrfach belegt:
 - Audinate: SMPTE/Nicht-Null-Domäne ist DDM-only, AES67 fest 0 (§3).
 - `netaudio` (die Referenz für das ConMon-Clock-Format) hat **keinen** Domain-Setter;
   kein Domänen-Feld im `0x073a`-Record bekannt.
+- **Gegenbestätigt aus Audinates eigener Library** (`libedapi.so` im Q-SYS-Core, §14):
+  die vollständige `conmon_audinate_clocking_control_*`-API hat **keinen**
+  `set_v2_domain_number`-Setter — die V2-Domäne ist dort nur im *Status* lesbar. Die
+  einzige Domänen-Schreibfunktion ist DDP-gewrappt (`ddp_domain_write_conmon_set_domain_payload`).
 - Firmware-Beleg: Gerät revertet beim Unenroll selbst auf 0 (§7) → kein persistenter
   Nicht-Null-Domänen-Pfad außerhalb des Managed-Modus.
 - Es wurden **keine** riskanten Test-Writes gesendet (blinder Write ohne existierendes
@@ -242,3 +246,124 @@ also ist Weg A grundsätzlich baubar — aber aufwändig und mit dem ARC-Konflik
 Klartext-Logs, Keys und das Lese-Skript liegen im Session-Scratchpad
 (`.../scratchpad/FINDINGS.md`, `*.log`, `read_domain.py`). Flüchtig — bei Bedarf vor
 einem Reboot/Cleanup sichern. Schlüsselmaterial bleibt dort und kommt nicht ins Repo.
+
+## 14. Gegenprobe & Command-Vokabular aus der Q-SYS-Core-Firmware (2026-12-31)
+
+Zweite, **unabhängige** Quelle für dasselbe Protokoll: der Q-SYS-Core enthält
+Audinates eigene Dante-Library. Kein Schlüsselmaterial — nur **öffentliche
+Symbolnamen** (stehen in jedem Dante-Produkt), daher committbar.
+
+### 14.1 Herkunft / Extraktionskette
+`Q-SYS Designer Installer 10.5.2.exe` (InstallAware, 7-Zip-24.09-SFX, 7z ab Offset
+`0x0A8E10`) → `OFFLINE/.../coreos.squash` (squashfs v4, xz) → `rootfs.img` (squashfs v4,
+xz, Core-Linux) → relevante Artefakte:
+
+| Datei | Was |
+|---|---|
+| `/usr/lib/libedapi.so` | Audinate **Embedded Dante API** (DAPI/ConMon/ARCP/DDP) — Symbolnamen in `.dynstr` |
+| `/usr/bin/conmon_server` | ConMon-Daemon des Core (stripped) |
+| `/usr/lib/libqsys-softdante.so` | QSCs **Software-Dante-Stack** (eigene PTP-Engine, §14.6) |
+| `/usr/qsc/bin/dante_routing_test` | CLI über DAPI: `s <ch> "<name>@<dev>"`=subscribe, `t`=TX-Liste |
+| `/usr/qsc/bin/dante_routing_cli` | Bash-Wrapper für Batch-Subscribe/Clear |
+| `/etc/clock_config/*.json` | Core-eigene Clock-/PTP-Config (§14.5) |
+
+`periph_fw.squash` → `firmwarefs.img` (1 GB) = Peripherie-Firmwares, noch nicht ausgepackt.
+
+### 14.2 Bestätigung des PTP-Verdikts (unabhängig)
+Die vollständige `conmon_audinate_clocking_control_*`-API (Setter): `subdomain`,
+`subdomain_name` (**PTPv1**-Subdomain!), `preferred`, `source`, `slave_only_enabled`,
+`unicast_delay_requests`, `multicast_ports_enabled`, `port_id_enabled`,
+`version_specific_(ports_enabled|unicast_delay_requests)`, `transport_layer_ports_enabled`.
+→ **Kein `set_v2_domain_number`.** Die PTP-V2-Domäne gibt es nur im *Status*
+(`conmon_audinate_clocking_status_get_v2_domain_number`). Das bestätigt §9 aus einer
+zweiten, autoritativen Quelle: unmanaged ConMon kann die V2-Domäne **nicht** setzen.
+
+Die **einzige** Domänen-Schreibfunktion ist DDP-gewrappt und deckt sich 1:1 mit dem
+`2006`-Push (§6):
+- `ddp_domain_write_conmon_set_domain_payload` (baut) /
+  `ddp_domain_read_conmon_set_domain_payload_request` (parst)
+- `conmon_client_set_domain`, `dr_devices_set_domain`, `dapi_component_set_domain`
+- `dapi_remote_component::set_domain_policy(uint)`, `::set_domain_info(dapi_core_domain_info*)`
+- Clock-spezifischer Alternativpfad (ebenfalls DDP, Feld-Layout unbekannt/stripped):
+  `ddp_add_clock_v2_config_request` / `ddp_clock_v2_config_write_payload` /
+  `ddp_read_clock_v2_query_response`, `ddp_read_ddm_device_clock_config_request`.
+
+Für Weg A (§10) sind das die konkreten Funktionen, die man nachbauen müsste.
+
+### 14.3 DDP ist ein Envelope um ARCP/CMCP/ConMon
+Belegt durch die `ddp_domain_read/write_*`-Paare: DDP tunnelt die Legacy-Protokolle:
+- **ARCP:** `ddp_domain_{read,write}_arcp_*` (Routing-Control)
+- **CMCP:** `ddp_domain_{read,write}_cmcp_*`
+- **ConMon:** `ddp_domain_{read,write}_conmon_*` (monitoring, control, subscribe, register,
+  addressed/aggregated monitoring, **set_domain**)
+- DDP-Paketaufbau mit Routing-Header-Extensions (`ddp_packet_header_extension_routing_*`:
+  address/dante_id/ddp_address/index/name), `ddp_opcode_to_string`, Status/Servo/Port-Enums.
+
+Das erklärt den verschlüsselten 8000er-Traffic: ConMon/ARC-Nachrichten, in DDP verpackt.
+
+### 14.4 Command-Inventar (nicht nur PTP) — direkt für `dante.py` relevant
+
+**ConMon-Message-Familien** (je `_control` = schreiben, `_status` = lesen, `init_*` =
+Template-Allocate):
+`aes67`, `srate` + `srate_pullup` (Sample-Rate/Pullup), `metering`, `interface`, `enc`
+(Encoding), `igmp_version`, `clocking`, `gpio`, `serial_port`, `switch_vlan`, `identify`,
+`led`, `master`, `port`, `access` + `init_access`, `config`, `clear_config`,
+`ptp_logging`, `codec` (+ create/iterate), `upgrade`, `video`, `haremote`
+(serielle Bridge/HA), `ifstats`, `argo_addresses`, `edk_board`, `manf_versions`,
+`routing_ready`.
+
+**ARCP (ARC-Routing-Opcodes), zwei Varianten** — das Protokoll aus `dante.py`:
+- `arcp_280_*` = Proto **0x2809 (AES67)** — das, was Legacy2NMOS spricht.
+- `arcp_204_*` = ältere Variante (**0x2804**).
+- Ops u.a.: `rx_sub_req_alloc(_str)`, `rx_subscription_{channel,host,id}`,
+  `rx_channel_set_connections`, `rx_channel_connection_status(_for_intf)`,
+  `rx_bundle_{addr,set_addr,chan_map}`, `tx_channel_{id,label,format,flags}`,
+  `tx_bundle_{addr,set_addr}`, `rx_relabel_alloc`, `aes67_flow_info_{read,write}`,
+  `280_rx_bundle_aes67` / `set_flow_class(_aes67)`, `channel_format_avail_*`.
+  → Entspricht den reverse-engineerten `0x3201` (Channel-Map) / `0x3410` (Flow-Bind) /
+  `0x3000` (Subscription-Status) in `dante.py`; Namen geben Feld-Bedeutungen her.
+
+**DDP-Geräteebene (DDM→Device), `ddp_{add,read}_device_*`:** `aes67`, `dante_domain`
+(Domänen-Mitgliedschaft), `erase`, `gpio`, `identify`, `lock/unlock` (+ `internal_lock`,
+`lock_nonce`, `setlock`), `reboot`, `security`, `switch_led`, `switch_redundancy`,
+`switch_status`, `uart_config`, `vlan_config`, `upgrade` (tftp/xmodem), `manufacturer`,
+`meter_config`, `proxy_update`, `general`.
+
+**DDP-Routing:** `manual_{rx,tx}_flow_config`, `multicast_tx_flow_config`, `flow_delete`,
+`rx_sub_set`, `rx_unsub_chan`, `rx/tx_chan_label_set`, `rx/tx_chan_custom_encoding`,
+`rx/tx_{chan,flow}_state`, `performance_config`, `ready_state`.
+
+**DDP-Audio:** `rtp_config`/`rtp_query`, `chan_mute` (rx/tx Bitmasks), `sample_rate_config`,
+`signal_presence_(config|data)`, `interface`, `encoding_config`, `basic`.
+
+**DDP-Clock:** `clock_basic`/`basic2`/`basic_legacy`, `clock_config` (+ `clock_port_params`),
+`clock_v2_config`/`clock_v2_query`, `clock_pullup`, `clock_monitoring`.
+
+**DDP-mDNS:** `mdns_config`, `mdns_register_service`, `mdns_deregister_service`,
+`mdns_query`. **DDP-Enroll:** `dsap_device_enrol_(request|status)`, `dsap_device_basic`.
+
+### 14.5 Core-eigene Clock-Config (lesbare JSONs)
+Nicht die Leaf-Geräte, sondern der **Core selbst** (in Q-SYS Designer einstellbar):
+- `ptp-cfg.json`: `ptp_domain: 0`, `mode: "bmca"`, `ptp_priority1: 254`,
+  `ptp_priority2: 100`, `ptp_backup_priority2: 101`, `announce_interval: 1`,
+  `announce_receipt_timeout: 3`, `sync_interval: 0`, Interfaces `LAN A`/`LAN B`.
+- `sw-dante-cfg.json`: `dante_receive_latency: "2ms"`, `dante_interface: "LAN A"`.
+- `qos-cfg.json`: `ptpv2_dscp_value: 46`, `audio_dscp_value: 34`, `video_dscp_value: 26`.
+- `ext-clk-cfg.json`: `sample_rate: "48 kHz"`, `clock_source: "Internal"`, Word Clock.
+
+Zeigt: ein ST-2110-tauglicher Grandmaster (`ptp_domain` frei, `bmca`, DSCP 46) ist auf
+der Core-Seite Standard — die Beschränkung liegt allein bei den **Leaf-Dante-Modulen**.
+
+### 14.6 QSC Software-Dante (`libqsys-softdante.so`)
+Eigene PTP-Engine mit `clk::ptp_t`, `ptpc::clock_t::domain_t`, `wayland::ptp_domain_t`
+und protobuf-artigem `ptpipc` (PtpConfig/ServoControl/BmcState/TimeProperties). Das ist
+QSCs *interne* Software-Clock des Core, nicht die ConMon-Wire-Ebene zu Fremdgeräten —
+für das Legacy2NMOS-Ziel (fremde Dante-Module steuern) weniger direkt verwertbar,
+aber die beste Referenz, falls man je den Core selbst als PTP-Grandmaster modelliert.
+
+### 14.7 Werkzeuge (Reproduktion)
+Entpacken ohne 7z/unsquashfs: 7z-Offset via Signatur-Scan carven, dann `bsdtar`
+(libarchive ≥3.7, kann das InstallAware-7z inkl. BCJ2) für die `.squash`-Dateien,
+dann `PySquashfsImage` (pure Python, xz via stdlib) für die verschachtelten squashfs.
+Symbol-Inventar per `strings` auf `libedapi.so`/`libqsys-softdante.so`. Alles read-only;
+die Firmware-Artefakte sind untrusted und bleiben im isolierten Scratchpad-Verzeichnis.

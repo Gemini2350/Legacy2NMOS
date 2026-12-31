@@ -123,6 +123,20 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   `urn:x-nmos:tag:grouphint/v1.0` = `<Name des virtuellen Devices>:<Receiver-Name>:node`.
 - Mit keinem Controller geprüft.
 
+## Identify, Pegel, PTPv1 (Stand 2026-12-31)
+
+- Identify (`dante.build_identify`, Settings-Port 8700, Record `073e 0063 00000064`):
+  byte-genau gegen `Ident.pcapng` (Dante Controller, zwei Genelec). Kein ACK, das
+  Gerät blinkt einige Sekunden. Route `POST /api/devices/identify`.
+- Pegel: `GET /api/levels` → `Metering.decibels()` (dBFS je TX-/RX-Kanal, None = Stille;
+  Pegelbyte = dB unter Vollaussteuerung, 0xfd und 0xfe = Stille). Quellen: Metering-
+  Subscription (Neutrik), Heartbeat-Multicast und der Heartbeat per Unicast über den
+  Statuskanal (`StatusChannel.on_heartbeat`) — damit auch über Subnetze. Die UI fragt
+  alle 500 ms; Geräte liefern Heartbeats etwa einmal je Sekunde.
+- PTPv1 abschalten (Menü und globale Einstellung) hängt an „PTPv2 ist an"
+  (`clock_ptpv2` weder leer noch "off"), nicht am AES67-Modus. Einschalten geht immer.
+- LIVE UNVERIFIZIERT: Pegel über den Statuskanal und 0xfd als Stille.
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port
