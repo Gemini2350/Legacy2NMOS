@@ -1161,15 +1161,34 @@ def build_identify(mac: bytes | None = None, seq: int = 0) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Analog level of an AVIO adapter (settings port 8700, record 0727 1001 for an
-# input, 0727 1002 for an output). Taken from the netaudio project (the bytes
-# its command builder gives), NOT from a capture of ours. LIVE UNVERIFIED; how
-# the level a device has is read is not known.
+# Analog level of an AVIO adapter. From Pegelpgel.pcapng (Dante Controller and
+# an AVIO-DAO1, one output, 2026-12-31):
+#
+#   set (to the device, UDP 8700), message 0x100a:
+#     ffff 0034 <seq> cdfa <controller MAC> 0000 "Audinate" 073e 100a
+#     0000 0000 0001 0001 000c 0010 02 01 0000 0000 0001 <level u32>
+#   the device then announces (224.0.0.231:8702, and by unicast on the status
+#   channel), message 0x100b, about a second later:
+#     ffff 0034 <seq> 0000 <device id 8> "Audinate" 0738 100b
+#     0000 0000 0000 0001 0008 0010 02 01 0001 0004 0018 <level u32>
+#
+#   level 1..5 = the entries of Dante Controller's list, 1 = +18 dBu,
+#   2 = +4 dBu (both confirmed by the operator), then 0 dBu, 0 dBV, -10 dBV.
+#   "02" is taken as "output" (netaudio has 01 for an input adapter) and the
+#   0001 before the level as the channel — the capture has one output only, so
+#   an input adapter and a second channel are UNVERIFIED. "cdfa" before the
+#   MAC is sent as captured; what it means is not known.
+#   netaudio's bytes for this command are shifted by one byte in the record
+#   and the AVIO-DAO1 ignored them.
+#
+# How the level is asked for is not in the capture: it is known once the
+# device announced it (after a change, by whoever made it).
 # ---------------------------------------------------------------------------
 AVIO_LEVELS = {
     "in": {1: "+24 dBu", 2: "+4 dBu", 3: "0 dBu", 4: "0 dBV", 5: "-10 dBV"},
     "out": {1: "+18 dBu", 2: "+4 dBu", 3: "0 dBu", 4: "0 dBV", 5: "-10 dBV"},
 }
+AVIO_LEVEL = {}       # device ip -> {channel: level} as the device announced it
 
 
 def build_avio_level(direction: str, channel: int, level: int,
@@ -1183,12 +1202,35 @@ def build_avio_level(direction: str, channel: int, level: int,
     if not 1 <= channel <= 255:
         raise ValueError("channel must be 1..255")
     mac = mac or host_mac()
-    kind = 1 if direction == "in" else 2
-    record = (b"\x07\x27\x10" + bytes([kind]) + bytes.fromhex("0a0000000000010001000c0010")
-              + bytes([kind]) + b"\x00" * 5 + bytes([channel]) + b"\x00" * 3 + bytes([level]))
-    body = b"\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC + record
+    record = (bytes.fromhex("073e100a00000000000100010" "00c0010")
+              + bytes([1 if direction == "in" else 2, 1]) + b"\x00" * 4
+              + channel.to_bytes(2, "big") + level.to_bytes(4, "big"))
+    body = b"\xcd\xfa" + mac + b"\x00\x00" + _SETTINGS_MAGIC + record
     return (b"\xff\xff" + (6 + len(body)).to_bytes(2, "big")
             + (seq & 0xFFFF).to_bytes(2, "big") + body)
+
+
+def parse_avio_level(data: bytes):
+    """-> (direction, channel, level) from a device's 0x100b announcement,
+    None for anything else. The channel is taken from the same place as in the
+    set command's answer — unverified beyond channel 1."""
+    if (len(data) < 52 or data[:2] != b"\xff\xff" or data[16:24] != _SETTINGS_MAGIC
+            or data[26:28] != b"\x10\x0b"):
+        return None
+    direction = {1: "in", 2: "out"}.get(data[40])
+    level = int.from_bytes(data[48:52], "big")
+    if direction is None or level not in AVIO_LEVELS[direction]:
+        return None
+    return direction, int.from_bytes(data[42:44], "big") or 1, level
+
+
+def note_avio_level(source_ip: str, data: bytes) -> bool:
+    """Feed a status packet; True when it announced an analog level."""
+    got = parse_avio_level(data)
+    if got is None:
+        return False
+    AVIO_LEVEL.setdefault(source_ip, {})[got[1]] = got[2]
+    return True
 
 
 def avio_direction(product: str) -> str:

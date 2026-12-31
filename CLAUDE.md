@@ -152,11 +152,15 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 - OFFEN: Lesen der Werte und der Verbindungsaufbau fehlen in beiden Captures (die
   Verbindung war jeweils schon offen): das GUI zeigt, was das Gateway zuletzt gesetzt
   hat; `set_value` öffnet je Befehl eine Verbindung.
-- AVIO-Analogpegel (`dante.build_avio_level`, Settings-Port 8700, Record `0727 1001`
-  Eingang / `0727 1002` Ausgang): fünf feste Stufen je Kanal, Bytes aus netaudio, KEIN
-  eigener Capture. Erkannt am Produktnamen (`AVIO-DAI…` Eingang, `AVIO-DAO…` Ausgang,
-  `dante.avio_direction`). Dialog „Analog level…", Route `POST /api/devices/level`,
-  gemerkt in `config["avio_levels"]`. Kein ACK, kein Lesen.
+- AVIO-Analogpegel (`dante.build_avio_level`, Settings-Port 8700, Meldung `0x100a`): fünf
+  feste Stufen je Kanal, byte-genau gegen `Pegelpgel.pcapng` (Dante Controller, AVIO-DAO1).
+  Das Gerät meldet seinen Pegel nach jeder Änderung als `0x100b` auf dem Statuskanal
+  (`dante.note_avio_level`) — so sieht das GUI auch Änderungen aus dem Dante Controller.
+  Eine Abfrage ist nicht bekannt: vor der ersten Meldung ist der Pegel unbekannt.
+  Erkannt am Produktnamen (`AVIO-DAI…` Eingang, `AVIO-DAO…` Ausgang). Eingangs-Adapter
+  und Kanal 2 sind UNVERIFIZIERT (Capture hat nur einen Ausgang). netaudios Bytes für
+  diesen Befehl sind um ein Byte verschoben und wurden vom Gerät ignoriert.
+  Dialog „Analog level…", Route `POST /api/devices/level`.
 - LIVE UNVERIFIZIERT.
 
 ## Steuer-Port (ARC)

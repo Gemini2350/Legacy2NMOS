@@ -1063,7 +1063,7 @@ function openLevel(ip, keepError) {
     const ch = i + 1, was = a.set[ch];
     return `<label class="level-row">${word} ${ch}
       <select data-ch="${ch}" aria-label="Analog level of ${word.toLowerCase()} ${ch}">
-        ${was ? "" : `<option value="" selected>not set by the gateway</option>`}
+        ${was ? "" : `<option value="" selected>not known yet</option>`}
         ${Object.entries(a.options).map(([k, text]) =>
           `<option value="${k}" ${String(was) === k ? "selected" : ""}>${esc(text)}</option>`).join("")}
       </select></label>`;
@@ -1079,6 +1079,8 @@ $("level-channels").addEventListener("change", async (e) => {
   });
   const res = await r.json().catch(() => ({}));
   $("level-error").textContent = r.ok ? "" : (res.message || "Request failed.");
+  // the device announces the level it took about a second later
+  await new Promise((done) => setTimeout(done, 1500));
   await refresh();
   openLevel(levelIp, true);
 });
