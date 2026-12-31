@@ -736,12 +736,35 @@ def test_set_device_latency(engine, monkeypatch):
                aes67_latency_min_us=1000, aes67_latency_max_us=10979)
     engine.receivers.devices = [avio, dev("192.168.5.9", "Off", reachable=False)]
     ok, msg = engine.set_device_latency(avio.ip, 3000)
-    assert ok and msg.startswith("3 ms") and "connected from now on" in msg
+    assert ok and msg == "3 ms — nothing to connect again"
     # above the limit: the device keeps its value, and that is reported as a failure
     ok, msg = engine.set_device_latency(avio.ip, 20000)
     assert not ok
     assert msg == "the device did not take 20 ms — it takes 1 to 10.979 ms. It stays at 3 ms."
     assert sent == [(avio.ip, 3_000_000), (avio.ip, 20_000_000)]
+    # a running receiver is connected again, without the latency it was staged with
+    from legacy2nmos import receivers as receivers_mod
+    rx = engine.receivers.add("Left", avio.ip, 1, 2)
+    idle = engine.receivers.add("Idle", avio.ip, 1, 2)
+    state = engine.receivers.state[rx.nmos_id]
+    state["summary"]["active"] = True
+    state["active"] = {"master_enable": True, "sender_id": "s1", "transport_params": [
+        {"multicast_ip": "239.69.1.1", "destination_port": 5004,
+         receivers_mod.LINK_OFFSET: 2000}]}
+    did = []
+    monkeypatch.setattr(engine.receivers, "_deactivate", lambda r: did.append(("off", r.label)))
+    monkeypatch.setattr(engine.receivers, "_activate", lambda r, st: did.append(
+        ("on", r.label, receivers_mod.LINK_OFFSET in st["transport_params"][0])))
+    monkeypatch.setattr(engine, "_on_receiver_status", lambda nmos_id: did.append(("status", nmos_id)))
+    ok, msg = engine.set_device_latency(avio.ip, 4000)
+    assert ok and msg == "4 ms — 1 running receiver connected again"
+    assert did == [("off", "Left"), ("on", "Left", False), ("status", rx.nmos_id)]
+    assert receivers_mod.LINK_OFFSET in state["active"]["transport_params"][0]   # only a copy changed
+    # the value the device has already: nothing is connected again
+    del did[:]
+    avio.aes67_latency_us = 4000
+    ok, msg = engine.set_device_latency(avio.ip, 4000)
+    assert ok and did == []
     # no confirmation, nonsense values, unknown or silent device: nothing claimed
     monkeypatch.setattr(dante, "set_aes67_latency", lambda ip, ns, **k: None)
     assert engine.set_device_latency(avio.ip, 3000) == \
@@ -749,7 +772,7 @@ def test_set_device_latency(engine, monkeypatch):
     assert not engine.set_device_latency(avio.ip, 0)[0]
     assert not engine.set_device_latency("192.168.5.9", 3000)[0]
     assert not engine.set_device_latency("10.9.9.9", 3000)[0]
-    assert len(sent) == 2
+    assert len(sent) == 4
 
 
 def lat(ip, name, us=2000, **kw):

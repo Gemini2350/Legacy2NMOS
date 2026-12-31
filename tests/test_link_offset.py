@@ -220,3 +220,22 @@ def test_manual_latency_clears_a_staged_link_offset(setup):
     device.order.clear()
     take(rm, rid, sdp_for("239.69.1.1"))           # take without a link offset
     assert ("latency", 3_000_000) not in device.order   # old staged value not re-applied
+
+
+def test_a_new_latency_connects_only_that_running_receiver_again(setup, monkeypatch):
+    rm, rid, device = setup
+    other = rm.add("Other", "10.0.0.5", 3, 2).nmos_id
+    cleared = []
+    monkeypatch.setattr(dante, "clear_subscription",
+                        lambda ip, ch: cleared.append(ch) or True)
+    connect(rm, rid)
+    connect(rm, other)
+    assert cleared == []                       # first connections: nothing to take down
+    # a controller takes a new latency on the first receiver only
+    connect(rm, rid, **{LINK_OFFSET: 4000})
+    assert device.ns == 4_000_000
+    assert cleared == [1, 2]                   # its two channels, not those of the other
+    assert rm.state[rid]["summary"]["active"] and rm.state[other]["summary"]["active"]
+    # the same latency again: the stream is left running
+    connect(rm, rid, **{LINK_OFFSET: 4000})
+    assert cleared == [1, 2]

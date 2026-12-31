@@ -323,6 +323,28 @@ class ReceiverManager:
                 for leg in self.state[nmos_id]["staged"].get("transport_params") or []:
                     leg.pop(LINK_OFFSET, None)
 
+    def reconnect_device(self, device_ip):
+        """Connect every running receiver on this device again: unsubscribe,
+        then subscribe as before. A running stream keeps the latency it was
+        connected with, so this is what makes a new latency heard. Returns the
+        names of the receivers connected again."""
+        with self.lock:
+            running = [(rx, copy.deepcopy(self.state[nmos_id]["active"]))
+                       for nmos_id, rx in self.receivers.items()
+                       if rx.dante_device_ip == device_ip and not rx.members
+                       and self.state[nmos_id]["summary"].get("active")]
+        done = []
+        for rx, active in running:
+            for leg in active.get("transport_params") or []:
+                leg.pop(LINK_OFFSET, None)        # the device has the new one already
+            try:
+                self._deactivate(rx)
+                self._activate(rx, active)
+                done.append(rx.label)
+            except Exception as e:  # noqa: BLE001 — the others are still tried
+                self.log(f"Receiver {rx.label}: connecting again failed: {e}")
+        return done
+
     def _check_link_offset(self, rx, legs):
         """Refuse a staged link offset the device cannot be given (-> 400)."""
         if rx.members:
@@ -538,6 +560,12 @@ class ReceiverManager:
         # The latency has to be in the device BEFORE the stream is connected:
         # a running stream keeps the one it was connected with.
         latency_step, running_us = self._sync_link_offset(rx, st)
+        with self.lock:
+            was_running = bool(self.state[rx.nmos_id]["summary"].get("active"))
+        if was_running and latency_step and latency_step.get("changed"):
+            # this receiver is connected and its latency was just changed: it
+            # is unsubscribed first, or the stream keeps running with the old one
+            self._deactivate(rx)
         steps = translate(rx, sdp, send=True)
         if latency_step:
             steps.insert(0, latency_step)
@@ -593,7 +621,7 @@ class ReceiverManager:
                  + ("set" if ok else "NOT taken by the device"
                     + (f", it stays at {got / 1e6:g} ms" if got else "")))
         in_force = got if got else current_ns
-        return ({"step": f"set {text}", "hex": pkt.hex(), "ack": ok},
+        return ({"step": f"set {text}", "hex": pkt.hex(), "ack": ok, "changed": ok},
                 round(in_force / 1000) if in_force else None)
 
     def _sync_prefix(self, rx, multicast_ip):

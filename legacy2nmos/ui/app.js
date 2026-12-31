@@ -506,7 +506,7 @@ function deviceRow(e, open) {
   row.className = "dev" + (open ? " open" : "");
   const rate = d.sample_rate ? (d.sample_rate / 1000) + " kHz" : "";
   const latency = d.aes67_enabled && d.aes67_latency_us
-    ? `<span class="mono" title="AES67 receive latency of this device. Applies to streams connected from now on; a running one keeps its.">${fmtMs(d.aes67_latency_us)} ms</span>
+    ? `<span class="mono" title="AES67 receive latency of this device. Changing it connects the running receivers of the device again.">${fmtMs(d.aes67_latency_us)} ms</span>
        <button class="pencil" data-latency="${esc(d.ip)}" data-devname="${esc(d.name)}"
          data-latval="${d.aes67_latency_us}" data-latmin="${d.aes67_latency_min_us || 0}"
          data-latmax="${d.aes67_latency_max_us || 0}"
@@ -1572,8 +1572,8 @@ async function handleAction(e) {
     const min = Number(d.latmin), max = Number(d.latmax);
     const range = min && max ? ` (${fmtMs(min)}–${fmtMs(max)} ms)` : "";
     const val = prompt(`AES67 receive latency for ${d.devname || d.latency} in ms${range}\n` +
-      `Writes to the device immediately. Applies to streams connected from now on — ` +
-      `a running stream keeps its latency until it is connected again.`,
+      `Writes to the device immediately. Receivers that are connected on this ` +
+      `device are connected again (a short dropout), so the new latency applies.`,
       fmtMs(Number(d.latval)));
     if (val === null) return;
     const ms = parseFloat(val.replace(",", "."));
