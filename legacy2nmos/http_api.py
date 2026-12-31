@@ -193,8 +193,11 @@ def post(h, engine, config, path):
                                200 if ok else 400)
         if path == "/api/devices/level":
             body = json.loads(h.read_body() or b"{}")
-            ok, msg = engine.set_avio_level((body.get("ip") or "").strip(),
-                                            body.get("channel"), body.get("level"))
+            ip = (body.get("ip") or "").strip()
+            if body.get("level") is None:           # no level: read it from the device
+                ok, msg = engine.ask_avio_level(ip)
+            else:
+                ok, msg = engine.set_avio_level(ip, body.get("channel"), body.get("level"))
             return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path == "/api/devices/preamp":
             body = json.loads(h.read_body() or b"{}")

@@ -96,6 +96,20 @@ def test_avio_announces_its_level():
     assert dante.note_avio_level("10.9.9.9", said) and dante.AVIO_LEVEL.pop("10.9.9.9") == {1: 2}
 
 
+def test_avio_level_query_as_dante_controller_sends_it(monkeypatch):
+    # DVS.pcapng: Dante Controller asks the AVIO-DAO1, which answers with 0x100b
+    asked = H("ffff0028000b0b9a3c18a009980b0000417564696e617465073e100a000000000000000000000000")
+    assert dante.build_avio_level_query(H("3c18a009980b"), 0x000b, H("0b9a")) == asked
+    said = H("ffff0034000100000000000000000000417564696e6174650738100b00000000"
+             "0000000100080010020100010004001800000001")
+    assert dante.parse_avio_level(said) == ("out", 1, 1)
+    sent = []
+    monkeypatch.setattr(dante, "send_settings", lambda ip, pkt, **k: sent.append((ip, pkt[24:28])))
+    monkeypatch.setattr(dante, "host_mac", lambda *a: H("3c18a009980b"))
+    dante.ask_avio_level("10.9.9.9")
+    assert sent == [("10.9.9.9", H("073e100a"))]
+
+
 def test_neutrik_address():
     assert neutrik.parse_address("192.168.97.119:49280") == ("192.168.97.119", 49280)
     assert neutrik.parse_address(" na2-preamp.simplexity.lab ") == ("na2-preamp.simplexity.lab", 49280)

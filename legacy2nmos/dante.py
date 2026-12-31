@@ -1210,6 +1210,19 @@ def build_avio_level(direction: str, channel: int, level: int,
             + (seq & 0xFFFF).to_bytes(2, "big") + body)
 
 
+def build_avio_level_query(mac: bytes | None = None, seq: int = 0,
+                           session: bytes = b"\xcd\xfa") -> bytes:
+    """Ask an AVIO adapter for its analog level: message 0x100a with an empty
+    body. The device answers with the same 0x100b it sends after a change.
+    From DVS.pcapng (Dante Controller and an AVIO-DAO1, 2027-01-01):
+      ffff 0028 <seq> 0b9a <controller MAC> 0000 "Audinate" 073e 100a + 12 x 00
+    The two bytes in front of the MAC differ from capture to capture."""
+    mac = mac or host_mac()
+    body = session + mac + b"\x00\x00" + _SETTINGS_MAGIC + bytes.fromhex("073e100a") + bytes(12)
+    return (b"\xff\xff" + (6 + len(body)).to_bytes(2, "big")
+            + (seq & 0xFFFF).to_bytes(2, "big") + body)
+
+
 def parse_avio_level(data: bytes):
     """-> (direction, channel, level) from a device's 0x100b announcement,
     None for anything else. The channel is taken from the same place as in the
@@ -1247,6 +1260,14 @@ def set_avio_level(device_ip: str, direction: str, channel: int, level: int):
     seq = int.from_bytes(os.urandom(2), "big")
     send_settings(device_ip, build_avio_level(direction, channel, level,
                                               host_mac(device_ip), seq))
+
+
+def ask_avio_level(device_ip: str):
+    """Ask an AVIO adapter for its analog level; the answer comes as a status
+    message (note_avio_level)."""
+    import os
+    seq = int.from_bytes(os.urandom(2), "big")
+    send_settings(device_ip, build_avio_level_query(host_mac(device_ip), seq), repeats=1)
 
 
 def identify(device_ip: str, repeats: int = 4) -> bool:
