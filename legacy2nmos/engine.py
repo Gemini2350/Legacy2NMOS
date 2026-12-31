@@ -133,6 +133,7 @@ class Engine:
                      for d in self.receivers.devices if d.reachable],
             self._log)
         self.receivers = ReceiverManager(config, self._log)
+        self.receivers.sender_devices = self._sender_device_ips
         from .status import StatusChannel
         self.status = StatusChannel(
             lambda: [(d.ip, d.name) for d in self.receivers.devices if d.reachable],
@@ -1100,6 +1101,17 @@ class Engine:
                 self._log(f"Dante device {ip} answers again — back in the registry")
         if (back or moved) and self._node_registered:
             self._sync_receivers()
+
+    def _sender_device_ips(self):
+        """Addresses of the Dante devices that have a sender here: the flows
+        seen in this run, and the ones made or mapped here before (their
+        channels are kept in the configuration, so they are known after a
+        restart). The scan asks them also when they do not announce themselves."""
+        with self.lock:
+            ips = {s["src_ip"] for s in self.streams.values()
+                   if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
+            ips |= {key.split("|")[0] for key in self.config["flow_channels"]}
+        return ips
 
     def _replaced_devices(self, ips):
         """Of these addresses, the ones where a device with another MAC than

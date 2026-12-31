@@ -352,3 +352,25 @@ def test_a_device_that_is_not_in_the_scan_keeps_its_name_in_the_registry(tmp_pat
                                   "device_names": {"192.168.5.5": "Genelec-R"}}))
     assert e._build_dante_device("d-1", "192.168.5.5")["label"] == "Genelec-R"
     assert e._build_dante_device("d-2", "192.168.5.9")["label"] == "192.168.5.9"   # never seen
+
+
+def test_a_device_with_only_senders_is_asked_without_an_announcement(tmp_path, monkeypatch):
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+    # a flow made here before the restart, and one seen in this run
+    e = Engine(config_mod.Config({"auto_registrar": False,
+                                  "flow_channels": {"192.168.5.8|239.69.5.8:5004": [1, 2]}}))
+    e.streams["h"] = {"hash": "h", "origin": "dante", "src_ip": "192.168.5.9"}
+    e.streams["sap"] = {"hash": "sap", "origin": "sap", "src_ip": "192.168.5.77"}
+    assert e._sender_device_ips() == {"192.168.5.8", "192.168.5.9"}
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    asked = []
+    monkeypatch.setattr(dante_devices, "query_announced_device",
+                        lambda ip: asked.append(ip) or _dev(ip, "Dev " + ip[-1], via_dns=True))
+    e.receivers.refresh_devices()
+    assert sorted(asked) == ["192.168.5.8", "192.168.5.9"]
+    assert sorted(d.ip for d in e.receivers.devices) == ["192.168.5.8", "192.168.5.9"]
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
