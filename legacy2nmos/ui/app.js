@@ -525,7 +525,7 @@ function deviceRow(e, open) {
   // without AES67 mode there is nothing to list: one line says so
   const body = !d.aes67_enabled && !senders.length && !receivers.length
     ? `<div class="lane-empty">Senders and receivers need AES67 mode${
-        d.aes67_supported === false ? ", which this device does not have." : " — switch it on with Enable AES67."}</div>`
+        d.aes67_supported === false ? ", which this device does not have. It is only listed." : " — switch it on with Enable AES67."}</div>`
     : null;
 
   // PTPv1 can be switched off while PTPv2 is on — then PTPv2 still carries the
@@ -553,8 +553,11 @@ function deviceRow(e, open) {
 
   const dotTip = { ok: "reachable, clock locked", warn: "clock not locked yet", err: "clock unlocked" }[e.level];
   const rxTip = e.noAudio ? `${e.noAudio} connected receiver${e.noAudio === 1 ? "" : "s"} without audio` : "";
+  // a device without an AES67 mode (Dante Virtual Soundcard, for one) is only
+  // listed: the gateway cannot make senders or receivers on it
+  const noAes67 = !d.aes67_enabled && d.aes67_supported === false;
   row.innerHTML = `
-    <div class="dev-line" role="row">
+    <div class="dev-line${noAes67 ? " no-aes67" : ""}" role="row">
       <span class="c0">${expander(d.ip, open, d.name)}<span class="dot ${e.level}" title="${dotTip}"></span>
         <span class="dev-name" title="${esc(d.name)}">${esc(d.name) || "&lt;unnamed&gt;"}</span>
         <button class="pencil" data-devrename="${esc(d.ip)}" data-devname="${esc(d.name)}"
@@ -567,7 +570,7 @@ function deviceRow(e, open) {
         esc(e.type)}<span class="sub">${rate}${tagChips(d)}</span></span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
-          : d.aes67_supported === false ? badge("idle", "no AES67")
+          : d.aes67_supported === false ? `<span title="This device has no AES67 mode (a Dante Virtual Soundcard, for example). Legacy2NMOS cannot create senders or receivers on it; it is only listed.">${badge("idle", "AES67 not possible")}</span>`
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
       <span class="c4" title="${esc(clockInfo(d))}">${clockBadges(d)}</span>
