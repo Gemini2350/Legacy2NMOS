@@ -189,7 +189,7 @@ button.filter.on .count { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .dev-line {
   display: grid;
   grid-template-columns:
-    minmax(170px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
+    minmax(210px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
     52px 52px 84px 190px;
   align-items: center;
   gap: 0 12px;
@@ -327,8 +327,8 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 .dev-none button { margin-left: 8px; }
 
 /* narrower: type and latency go first, then the list becomes two-line entries */
-@container (max-width: 980px) {
-  .dev-line { grid-template-columns: minmax(160px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
+@container (max-width: 1150px) {
+  .dev-line { grid-template-columns: minmax(210px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
   .dev-line .c2, .dev-line .c7 { display: none; }
 }
 @container (max-width: 700px) {
@@ -487,10 +487,10 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
   }
   .lane tr.tx-row::before, .lane tr.rx-row::before { content: none; }
   .lane tr.tx-row {
-    grid-template-columns: minmax(110px, 1fr) 160px minmax(0, 1fr) 150px max-content 84px;
+    grid-template-columns: minmax(180px, 1fr) 160px minmax(0, 1fr) 150px max-content 84px;
   }
   .lane tr.rx-row {
-    grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.5fr) minmax(0, 1.5fr)
+    grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1.5fr) minmax(0, 1.5fr)
       58px 150px max-content 104px;
   }
   .lane tr.tx-row td, .lane tr.rx-row td { grid-row: 1; min-width: 0; }
