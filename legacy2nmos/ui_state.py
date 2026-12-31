@@ -84,7 +84,11 @@ def dante_view(engine, dante_state):
                 "direction": direction,
                 "channels": d.get("tx_channels" if direction == "in" else "rx_channels") or 0,
                 "options": {str(k): v for k, v in dante.AVIO_LEVELS[direction].items()},
-                "set": engine.config["avio_levels"].get(engine.preamp_key(d["ip"])) or {}}
+                # what the device announced; before it did, what this gateway sent
+                "set": {**(engine.config["avio_levels"].get(engine.preamp_key(d["ip"])) or {}),
+                        **{str(ch): level for ch, level
+                           in dante.AVIO_LEVEL.get(d["ip"], {}).items()}},
+                "heard": sorted(str(ch) for ch in dante.AVIO_LEVEL.get(d["ip"], {}))}
         d["preamp"] = None
         if "neutrik" in (d.get("manufacturer") or "").lower() and d.get("tx_channels"):
             saved = engine.config["preamps"].get(engine.preamp_key(d["ip"])) or {}

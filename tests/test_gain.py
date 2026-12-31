@@ -1,5 +1,5 @@
 """Preamp control of a Neutrik NA2-IO-DPRO (bytes from Gain.pcapng) and the
-analog level of an AVIO adapter (bytes as netaudio builds them)."""
+analog level of an AVIO adapter (bytes from Pegelpgel.pcapng)."""
 import pytest
 
 from legacy2nmos import dante, neutrik
@@ -50,20 +50,35 @@ def test_neutrik_stream_and_response():
     assert neutrik.split(b"")[0] == [] and neutrik.parse_response(b"\x00") is None
 
 
-def test_avio_level_as_netaudio_builds_it():
-    mac = H("525400000000")
-    assert dante.build_avio_level("in", 1, 1, mac, 0x0344).hex() == (
-        "ffff0034034400005254000000000000417564696e617465072710010a000000"
-        "0000010001000c00100100000000000100000001")
-    assert dante.build_avio_level("in", 2, 3, mac, 0x0344).hex() == (
-        "ffff0034034400005254000000000000417564696e617465072710010a000000"
-        "0000010001000c00100100000000000200000003")
-    assert dante.build_avio_level("out", 1, 5, mac, 0x0326).hex() == (
-        "ffff0034032600005254000000000000417564696e617465072710020a000000"
-        "0000010001000c00100200000000000100000005")
+def test_avio_level_as_dante_controller_sends_it():
+    # Pegelpgel.pcapng: Dante Controller -> AVIO-DAO1, levels 1, 2, 5
+    mac = H("3c18a009980b")
+    assert dante.build_avio_level("out", 1, 1, mac, 0x02D0).hex() == (
+        "ffff003402d0cdfa3c18a009980b0000417564696e617465073e100a00000000"
+        "00010001000c0010020100000000000100000001")
+    assert dante.build_avio_level("out", 1, 2, mac, 0x02D2).hex() == (
+        "ffff003402d2cdfa3c18a009980b0000417564696e617465073e100a00000000"
+        "00010001000c0010020100000000000100000002")
+    assert dante.build_avio_level("out", 1, 5, mac, 0x02D7).hex() == (
+        "ffff003402d7cdfa3c18a009980b0000417564696e617465073e100a00000000"
+        "00010001000c0010020100000000000100000005")
     for bad in (("in", 1, 0), ("out", 1, 6), ("tx", 1, 1), ("in", 0, 1)):
         with pytest.raises(ValueError):
             dante.build_avio_level(*bad, mac=mac)
+
+
+def test_avio_announces_its_level():
+    # ... and what the AVIO sent to 224.0.0.231:8702 a second after each
+    said = H("ffff003406160000001dc1fffe506086417564696e6174650738100b00000000"
+             "0000000100080010020100010004001800000002")
+    assert dante.parse_avio_level(said) == ("out", 1, 2)
+    assert dante.parse_avio_level(said[:-1] + b"\x05") == ("out", 1, 5)
+    # the AES67 state message that comes with it is not one
+    assert dante.parse_avio_level(H(
+        "ffff002406150000001dc1fffe506086417564696e617465073810070000000000030000")) is None
+    assert dante.parse_avio_level(said[:-1] + b"\x09") is None and dante.parse_avio_level(b"") is None
+    dante.AVIO_LEVEL.pop("10.9.9.9", None)
+    assert dante.note_avio_level("10.9.9.9", said) and dante.AVIO_LEVEL.pop("10.9.9.9") == {1: 2}
 
 
 def test_neutrik_address():
@@ -169,6 +184,6 @@ def test_engine_avio_level(tmp_path, monkeypatch):
     assert len(sent) == 1 and sent[0][0] == "10.0.0.7"
     # the output record, channel 1, level 2 (the sequence number is random)
     assert sent[0][1][:4] + sent[0][1][6:] == H(
-        "ffff003400005254000000000000417564696e617465072710020a000000"
-        "0000010001000c00100200000000000100000002")
+        "ffff0034cdfa5254000000000000417564696e617465073e100a00000000"
+        "00010001000c0010020100000000000100000002")
     assert e.config["avio_levels"] == {"00:1d:c1:50:60:86": {"1": 2}}

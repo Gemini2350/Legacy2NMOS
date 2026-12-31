@@ -1609,8 +1609,9 @@ class Engine:
 
     def set_avio_level(self, ip, channel, level):
         """Set the analog level (1..5, dante.AVIO_LEVELS) of a channel of an
-        AVIO analog adapter and remember it — the device does not confirm it
-        and the level it has cannot be read. Returns (ok, msg)."""
+        AVIO analog adapter. The device announces the level it then has about
+        a second later (dante.AVIO_LEVEL); until that is heard, what was sent
+        is remembered. Returns (ok, msg)."""
         from . import dante
         with self.lock:
             dev = next((d for d in self.receivers.devices if d.ip == ip), None)
@@ -1632,7 +1633,7 @@ class Engine:
             self.config.save()
         text = dante.AVIO_LEVELS[direction][level]
         self._log(f"{dev.name} ({ip}): analog {'input' if direction == 'in' else 'output'} "
-                  f"{channel} set to {text} (sent, the device does not confirm it)")
+                  f"{channel}: {text} sent")
         return True, f"{text} sent."
 
     def _known_dante_ip(self, ip):
@@ -3005,6 +3006,8 @@ class Engine:
         # monitors, no rescan needed.
         if dante.note_clock(src, data) or dante.note_model(src, data):
             self.receivers.update_clock()
+            return
+        if dante.note_avio_level(src, data):      # shown by the next /api/state
             return
         # Configuration changes are announced as message types 0x0100..
         # 0x01fd (seen on AVIO and Neutrik: 0102/0105 = RX subscription,
