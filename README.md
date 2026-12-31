@@ -29,7 +29,7 @@ sit in the gateway's subnet — see
 - **Other sources:** SAP-announced AES67 streams and pasted SDPs can be registered as
   senders too.
 
-![The Dante tab: a virtual device made of two loudspeakers, a stagebox with its senders, and tags on devices](docs/screenshots/devices.jpg)
+![The Dante tab: a virtual device made of two loudspeakers, a stagebox with its senders, level meters, and tags on devices](docs/screenshots/devices.jpg)
 
 ## Quick start (Docker, Linux host)
 
@@ -113,8 +113,8 @@ What to mind:
   [over DNS-SD](#dns-sd-registry-and-devices-across-subnets), in any other subnet; each
   is queried directly. A device can also be added by address.
 - **A list with search, quick filters and sorting:** offline, PTP not locked, no audio.
-  The clock column shows PTPv2 and PTPv1 state; the grandmaster and domain are in its
-  tooltip.
+  The PTP column shows PTPv2 and PTPv1 state; the grandmaster and domain are in its
+  tooltip. A dot in front of every sender and receiver shows its state.
 - **One NMOS device per Dante device**, with ids derived from the device's MAC address:
   they are the same on every address and in every installation. A device that changes
   its address is recognised by its MAC.
@@ -124,9 +124,11 @@ What to mind:
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
   rename, reboot, identify (flash the ID LED), set the AES67 receive latency, switch
   PTPv1 off and on — off is offered while the device's PTPv2 is on.
-- **Preamp of a Neutrik NA2-IO-DPRO:** gain, MIC/LINE, 80 Hz high-pass and +48 V of its inputs, from the
-  device menu. The preamp has its own network address, which is entered once.
-- **Analog level of an AVIO adapter:** the five fixed levels per channel, from the device menu.
+- **Preamp of a Neutrik NA2-IO-DPRO:** gain, MIC/LINE, 80 Hz high-pass and +48 V of its
+  inputs, mute and level of its outputs, from the device menu. The preamp has its own
+  network address (host name or IP), which is entered once.
+- **Analog level of an AVIO adapter:** the five fixed levels per channel, from the device
+  menu. A change made elsewhere, such as in Dante Controller, shows up as well.
 - **Level meters:** senders and receivers show a bar per channel with the level the
   device reports (dBFS), also for devices in other subnets.
 - **New devices are set up by default:** AES67 mode is switched on (the device reboots),
