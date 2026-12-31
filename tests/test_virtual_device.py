@@ -97,7 +97,7 @@ def test_virtual_device_is_its_own_nmos_device(pair):
     assert resource["device_id"] == did
     assert resource["description"] == "2ch -> Left, Right"
     assert resource["caps"]["constraint_sets"][0][
-        "urn:x-nmos:cap:format:channel_count"] == {"enum": [2]}
+        "urn:x-nmos:cap:format:channel_count"] == {"minimum": 2, "maximum": 8}
     device = e._build_dante_device(did, "", [], [v.nmos_id])
     assert device["label"] == "Stereo pair"
     assert device["description"] == "Virtual device: Left, Right"
@@ -160,3 +160,43 @@ def test_a_mono_stream_on_a_pair_is_a_fault_on_the_second_speaker(pair):
     e.receivers.patch_staged(v.nmos_id, dict(ACTIVATE))
     e.receivers._update_stream_health()
     assert states[right.nmos_id]["stream_health"] == "none"
+
+
+def test_caps_say_what_stream_a_receiver_needs(pair, monkeypatch):
+    e, left, right, sent, cleared = pair
+    count = "urn:x-nmos:cap:format:channel_count"
+    rate = "urn:x-nmos:cap:format:sample_rate"
+
+    def caps(rx):
+        resource = e._build_receiver(rx)["caps"]
+        assert resource["media_types"] == ["audio/L24", "audio/L16"]
+        (only,) = resource["constraint_sets"]
+        assert only["urn:x-nmos:cap:format:sample_depth"] == {"enum": [16, 24]}
+        assert "urn:x-nmos:cap:format:packet_time" not in only      # not verified
+        return only
+
+    # the left speaker takes stream channel 1: a mono stream is enough;
+    # the right one takes channel 2 and needs a stream that has it
+    assert caps(left)[count] == {"minimum": 1, "maximum": 8}
+    assert caps(right)[count] == {"minimum": 2, "maximum": 8}
+    v = e.add_virtual_device("Stereo pair", [left.nmos_id, right.nmos_id])
+    assert caps(v)[count] == {"minimum": 2, "maximum": 8}
+
+    # the sample rate is the one the device runs at, 48 kHz while unknown
+    assert caps(left)[rate] == {"enum": [{"numerator": 48000, "denominator": 1}]}
+    posted = []
+    monkeypatch.setattr(e, "_on_receiver_status", posted.append)
+    e._sync_receiver_caps()
+    assert posted == []                                      # nothing changed
+    e.receivers.devices[0].sample_rate = 96000
+    e._sync_receiver_caps()
+    assert sorted(posted) == sorted([left.nmos_id, v.nmos_id])
+    assert caps(left)[rate] == {"enum": [{"numerator": 96000, "denominator": 1}]}
+    assert caps(v)[rate] == {"enum": [{"numerator": 48000, "denominator": 1},
+                                      {"numerator": 96000, "denominator": 1}]}
+
+    # other stream channels on a member: the virtual device needs more too
+    posted.clear()
+    e.set_receiver_channels(right.nmos_id, [4])
+    assert v.nmos_id in posted
+    assert caps(v)[count] == {"minimum": 4, "maximum": 8}

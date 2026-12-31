@@ -106,6 +106,7 @@ class Engine:
         self._flow_lock = threading.RLock()  # create / move / delete of TX flows, one at a time
         self._changed = set()           # device ips that reported a change: refresh just those
         self._offline = set()           # Dante device ips that do not answer: not in the registry
+        self._caps_sent = {}            # receiver id -> caps last built for the registry
         self._dids = {}                 # device ip -> NMOS device id handed out in this run
         self._first_seen = {}           # device ip -> when it was first held back for its MAC
         self._held = set()              # device ips held back until their MAC is known
@@ -1889,6 +1890,7 @@ class Engine:
         if not rx:
             return False
         self._on_receiver_status(nmos_id)
+        self._sync_receiver_caps()            # a virtual device it belongs to
         return True
 
     def remove_receiver(self, nmos_id):
@@ -2305,6 +2307,52 @@ class Engine:
         }
         return self._annotate("device:" + self.config["device_id"], resource)
 
+    # The widest AES67 stream a Dante device was seen to take (8ch.pcapng).
+    MAX_STREAM_CHANNELS = 8
+
+    def _receiver_caps(self, rx):
+        """What a stream must be for this receiver to play it (BCP-004-01).
+
+        - channel count: at least the highest stream channel the receiver
+          takes — a loudspeaker on stream channel 2 needs a stream with two
+          channels, a mono one feeds it nothing;
+        - sample rate: the one the Dante device runs at (48 kHz while the
+          device has not reported one);
+        - sample depth: what the two media types carry.
+
+        A virtual device needs what all its members need. The packet time is
+        left out: which ones a device takes is not verified."""
+        members = self.receivers._members_of(rx) if rx.members else [rx]
+        need = max([c for m in members for c in m.sources()] or [0]) or rx.channels or 1
+        rates = []
+        with self.receivers.lock:
+            for m in members:
+                dev = self.receivers._device_of(m)
+                rate = (dev.sample_rate if dev is not None else 0) or 48000
+                if rate not in rates:
+                    rates.append(rate)
+        return {
+            "media_types": ["audio/L24", "audio/L16"],
+            "constraint_sets": [{
+                "urn:x-nmos:cap:format:channel_count": {
+                    "minimum": need, "maximum": max(self.MAX_STREAM_CHANNELS, need)},
+                "urn:x-nmos:cap:format:sample_rate": {
+                    "enum": [{"numerator": r, "denominator": 1}
+                             for r in sorted(rates or [48000])]},
+                "urn:x-nmos:cap:format:sample_depth": {"enum": [16, 24]},
+            }],
+        }
+
+    def _sync_receiver_caps(self):
+        """Register a receiver again when what it can take has changed — its
+        device reported another sample rate, or a member of a virtual device
+        got other stream channels."""
+        for rx in list(self.receivers.receivers.values()):
+            caps = self._receiver_caps(rx)
+            if self._caps_sent.get(rx.nmos_id) not in (None, caps):
+                self._on_receiver_status(rx.nmos_id)
+            self._caps_sent.setdefault(rx.nmos_id, caps)
+
     def _build_receiver(self, rx):
         resource = {
             "id": rx.nmos_id,
@@ -2319,17 +2367,11 @@ class Engine:
             "device_id": self._receiver_device_id(rx),
             "transport": "urn:x-nmos:transport:rtp.mcast",
             "format": "urn:x-nmos:format:audio",
-            "caps": {
-                "media_types": ["audio/L24", "audio/L16"],
-                "constraint_sets": [{
-                    "urn:x-nmos:cap:format:channel_count": {"enum": [rx.channels]},
-                    "urn:x-nmos:cap:format:sample_rate": {
-                        "enum": [{"numerator": 48000, "denominator": 1}]},
-                }],
-            },
+            "caps": self._receiver_caps(rx),
             "subscription": self.receivers.subscription(rx.nmos_id),
             "interface_bindings": ["eth0"],
         }
+        self._caps_sent[rx.nmos_id] = resource["caps"]
         return self._annotate("receiver:" + rx.nmos_id, resource)
 
     def _device_scan_loop(self):
@@ -2341,6 +2383,7 @@ class Engine:
                 self._update_presence()
                 self._sync_dante_flows()
                 self._sync_devices()        # device names may have changed
+                self._sync_receiver_caps()  # sample rates may have changed
                 self._apply_dante_defaults()
             except Exception as e:  # noqa: BLE001 - never kill the scan loop
                 self._log(f"Dante defaults failed: {e}")
