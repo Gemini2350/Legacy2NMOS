@@ -1493,8 +1493,17 @@ class Engine:
                            f"It stays at {got / 1e6:g} ms.")
         self._log(f"Set AES67 latency of {who} to {got / 1e6:g} ms")
         self.receivers.clear_staged_link_offset(ip)
+        # a running stream keeps the latency it was connected with: connect again
+        again = self.receivers.reconnect_device(ip)
+        for nmos_id, rx in list(self.receivers.receivers.items()):
+            if rx.dante_device_ip == ip and rx.label in again:
+                self._on_receiver_status(nmos_id)
+        if again:
+            self._log(f"{who}: connected again with the new latency: {', '.join(again)}")
         threading.Thread(target=self.receivers.refresh_devices, daemon=True).start()
-        return True, f"{got / 1e6:g} ms — applies to streams connected from now on"
+        return True, (f"{got / 1e6:g} ms — " + (
+            f"{len(again)} running receiver{'' if len(again) == 1 else 's'} connected again"
+            if again else "no receiver is connected on this device"))
 
     def set_device_ptpv1(self, ip, enabled):
         """Enable or disable PTPv1 (the Dante-native clock) on one device.

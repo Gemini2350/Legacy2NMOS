@@ -323,6 +323,28 @@ class ReceiverManager:
                 for leg in self.state[nmos_id]["staged"].get("transport_params") or []:
                     leg.pop(LINK_OFFSET, None)
 
+    def reconnect_device(self, device_ip):
+        """Connect every running receiver on this device again: unsubscribe,
+        then subscribe as before. A running stream keeps the latency it was
+        connected with, so this is what makes a new latency heard. Returns the
+        names of the receivers connected again."""
+        with self.lock:
+            running = [(rx, copy.deepcopy(self.state[nmos_id]["active"]))
+                       for nmos_id, rx in self.receivers.items()
+                       if rx.dante_device_ip == device_ip and not rx.members
+                       and self.state[nmos_id]["summary"].get("active")]
+        done = []
+        for rx, active in running:
+            for leg in active.get("transport_params") or []:
+                leg.pop(LINK_OFFSET, None)        # the device has the new one already
+            try:
+                self._deactivate(rx)
+                self._activate(rx, active)
+                done.append(rx.label)
+            except Exception as e:  # noqa: BLE001 — the others are still tried
+                self.log(f"Receiver {rx.label}: connecting again failed: {e}")
+        return done
+
     def _check_link_offset(self, rx, legs):
         """Refuse a staged link offset the device cannot be given (-> 400)."""
         if rx.members:
