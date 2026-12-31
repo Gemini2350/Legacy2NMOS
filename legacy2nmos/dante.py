@@ -1191,6 +1191,22 @@ def build_avio_level(direction: str, channel: int, level: int,
             + (seq & 0xFFFF).to_bytes(2, "big") + body)
 
 
+def avio_direction(product: str) -> str:
+    """'in' for an AVIO analog input adapter (AVIO-DAI1/2), 'out' for an
+    analog output adapter (AVIO-DAO1/2), "" for anything else."""
+    product = (product or "").upper()
+    return "in" if product.startswith("AVIO-DAI") else \
+        "out" if product.startswith("AVIO-DAO") else ""
+
+
+def set_avio_level(device_ip: str, direction: str, channel: int, level: int):
+    """Set the analog level of an AVIO channel. The device does not answer."""
+    import os
+    seq = int.from_bytes(os.urandom(2), "big")
+    send_settings(device_ip, build_avio_level(direction, channel, level,
+                                              host_mac(device_ip), seq))
+
+
 def identify(device_ip: str, repeats: int = 4) -> bool:
     """Flash a device's identify LED. Sent a few times (the LED flashes for a
     few seconds; the device does not ACK on this socket). Returns True once sent."""

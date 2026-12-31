@@ -42,6 +42,7 @@ ROUTES = (
     ("POST", "/api/devices/latency", "set a device's AES67 receive latency"),
     ("POST", "/api/devices/ptpv1", "switch a device's PTPv1 clock on or off"),
     ("POST", "/api/devices/identify", "flash a device's identify LED"),
+    ("POST", "/api/devices/level", "analog level of an AVIO adapter channel"),
     ("POST", "/api/devices/preamp", "preamp of a Neutrik NA2: control address, gain, high-pass, +48 V, MIC/LINE"),
     ("POST", "/api/devices/aes67", "switch a device's AES67 mode on or off"),
     ("POST", "/api/devices/reboot", "reboot a device"),
@@ -190,6 +191,11 @@ def post(h, engine, config, path):
             ok, msg = engine.set_device_ptpv1(ip, bool(body.get("enabled")))
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
+        if path == "/api/devices/level":
+            body = json.loads(h.read_body() or b"{}")
+            ok, msg = engine.set_avio_level((body.get("ip") or "").strip(),
+                                            body.get("channel"), body.get("level"))
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path == "/api/devices/preamp":
             body = json.loads(h.read_body() or b"{}")
             ip = (body.get("ip") or "").strip()

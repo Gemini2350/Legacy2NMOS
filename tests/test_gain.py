@@ -141,3 +141,34 @@ def test_engine_preamp(tmp_path, monkeypatch):
         "address": "na2.lab:49280",
         "channels": {"1": {"gain": 20, "phantom": True},
                      "2": {"highpass": True, "line": True}}}}
+
+
+def test_engine_avio_level(tmp_path, monkeypatch):
+    from legacy2nmos import config as config_mod
+    from legacy2nmos.config import Config
+    from legacy2nmos.dante_devices import DanteDevice
+    from legacy2nmos.engine import Engine
+    assert dante.avio_direction("AVIO-DAO1") == "out" and dante.avio_direction("AVIO-DAI2") == "in"
+    assert dante.avio_direction("AVIO-USB") == "" and dante.avio_direction(None) == ""
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(Config({"auto_registrar": False}))
+    kw = dict(aes67_enabled=True, mcast_prefix=69, reachable=True, manufacturer="Audinate")
+    e.receivers.devices = [
+        DanteDevice(name="AVIO-1CH", ip="10.0.0.7", rx_channels=1, tx_channels=0,
+                    product="AVIO-DAO1", **kw),
+        DanteDevice(name="AVIOUSB", ip="10.0.0.8", rx_channels=2, tx_channels=2,
+                    product="AVIO-USB", **kw)]
+    monkeypatch.setattr(e, "_device_mac", lambda ip: "00:1d:c1:50:60:86")
+    sent = []
+    monkeypatch.setattr(dante, "send_settings", lambda ip, pkt, **k: sent.append((ip, pkt)))
+    monkeypatch.setattr(dante, "host_mac", lambda ip=None: H("525400000000"))
+    assert e.set_avio_level("10.0.0.7", 1, 2) == (True, "+4 dBu sent.")
+    assert e.set_avio_level("10.0.0.7", 2, 2)[0] is False          # it has one channel
+    assert e.set_avio_level("10.0.0.7", 1, 6)[0] is False
+    assert e.set_avio_level("10.0.0.8", 1, 2)[0] is False          # not an analog adapter
+    assert len(sent) == 1 and sent[0][0] == "10.0.0.7"
+    # the output record, channel 1, level 2 (the sequence number is random)
+    assert sent[0][1][:4] + sent[0][1][6:] == H(
+        "ffff003400005254000000000000417564696e617465072710020a000000"
+        "0000010001000c00100200000000000100000002")
+    assert e.config["avio_levels"] == {"00:1d:c1:50:60:86": {"1": 2}}

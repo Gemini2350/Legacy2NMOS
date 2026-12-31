@@ -535,6 +535,8 @@ function deviceRow(e, open) {
   const menuItems = [
     d.reachable ? `<button data-identify="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Flash this device's ID LED for a few seconds (Dante Controller's Identify)">Identify</button>` : "",
+    d.avio_level && d.reachable ? `<button data-aviolevel="${esc(d.ip)}"
+          title="Analog level of this AVIO adapter">Analog level…</button>` : "",
     d.preamp ? `<button data-preamp="${esc(d.ip)}"
           title="Gain, MIC/LINE, 80 Hz high-pass and +48 V of this device's inputs">Preamp…</button>` : "",
     d.reachable && ptpv2On && d.clock_ptpv1 !== "off"
@@ -1046,6 +1048,40 @@ function ago(ts) {
 // ---------------------------------------------------------------- modals
 
 function openModal(id) { $(id).hidden = false; }
+
+// Analog level of an AVIO adapter: one of five fixed levels per channel, sent
+// when it is chosen.
+let levelIp = "";
+function openLevel(ip, keepError) {
+  const d = lastDevices.find((x) => x.ip === ip);
+  if (!d || !d.avio_level) return;
+  levelIp = ip;
+  const a = d.avio_level, word = a.direction === "in" ? "Input" : "Output";
+  $("level-title").textContent = `Analog level — ${d.name}`;
+  if (!keepError) $("level-error").textContent = "";
+  $("level-channels").innerHTML = Array.from({ length: a.channels }, (_, i) => {
+    const ch = i + 1, was = a.set[ch];
+    return `<label class="level-row">${word} ${ch}
+      <select data-ch="${ch}" aria-label="Analog level of ${word.toLowerCase()} ${ch}">
+        ${was ? "" : `<option value="" selected>not set by the gateway</option>`}
+        ${Object.entries(a.options).map(([k, text]) =>
+          `<option value="${k}" ${String(was) === k ? "selected" : ""}>${esc(text)}</option>`).join("")}
+      </select></label>`;
+  }).join("");
+  openModal("modal-level");
+}
+$("level-channels").addEventListener("change", async (e) => {
+  if (!e.target.dataset.ch || !e.target.value) return;
+  const r = await fetch("/api/devices/level", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ip: levelIp, channel: parseInt(e.target.dataset.ch, 10),
+                           level: parseInt(e.target.value, 10) }),
+  });
+  const res = await r.json().catch(() => ({}));
+  $("level-error").textContent = r.ok ? "" : (res.message || "Request failed.");
+  await refresh();
+  openLevel(levelIp, true);
+});
 
 // Preamp of a Neutrik NA2: the address it is controlled at, then gain and
 // high-pass per input. A control sends its value when it is let go.
@@ -1610,6 +1646,8 @@ async function handleAction(e) {
       `Audio on this device is interrupted while it restarts.`)) return;
     await devicePost("/api/devices/reboot", { ip: d.reboot });
     refresh();
+  } else if (d.aviolevel) {
+    openLevel(d.aviolevel);
   } else if (d.preamp) {
     openPreamp(d.preamp);
   } else if (d.identify) {

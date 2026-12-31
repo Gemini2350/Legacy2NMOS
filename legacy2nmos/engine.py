@@ -1596,6 +1596,34 @@ class Engine:
         self._log(f"{dev.name} input {channel}: {text}")
         return True, "ok"
 
+    def set_avio_level(self, ip, channel, level):
+        """Set the analog level (1..5, dante.AVIO_LEVELS) of a channel of an
+        AVIO analog adapter and remember it — the device does not confirm it
+        and the level it has cannot be read. Returns (ok, msg)."""
+        from . import dante
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        direction = dante.avio_direction(dev.product)
+        if not direction:
+            return False, "this device is not an AVIO analog adapter"
+        count = dev.tx_channels if direction == "in" else dev.rx_channels
+        try:
+            channel, level = int(channel), int(level)
+            if not 1 <= channel <= count:
+                raise ValueError(f"channel must be 1..{count}")
+            dante.set_avio_level(ip, direction, channel, level)
+        except (TypeError, ValueError, OSError) as e:
+            return False, str(e)
+        with self.lock:
+            self.config["avio_levels"].setdefault(self.preamp_key(ip), {})[str(channel)] = level
+            self.config.save()
+        text = dante.AVIO_LEVELS[direction][level]
+        self._log(f"{dev.name} ({ip}): analog {'input' if direction == 'in' else 'output'} "
+                  f"{channel} set to {text} (sent, the device does not confirm it)")
+        return True, f"{text} sent."
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 

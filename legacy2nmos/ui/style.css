@@ -826,3 +826,7 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .preamp-row input[type=range] { width: 100%; }
 .preamp-db { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .preamp-hp { display: flex; gap: 6px; align-items: center; margin: 0; white-space: nowrap; }
+
+/* Analog level of an AVIO adapter */
+.level-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px;
+  align-items: center; margin: 10px 0; }

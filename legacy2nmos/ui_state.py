@@ -76,6 +76,15 @@ def dante_view(engine, dante_state):
         d["mac"] = engine._device_mac(d["ip"])
         # a Neutrik NA2 has a preamp on its inputs; what is shown is what this
         # gateway last set, the device cannot be asked yet
+        # an AVIO analog adapter has five fixed levels per channel
+        d["avio_level"] = None
+        direction = dante.avio_direction(d.get("product"))
+        if direction:
+            d["avio_level"] = {
+                "direction": direction,
+                "channels": d.get("tx_channels" if direction == "in" else "rx_channels") or 0,
+                "options": {str(k): v for k, v in dante.AVIO_LEVELS[direction].items()},
+                "set": engine.config["avio_levels"].get(engine.preamp_key(d["ip"])) or {}}
         d["preamp"] = None
         if "neutrik" in (d.get("manufacturer") or "").lower() and d.get("tx_channels"):
             saved = engine.config["preamps"].get(engine.preamp_key(d["ip"])) or {}
