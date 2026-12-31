@@ -858,3 +858,9 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .lane td.name .tags { display: flex; flex: 0 2 auto; gap: 4px; min-width: 0; margin: 0;
   overflow: hidden; flex-wrap: nowrap; }
 .lane td.name .tags .tagchip { flex: none; }
+
+/* device line: tags share the second line with the sample rate */
+.dev-line .c2 .sub { display: flex; align-items: center; gap: 6px; min-width: 0;
+  overflow: hidden; white-space: nowrap; }
+.dev-line .c2 .sub .tags { display: flex; flex-wrap: nowrap; margin: 0; }
+.dev-line .c2 .sub .tagchip { flex: none; }

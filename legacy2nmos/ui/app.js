@@ -269,7 +269,7 @@ const FILTERS = [
 ];
 
 const COLUMNS = [
-  ["name", "Device"], ["ip", "Address"], ["type", "Type"], ["", "AES67"], ["", "Clock"],
+  ["name", "Device"], ["ip", "Address"], ["type", "Type"], ["", "AES67"], ["", "PTP"],
   ["tx", "TX"], ["rx", "RX"], ["", "Latency"], ["", ""],
 ];
 
@@ -370,13 +370,13 @@ function virtualRow(e, open) {
           title="Rename this virtual device" aria-label="Rename this virtual device"></button>
         ${notesButton("receivers", v.nmos_id, v, v.label)}</span>
       <span class="c1">${badge("virtual", "virtual")}</span>
-      <span class="c2 dim">${esc(e.type)}<span class="sub">takes a ${v.channels}-channel stream</span>${tagChips(v)}</span>
+      <span class="c2 dim">${esc(e.type)}<span class="sub">takes a ${v.channels}-channel stream${tagChips(v)}</span></span>
       <span class="c3 wide">${v.active ? badge("reg", "active") : badge("pending", "idle")}
         ${v.sender_name ? `<span class="note" title="${esc(v.source || "")}">← ${esc(v.sender_name)}</span>` : ""}</span>
       <span class="c5"></span>
       <span class="c6 num${e.noAudio ? " bad" : ""}" title="${
         e.noAudio ? `${e.noAudio} of its receivers without audio` : ""}">${
-        members.length ? `<span class="tag rx">RX</span>${members.length}` : ""}</span>
+        members.length ? members.length : ""}</span>
       <span class="c7"></span>
       <span class="c8 dev-actions">
         <button class="icon" data-rxdel="${v.nmos_id}"
@@ -479,7 +479,7 @@ function offlineRow(e, open) {
         <span class="note">not answering${receivers.length
           ? " — its receivers are out of the NMOS registry until it is back" : ""}</span></span>
       <span class="c5"></span>
-      <span class="c6 num">${receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
+      <span class="c6 num">${receivers.length ? receivers.length : ""}</span>
       <span class="c7"></span>
       <span class="c8 dev-actions">
         <button class="icon" data-devforget="${esc(ip)}" data-rxcount="${receivers.length}"
@@ -564,16 +564,16 @@ function deviceRow(e, open) {
       <span class="c1 mono" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
       <span class="c2 dim" title="${esc([d.model ? "Dante model " + d.model : "", rate,
         `${d.tx_channels} TX / ${d.rx_channels} RX channels`].filter(Boolean).join(" · "))}">${
-        esc(e.type)}<span class="sub">${rate}</span>${tagChips(d)}</span>
+        esc(e.type)}<span class="sub">${rate}${tagChips(d)}</span></span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
       <span class="c4" title="${esc(clockInfo(d))}">${clockBadges(d)}</span>
-      <span class="c5 num">${senders.length ? `<span class="tag tx">TX</span>${senders.length}` : ""}</span>
+      <span class="c5 num">${senders.length ? senders.length : ""}</span>
       <span class="c6 num${e.noAudio ? " bad" : ""}" title="${rxTip}">${
-        receivers.length ? `<span class="tag rx">RX</span>${receivers.length}` : ""}</span>
+        receivers.length ? receivers.length : ""}</span>
       <span class="c7">${latency}</span>
       <span class="c8 dev-actions">
         ${!d.aes67_enabled && d.aes67_supported !== false ? `<button class="icon" data-aes67on="${esc(d.ip)}"
@@ -1010,7 +1010,7 @@ function clockBadges(d) {
     return kind ? badge(kind[0], kind[1]) : "";
   }
   const one = (version, state) => {
-    const name = "v" + version;        // short: the column is titled Clock
+    const name = "v" + version;        // short: the column is titled PTP
     if (state === "follower") {
       const kind = d.clock_sync === "locked" ? ["reg", "locked"]
         : d.clock_sync === "syncing" ? ["pending", "syncing"] : ["pending", "follower"];
