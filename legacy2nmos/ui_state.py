@@ -82,6 +82,7 @@ def dante_view(engine, dante_state):
         else:
             d["aes67_reboot"] = True
     dante_state["device_names"] = dict(engine.config["device_names"])
+    dante_state["offline"] = sorted(engine._offline)
     dante_state["announced"] = dante.announcement_ages()
     for r in dante_state["receivers"]:
         info = engine._sender_info(r.get("sender_id")) or {}

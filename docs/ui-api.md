@@ -105,6 +105,7 @@ Top level:
 | `devices_updated` | Time of the last scan |
 | `unanswered` | Devices that announced themselves and cannot be controlled (`ip`, `reason`) |
 | `device_names` | Address -> name last reported, for devices that do not answer |
+| `offline` | Addresses of devices with receivers or senders here that do not answer |
 | `announced` | Address -> seconds since the device announced itself |
 
 A receiver: `nmos_id`, `label`, `dante_device_ip`, `dante_base_channel`,

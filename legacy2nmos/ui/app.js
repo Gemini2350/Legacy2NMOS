@@ -221,7 +221,7 @@ function renderDante(dante) {
 
   // every device as one entry of the list: the ones that answer, then the
   // ones that do not right now (switched off, moved) — those with receivers
-  // here and those added by hand. They stay visible and removable.
+  // or senders here and those added by hand. They stay visible and removable.
   const lastName = dante.device_names || {};
   const silent = (d) => d.manual && d.reachable === false;
   const known = new Set(devices.map((d) => d.ip));
@@ -229,7 +229,9 @@ function renderDante(dante) {
     ...virtuals.map((v) => virtualEntry(v, (v.members || []).map((id) => byId[id]).filter(Boolean))),
     ...devices.filter((d) => !silent(d)).map((d) => deviceEntry(d, sendersByIp[d.ip], rxByIp[d.ip])),
     ...devices.filter(silent).map((d) => offlineEntry(d.ip, rxByIp[d.ip], true, lastName[d.ip])),
-    ...Object.keys(rxByIp).filter((ip) => !known.has(ip))
+    // ... and those known for their senders that do not answer
+    ...[...new Set([...Object.keys(rxByIp), ...(dante.offline || [])])]
+      .filter((ip) => !known.has(ip))
       .map((ip) => offlineEntry(ip, rxByIp[ip], false, lastName[ip])),
   ];
   renderDeviceList(entries);
