@@ -525,7 +525,7 @@ function deviceRow(e, open) {
   // without AES67 mode there is nothing to list: one line says so
   const body = !d.aes67_enabled && !senders.length && !receivers.length
     ? `<div class="lane-empty">Senders and receivers need AES67 mode${
-        d.aes67_supported === false ? ", which this device does not report. It is only listed." : " — switch it on with Enable AES67."}</div>`
+        d.aes67_supported === false ? ", which this device does not support. It is only listed." : " — switch it on with Enable AES67."}</div>`
     : null;
 
   // PTPv1 can be switched off while PTPv2 is on — then PTPv2 still carries the
@@ -570,7 +570,7 @@ function deviceRow(e, open) {
         esc(e.type)}<span class="sub">${rate}${tagChips(d)}</span></span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
-          : d.aes67_supported === false ? `<span title="This device does not report an AES67 mode (a Dante Virtual Soundcard, for example). Legacy2NMOS cannot create senders or receivers on it; it is only listed.">${badge("idle", "AES67 not reported")}</span>`
+          : d.aes67_supported === false ? `<span title="This device reports no AES67 mode. Legacy2NMOS cannot create senders or receivers on it; it is only listed.">${badge("idle", "AES67 not supported")}</span>`
           : `<span title="AES67 is off or not available. Whether this device supports it cannot be checked across subnets.">${badge("idle", "AES67 ?")}</span>`}
         ${d.aes67_reboot ? badge("pending", "reboot required") : ""}</span>
       <span class="c4" title="${esc(clockInfo(d))}">${clockBadges(d)}</span>
