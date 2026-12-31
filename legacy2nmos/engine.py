@@ -124,6 +124,8 @@ class Engine:
         self._auto_aes67_tried = set()  # device keys AES67 was auto-enabled for
         self._auto_latency_tried = set()  # (device key, µs) the default latency
                                           # could not be written for in this run
+        self._channel_names_tried = set()  # (device, channel, name) that did not go
+                                          # through in this run
         self._ptpv1_disabled = set()      # device keys the global "disable PTPv1"
                                           # was already applied to this run
         self._auto_aes67_reboot = {}    # device ip -> when its reboot became due
@@ -2614,6 +2616,7 @@ class Engine:
         that do not have one yet (once per device, see dante_defaults.plan)."""
         self._apply_default_latency()
         self._apply_ptpv1_policy()
+        self._apply_channel_names()
         if not (self.config["auto_rx"] or self.config["auto_tx"]
                 or self.config["auto_aes67"] or self._auto_aes67_reboot):
             return
@@ -2750,6 +2753,64 @@ class Engine:
             self._ptpv1_disabled.add(key)
             ok, msg = self.set_device_ptpv1(d.ip, False)
             self._log(f"Global PTPv1-off applied to {d.name} ({d.ip}): {msg}")
+
+    def _apply_channel_names(self):
+        """With 'name channels' on: give the Dante channels of every reachable
+        AES67 device the names of the senders and receivers that use them
+        (channelnames.plan). Only what differs from what was last written is
+        sent; a channel no sender or receiver uses any more gets its factory
+        name back. Names set on the device by someone else are not looked at."""
+        if not self.config["name_channels"]:
+            return
+        from . import channelnames, dante, dante_defaults
+        with self.lock:
+            devices = [d for d in self.receivers.devices
+                       if d.reachable and d.aes67_enabled]
+            streams = [dict(s) for s in self.streams.values()
+                       if s["origin"] in ("dante", "dante-tx")]
+            receivers = [r for r in self.receivers.receivers.values()
+                         if r.dante_device_ip and not r.members]
+        changed = False
+        for d in devices:
+            if not self._identity_settled(d.ip):
+                continue
+            wanted = channelnames.plan(
+                d.name,
+                [(s["name"], self.sender_channels(s)) for s in streams
+                 if s.get("src_ip") == d.ip],
+                [(r.label, r.dante_base_channel, r.channels) for r in receivers
+                 if r.dante_device_ip == d.ip])
+            key = self._device_mac(d.ip) or dante_defaults.device_key(d)
+            done = self.config["channel_names"].setdefault(key, {})
+            jobs = [(k, name) for k, name in sorted(wanted.items()) if done.get(k) != name]
+            jobs += [(k, "") for k in sorted(done) if k not in wanted]
+            for k, name in jobs:
+                if (key, k, name) in self._channel_names_tried:
+                    continue
+                self._channel_names_tried.add((key, k, name))
+                direction, channel = k[:2], int(k[2:])
+                try:
+                    ok = dante.set_channel_name(d.ip, direction, channel, name)
+                except (OSError, ValueError) as e:
+                    ok = False
+                    self._log(f"Channel name for {d.name} {direction.upper()} {channel}: {e}")
+                if ok:
+                    if name:
+                        done[k] = name
+                    else:
+                        done.pop(k, None)
+                    changed = True
+                    self._channel_names_tried.discard((key, k, name))
+                    self._log(f"{d.name} ({d.ip}): {direction.upper()} channel {channel} "
+                              + (f"named {name}" if name else "has its factory name again"))
+                else:
+                    self._log(f"{d.name} ({d.ip}) did not take the name "
+                              f"{name or '(factory name)'} for {direction.upper()} channel "
+                              f"{channel} — not tried again until the gateway restarts")
+            if not done:
+                self.config["channel_names"].pop(key, None)
+        if changed:
+            self.config.save()
 
     AUTO_AES67_CONFIRM = 90         # s to wait for the device to confirm the setting
 

@@ -124,6 +124,8 @@ What to mind:
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
   rename, reboot, identify (flash the ID LED), set the AES67 receive latency, switch
   PTPv1 off and on — off is offered while the device's PTPv2 is on.
+- **Channel names:** with the option on, the Dante channels of a device are named after
+  the senders and receivers that use them ("Drums-1", "Drums-2").
 - **Level meters:** senders and receivers show a bar per channel with the level the
   device reports (dBFS), also for devices in other subnets.
 - **New devices are set up by default:** AES67 mode is switched on (the device reboots),
