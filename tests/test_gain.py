@@ -55,3 +55,75 @@ def test_avio_level_as_netaudio_builds_it():
     for bad in (("in", 1, 0), ("out", 1, 6), ("tx", 1, 1), ("in", 0, 1)):
         with pytest.raises(ValueError):
             dante.build_avio_level(*bad, mac=mac)
+
+
+def test_neutrik_address():
+    assert neutrik.parse_address("192.168.97.119:49280") == ("192.168.97.119", 49280)
+    assert neutrik.parse_address(" na2-preamp.simplexity.lab ") == ("na2-preamp.simplexity.lab", 49280)
+    assert neutrik.parse_address("na2:1234") == ("na2", 1234)
+    for bad in ("", "host:port", "a b", "host:0", "host:70000", "-x", "http://x"):
+        with pytest.raises(ValueError):
+            neutrik.parse_address(bad)
+
+
+def _device_that_answers(status=0):
+    """A TCP server that takes one command and answers like the NA2 did."""
+    import socket, threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    got = []
+
+    def run():
+        conn, _ = srv.accept()
+        with conn:
+            conn.sendall(H("3b01000b0000000401000200"))               # its keep-alive first
+            data = conn.recv(100)
+            got.append(data)
+            handle, value = data[14:18], data[-1:]
+            conn.sendall(H("3b0100140000000301000b000000") + handle + bytes([status]) + b"\x01" + value)
+        srv.close()
+    threading.Thread(target=run, daemon=True).start()
+    return srv.getsockname()[1], got
+
+
+def test_neutrik_set_value_over_tcp():
+    port, got = _device_that_answers()
+    assert neutrik.set_value("127.0.0.1", port, 1, neutrik.GAIN, 0x0B) == (True, "ok")
+    assert got == [H("3b01001b00000001010012000000040001010400010105000000010b")]
+    port, _ = _device_that_answers(status=5)
+    ok, msg = neutrik.set_value("127.0.0.1", port, 1, neutrik.HIGHPASS, 1)
+    assert not ok and "status 5" in msg
+    ok, msg = neutrik.set_value("127.0.0.1", 1, 1, neutrik.GAIN, 1, timeout=0.5)
+    assert not ok
+
+
+def test_engine_preamp(tmp_path, monkeypatch):
+    from legacy2nmos import config as config_mod, ui_state
+    from legacy2nmos.config import Config
+    from legacy2nmos.dante_devices import DanteDevice
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(Config({"auto_registrar": False}))
+    e.receivers.devices = [DanteDevice(name="Stagebox", ip="10.0.0.5", tx_channels=2,
+                                       rx_channels=2, manufacturer="Neutrik-AG", reachable=True,
+                                       aes67_enabled=True, mcast_prefix=69)]
+    monkeypatch.setattr(e, "_device_mac", lambda ip: "40:d8:55:0c:a5:c7")
+    sent = []
+    monkeypatch.setattr(neutrik, "set_value",
+                        lambda *a: sent.append(a) or (a[4] != 66, "refused"))
+    assert e.set_preamp("10.0.0.5", 1, "gain", 20)[0] is False          # no address yet
+    assert e.set_preamp_address("10.0.0.5", "not an address")[0] is False
+    assert e.set_preamp_address("10.0.0.9", "na2.lab")[0] is False
+    assert e.set_preamp_address("10.0.0.5", "na2.lab")[0] is True
+    assert e.set_preamp("10.0.0.5", 1, "gain", 20) == (True, "ok")
+    assert e.set_preamp("10.0.0.5", 2, "highpass", True) == (True, "ok")
+    assert e.set_preamp("10.0.0.5", 1, "gain", 66)[0] is False          # the device refuses
+    assert e.set_preamp("10.0.0.5", 1, "gain", 68)[0] is False          # out of range: not sent
+    assert e.set_preamp("10.0.0.5", 1, "phantom", 1)[0] is False
+    assert sent == [("na2.lab", 49280, 1, neutrik.GAIN, 20),
+                    ("na2.lab", 49280, 2, neutrik.HIGHPASS, 1),
+                    ("na2.lab", 49280, 1, neutrik.GAIN, 66)]
+    assert e.config["preamps"] == {"40:d8:55:0c:a5:c7": {
+        "address": "na2.lab:49280",
+        "channels": {"1": {"gain": 20}, "2": {"highpass": True}}}}

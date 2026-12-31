@@ -55,6 +55,7 @@ route added in one place and not the others fails there.
 | `POST /api/devices/latency` | Set a device's AES67 receive latency |
 | `POST /api/devices/ptpv1` | Switch a device's PTPv1 clock on or off |
 | `POST /api/devices/identify` | Flash a device's identify LED |
+| `POST /api/devices/preamp` | Neutrik NA2 preamp: `{ip, address}` sets where it is controlled (host or IP, `:port` optional); `{ip, channel, gain}` (dB, 0–67) or `{ip, channel, highpass}` sets an input |
 | `POST /api/devices/aes67` | Switch a device's AES67 mode on or off |
 | `POST /api/devices/reboot` | Reboot a device |
 | `POST /api/devices/rename` | Rename a device |

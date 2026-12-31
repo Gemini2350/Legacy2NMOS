@@ -1531,6 +1531,67 @@ class Engine:
         self._log(f"Identify sent to {dev.name} ({ip}) — its LED should flash")
         return True, "Identify sent — the device's LED flashes for a few seconds."
 
+    def preamp_key(self, ip):
+        """Under which key config["preamps"] holds this device."""
+        from . import dante_defaults
+        dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        return self._device_mac(ip) or (dante_defaults.device_key(dev) if dev else ip)
+
+    def set_preamp_address(self, ip, address):
+        """Where the preamp of a Neutrik NA2 is controlled (host or IP, with
+        or without :port; "" forgets it). The device has a second address for
+        that, which Dante does not tell. Returns (ok, msg)."""
+        from . import neutrik
+        if not self._known_dante_ip(ip):
+            return False, "no such device"
+        address = (address or "").strip()
+        if address:
+            try:
+                host, port = neutrik.parse_address(address)
+            except ValueError as e:
+                return False, str(e)
+            address = f"{host}:{port}"
+        with self.lock:
+            entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
+            entry["address"] = address
+            self.config.save()
+        return True, f"Preamp control address is {address}." if address else "Address removed."
+
+    def set_preamp(self, ip, channel, what, value):
+        """Set the gain (dB, 0..67) or the 80 Hz high-pass of an input of a
+        Neutrik NA2 and remember it — the value a device has cannot be read
+        yet. Returns (ok, msg)."""
+        from . import neutrik
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+            entry = dict(self.config["preamps"].get(self.preamp_key(ip)) or {})
+        if dev is None:
+            return False, "no such device"
+        if not entry.get("address"):
+            return False, "enter the preamp control address of this device first"
+        if what not in ("gain", "highpass"):
+            return False, "only gain and high-pass can be set"
+        try:
+            channel = int(channel)
+            value = int(value) if what == "gain" else int(bool(value))
+            host, port = neutrik.parse_address(entry["address"])
+            neutrik.build_set(channel, neutrik.GAIN if what == "gain" else neutrik.HIGHPASS, value)
+        except (TypeError, ValueError) as e:
+            return False, str(e)
+        ok, msg = neutrik.set_value(
+            host, port, channel, neutrik.GAIN if what == "gain" else neutrik.HIGHPASS, value)
+        text = f"{value} dB gain" if what == "gain" else f"80 Hz high-pass {'on' if value else 'off'}"
+        if not ok:
+            self._log(f"{dev.name} input {channel}: {text} not set — {msg}")
+            return False, msg
+        with self.lock:
+            entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
+            entry.setdefault("channels", {}).setdefault(str(channel), {})[what] = (
+                value if what == "gain" else bool(value))
+            self.config.save()
+        self._log(f"{dev.name} input {channel}: {text}")
+        return True, "ok"
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 

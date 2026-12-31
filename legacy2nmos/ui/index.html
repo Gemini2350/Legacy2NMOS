@@ -169,6 +169,28 @@
   </div>
 </div>
 
+<!-- Preamp modal (Neutrik NA2) -->
+<div class="modal-backdrop" id="modal-preamp" hidden>
+  <div class="modal">
+    <h2 id="preamp-title">Preamp</h2>
+    <p class="hint">Gain and 80 Hz high-pass of the inputs. The preamp is not
+    controlled over Dante: the device has a second network address for it, which
+    Neutrik's controller shows. The values here are what this gateway last set —
+    it cannot read them from the device yet.</p>
+    <label>Preamp control address
+      <span class="preamp-address">
+        <input type="text" id="preamp-address" placeholder="host name or IP, e.g. 192.168.97.119:49280">
+        <button class="secondary" id="btn-preamp-address">Save</button>
+      </span>
+    </label>
+    <div id="preamp-inputs"></div>
+    <div class="error" id="preamp-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- Channel matrix modal -->
 <div class="modal-backdrop" id="modal-matrix" hidden>
   <div class="modal modal-wide">

@@ -34,6 +34,7 @@ function applyFeatureTabs(vis) {
 
 // ---------------------------------------------------------------- polling
 
+let lastDevices = [];         // the Dante devices of the last /api/state
 let inlineEditing = false;   // a name is being renamed in place (editInPlace)
 
 async function refresh() {
@@ -47,6 +48,7 @@ async function refresh() {
   if (inlineEditing) return;      // a name is being typed: the lists stay as they are
 
   running = state.running;
+  lastDevices = (state.dante && state.dante.devices) || [];
   $("btn-toggle").textContent = running ? "Stop" : "Start";
   if (state.version) {
     $("settings-version").textContent = "Legacy2NMOS v" + state.version;
@@ -533,6 +535,8 @@ function deviceRow(e, open) {
   const menuItems = [
     d.reachable ? `<button data-identify="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Flash this device's ID LED for a few seconds (Dante Controller's Identify)">Identify</button>` : "",
+    d.preamp ? `<button data-preamp="${esc(d.ip)}"
+          title="Gain and 80 Hz high-pass of this device's inputs">Preamp…</button>` : "",
     d.reachable && ptpv2On && d.clock_ptpv1 !== "off"
       ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Disable PTPv1 (the Dante-native clock) on this device — offered while PTPv2 is on, which then carries the clock. Stops its Dante-native clock.">Disable PTPv1</button>` : "",
@@ -1042,6 +1046,60 @@ function ago(ts) {
 // ---------------------------------------------------------------- modals
 
 function openModal(id) { $(id).hidden = false; }
+
+// Preamp of a Neutrik NA2: the address it is controlled at, then gain and
+// high-pass per input. A control sends its value when it is let go.
+let preampIp = "";
+function openPreamp(ip, keepError) {
+  const d = lastDevices.find((x) => x.ip === ip);
+  if (!d || !d.preamp) return;
+  preampIp = ip;
+  $("preamp-title").textContent = `Preamp — ${d.name}`;
+  $("preamp-address").value = d.preamp.address;
+  if (!keepError) $("preamp-error").textContent = "";
+  const off = d.preamp.address ? "" : "disabled";
+  $("preamp-inputs").innerHTML = Array.from({ length: d.preamp.inputs }, (_, i) => {
+    const ch = i + 1, was = d.preamp.channels[ch] || {};
+    const gain = was.gain === undefined ? null : was.gain;
+    return `<div class="preamp-row" data-ch="${ch}">
+      <span class="preamp-name">Input ${ch}</span>
+      <input type="range" min="0" max="67" step="1" value="${gain === null ? 0 : gain}" ${off}
+        aria-label="Gain of input ${ch} in dB">
+      <span class="preamp-db">${gain === null ? "not set" : gain + " dB"}</span>
+      <label class="preamp-hp"><input type="checkbox" ${was.highpass ? "checked" : ""} ${off}> 80 Hz</label>
+    </div>`;
+  }).join("");
+  openModal("modal-preamp");
+}
+
+async function preampPost(body) {
+  const r = await fetch("/api/devices/preamp", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ip: preampIp, ...body }),
+  });
+  const res = await r.json().catch(() => ({}));
+  $("preamp-error").textContent = r.ok ? "" : (res.message || "Request failed.");
+  await refresh();
+  return r.ok;
+}
+
+$("btn-preamp-address").onclick = async () => {
+  if (await preampPost({ address: $("preamp-address").value.trim() })) openPreamp(preampIp);
+};
+$("preamp-inputs").addEventListener("input", (e) => {
+  if (e.target.type === "range") {
+    e.target.closest(".preamp-row").querySelector(".preamp-db").textContent = e.target.value + " dB";
+  }
+});
+$("preamp-inputs").addEventListener("change", async (e) => {
+  const row = e.target.closest(".preamp-row");
+  if (!row) return;
+  const channel = parseInt(row.dataset.ch, 10);
+  const ok = await preampPost(e.target.type === "range"
+    ? { channel, gain: parseInt(e.target.value, 10) }
+    : { channel, highpass: e.target.checked });
+  if (!ok) openPreamp(preampIp, true);  // back to what the gateway last set
+});
 function closeModals() {
   document.querySelectorAll(".modal-backdrop").forEach((m) => (m.hidden = true));
 }
@@ -1541,6 +1599,8 @@ async function handleAction(e) {
       `Audio on this device is interrupted while it restarts.`)) return;
     await devicePost("/api/devices/reboot", { ip: d.reboot });
     refresh();
+  } else if (d.preamp) {
+    openPreamp(d.preamp);
   } else if (d.identify) {
     await devicePost("/api/devices/identify", { ip: d.identify });
     // nothing to refresh — the device just flashes its LED

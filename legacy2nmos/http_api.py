@@ -42,6 +42,7 @@ ROUTES = (
     ("POST", "/api/devices/latency", "set a device's AES67 receive latency"),
     ("POST", "/api/devices/ptpv1", "switch a device's PTPv1 clock on or off"),
     ("POST", "/api/devices/identify", "flash a device's identify LED"),
+    ("POST", "/api/devices/preamp", "preamp of a Neutrik NA2: control address, gain, high-pass"),
     ("POST", "/api/devices/aes67", "switch a device's AES67 mode on or off"),
     ("POST", "/api/devices/reboot", "reboot a device"),
     ("POST", "/api/devices/rename", "rename a device"),
@@ -189,6 +190,15 @@ def post(h, engine, config, path):
             ok, msg = engine.set_device_ptpv1(ip, bool(body.get("enabled")))
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
+        if path == "/api/devices/preamp":
+            body = json.loads(h.read_body() or b"{}")
+            ip = (body.get("ip") or "").strip()
+            if "address" in body:
+                ok, msg = engine.set_preamp_address(ip, body.get("address") or "")
+            else:
+                what = "gain" if "gain" in body else "highpass"
+                ok, msg = engine.set_preamp(ip, body.get("channel"), what, body.get(what))
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path in ("/api/devices/aes67", "/api/devices/reboot",
                     "/api/devices/identify", "/api/devices/rename"):
             body = json.loads(h.read_body() or b"{}")

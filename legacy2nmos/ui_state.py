@@ -74,6 +74,13 @@ def dante_view(engine, dante_state):
                  else {"description": "", "tags": {}, "device_tags": {}})
         d["tx_suggest"] = engine._free_multicast(d["ip"], d.get("mcast_prefix"))
         d["mac"] = engine._device_mac(d["ip"])
+        # a Neutrik NA2 has a preamp on its inputs; what is shown is what this
+        # gateway last set, the device cannot be asked yet
+        d["preamp"] = None
+        if "neutrik" in (d.get("manufacturer") or "").lower() and d.get("tx_channels"):
+            saved = engine.config["preamps"].get(engine.preamp_key(d["ip"])) or {}
+            d["preamp"] = {"address": saved.get("address", ""), "inputs": d["tx_channels"],
+                           "channels": saved.get("channels", {})}
         since = engine._aes67_pending.get(d["ip"])
         if since is None:
             continue

@@ -816,3 +816,13 @@ input.inline-edit { font: inherit; font-weight: 600; margin: 0; padding: 1px 6px
 #notes-tags { width: 100%; font: inherit; resize: vertical; }
 .dev-line .c2 .tags { display: flex; margin: 2px 0 0; }
 td.name .tags { display: flex; margin: 2px 0 0; }
+
+/* Preamp of a Neutrik NA2 */
+.preamp-address { display: flex; gap: 8px; }
+#preamp-inputs { max-height: 50vh; overflow-y: auto; }
+.preamp-address input { flex: 1; min-width: 0; }
+.preamp-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 64px auto;
+  gap: 12px; align-items: center; margin: 12px 0; }
+.preamp-row input[type=range] { width: 100%; }
+.preamp-db { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.preamp-hp { display: flex; gap: 6px; align-items: center; margin: 0; white-space: nowrap; }

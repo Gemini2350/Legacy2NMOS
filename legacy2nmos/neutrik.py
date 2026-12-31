@@ -25,11 +25,18 @@ From Gain.pcapng (Neutrik's DPRO Controller, 2026-12-31):
                 the wrong switch can damage what is plugged in.
 
 NOT in the capture: how the connection starts (it was already open) and how
-the current values are read. LIVE UNVERIFIED.
+the current values are read. set_value opens a connection, sends the one
+command and waits for its response — whether the device wants more than that
+on a fresh connection is not known. LIVE UNVERIFIED.
 """
 from __future__ import annotations
 
+import re
+import socket
 import struct
+import time
+
+DEFAULT_PORT = 49280
 
 SYNC = 0x3B
 COMMAND, NOTIFICATION, RESPONSE, KEEPALIVE = 1, 2, 3, 4
@@ -79,3 +86,45 @@ def parse_response(body: bytes):
         return None
     size, handle, status, count = struct.unpack_from("<IIBB", body)
     return handle, status, body[10:10 + count]
+
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
+
+
+def parse_address(text: str):
+    """"host", "host:port" -> (host, port); a host name or an IPv4 address,
+    without a port the one the device announced in the capture (49280)."""
+    host, sep, port = (text or "").strip().rpartition(":")
+    if not sep:
+        host, port = port, str(DEFAULT_PORT)
+    if not _HOST_RE.match(host) or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("address must be a host name or IP address, optionally with :port")
+    return host, int(port)
+
+
+def set_value(host: str, port: int, channel: int, parameter: int, value: int,
+              timeout: float = 3.0):
+    """Send one set command and wait for its response. -> (ok, message)."""
+    command = build_set(channel, parameter, value)
+    handle = object_number(channel, parameter)
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            s.sendall(command)
+            deadline, buffer = time.time() + timeout, b""
+            while time.time() < deadline:
+                s.settimeout(max(0.05, deadline - time.time()))
+                data = s.recv(4096)
+                if not data:
+                    return False, "the device closed the connection"
+                pdus, buffer = split(buffer + data)
+                for kind, body in pdus:
+                    answer = parse_response(body) if kind == RESPONSE else None
+                    if answer and answer[0] == handle:
+                        if answer[1] == 0:
+                            return True, "ok"
+                        return False, f"the device refused (status {answer[1]})"
+    except socket.timeout:
+        pass
+    except OSError as e:
+        return False, f"{host}:{port}: {e}"
+    return False, f"{host}:{port} did not answer the command"

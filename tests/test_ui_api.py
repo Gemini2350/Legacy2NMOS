@@ -138,6 +138,9 @@ CASES = [
      {"ok": True, "message": "ok"}, ("reboot_device", ("10.0.0.1",), {})),
     ("POST", "/api/devices/identify", "/api/devices/identify", {"ip": "10.0.0.1"},
      {"ok": True, "message": "ok"}, ("set_device_identify", ("10.0.0.1",), {})),
+    ("POST", "/api/devices/preamp", "/api/devices/preamp",
+     {"ip": "10.0.0.1", "address": "na2.lab:49280"}, {"ok": True, "message": "ok"},
+     ("set_preamp_address", ("10.0.0.1", "na2.lab:49280"), {})),
     ("POST", "/api/devices/rename", "/api/devices/rename", {"ip": "10.0.0.1", "name": "Foyer"},
      {"ok": True, "message": "ok"}, ("rename_device", ("10.0.0.1", "Foyer"), {})),
     ("POST", "/api/devices/tx", "/api/devices/tx",
@@ -177,6 +180,14 @@ def test_route_answers_and_asks_the_engine(api, method, route, path, body, answe
     if answer is not None:
         assert got == answer
     assert api.engine.calls == ([asked] if asked else [])
+
+
+def test_preamp_route_sets_gain_and_highpass(api):
+    assert api("POST", "/api/devices/preamp", {"ip": "10.0.0.1", "channel": 2, "gain": 30})[0] == 200
+    assert api("POST", "/api/devices/preamp",
+               {"ip": "10.0.0.1", "channel": 1, "highpass": True})[0] == 200
+    assert api.engine.calls == [("set_preamp", ("10.0.0.1", 2, "gain", 30), {}),
+                                ("set_preamp", ("10.0.0.1", 1, "highpass", True), {})]
 
 
 def test_settings_are_written_only_where_allowed(api):

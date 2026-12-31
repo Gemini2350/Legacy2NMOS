@@ -124,6 +124,8 @@ What to mind:
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
   rename, reboot, identify (flash the ID LED), set the AES67 receive latency, switch
   PTPv1 off and on — off is offered while the device's PTPv2 is on.
+- **Preamp of a Neutrik NA2-IO-DPRO:** gain and 80 Hz high-pass of its inputs, from the
+  device menu. The preamp has its own network address, which is entered once.
 - **Level meters:** senders and receivers show a bar per channel with the level the
   device reports (dBFS), also for devices in other subnets.
 - **New devices are set up by default:** AES67 mode is switched on (the device reboots),
