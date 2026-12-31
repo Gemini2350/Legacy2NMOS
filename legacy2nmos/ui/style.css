@@ -831,7 +831,7 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 #preamp-outputs:not(:empty) { border-top: 1px solid #e3dfd5; margin-top: 6px; }
 .preamp-row.out { grid-template-columns: 62px minmax(0, 1fr) 58px auto; }
 .preamp-address input { flex: 1; min-width: 0; }
-.preamp-row { display: grid; grid-template-columns: 62px minmax(0, 1fr) 58px auto auto auto;
+.preamp-row { display: grid; grid-template-columns: 62px minmax(0, 1fr) 58px auto auto auto auto;
   gap: 12px; align-items: center; margin: 12px 0; }
 .preamp-row input[type=range] { width: 100%; }
 .preamp-db { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
@@ -859,3 +859,22 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .dev-line .c6.num:not(.bad) { color: var(--rx); font-weight: 700; }
 .lane:not(.empty) .lane-title.tx { color: var(--accent); }
 .lane:not(.empty) .lane-title.rx { color: var(--rx); }
+/* the tags come straight after the name; the buttons that show when the row is
+   pointed at follow them, so they leave no gap in front of the tags */
+.lane tr.rx-row td.name .name-wrap, .lane tr.tx-row td.name .name-wrap { display: contents; }
+.lane tr.rx-row td.name .name-text, .lane tr.tx-row td.name .name-text { min-width: 0; }
+.lane tr.rx-row td.name .tags, .lane tr.tx-row td.name .tags { order: 1; }
+.lane tr.rx-row td.name button.pencil, .lane tr.rx-row td.name .tagbtn,
+.lane tr.tx-row td.name button.pencil, .lane tr.tx-row td.name .tagbtn { order: 2; flex: none; }
+/* a long name keeps its room; the tags give way first */
+.lane tr.rx-row td.name .tags, .lane tr.tx-row td.name .tags { flex-shrink: 50; }
+/* until the row is pointed at, its hidden buttons take no room either */
+@media (hover: hover) {
+  .lane tr.rx-row:not(:hover):not(:focus-within) td.name button.pencil,
+  .lane tr.rx-row:not(:hover):not(:focus-within) td.name .tagbtn:not(.has),
+  .lane tr.tx-row:not(:hover):not(:focus-within) td.name button.pencil,
+  .lane tr.tx-row:not(:hover):not(:focus-within) td.name .tagbtn:not(.has) {
+    max-width: 0; padding-left: 0; padding-right: 0; border-width: 0; margin-left: -6px;
+    overflow: hidden;
+  }
+}

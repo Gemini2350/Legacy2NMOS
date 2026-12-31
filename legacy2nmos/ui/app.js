@@ -1109,6 +1109,7 @@ function openPreamp(ip, keepError) {
       <select data-what="line" ${off} aria-label="MIC or LINE on input ${ch}">
         <option value="0" ${was.line ? "" : "selected"}>MIC</option>
         <option value="1" ${was.line ? "selected" : ""}>LINE</option></select>
+      <label class="preamp-hp"><input type="checkbox" data-what="pad" ${was.pad ? "checked" : ""} ${off}> Pad</label>
       <label class="preamp-hp"><input type="checkbox" data-what="highpass" ${was.highpass ? "checked" : ""} ${off}> 80 Hz</label>
       <label class="preamp-hp"><input type="checkbox" data-what="phantom" ${was.phantom ? "checked" : ""} ${off}> +48 V</label>
     </div>`;

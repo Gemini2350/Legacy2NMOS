@@ -25,6 +25,11 @@ From Gain.pcapng (Neutrik's DPRO Controller, 2026-12-31):
             3 and 8 told apart by Gain2.pcapng (first MIC/LINE on both
             channels, both left on MIC, then +48 V on both, both left off).
 
+  Pad (Pad.pcapng, both inputs: out, in, out): parameter 2 (0/1, 1 = pad in,
+  method 4). That capture also starts with the TCP connection: the controller
+  sends its first command right after the handshake, there is no login. Its
+  first requests go to other objects; none of them reads a gain or a switch.
+
   Outputs (Ausgang.pcapng, output 1 only; the object is numbered like an
   input's, 01 <channel> 00 <parameter>):
   parameter 5 = mute (0/1, 1 = muted, method 4)
@@ -50,6 +55,7 @@ SYNC = 0x3B
 COMMAND, NOTIFICATION, RESPONSE, KEEPALIVE = 1, 2, 3, 4
 
 HIGHPASS = 1
+PAD = 2
 PHANTOM = 3
 GAIN = 4
 MUTE = 5            # output
@@ -57,7 +63,7 @@ OUT_LEVEL = 7       # output
 LINE = 8
 GAIN_MAX = 67
 OUT_LEVEL_MAX = 255
-_METHOD = {HIGHPASS: 4, PHANTOM: 4, GAIN: 5, LINE: 4, MUTE: 4, OUT_LEVEL: 6}
+_METHOD = {HIGHPASS: 4, PAD: 4, PHANTOM: 4, GAIN: 5, LINE: 4, MUTE: 4, OUT_LEVEL: 6}
 _MAX = {GAIN: GAIN_MAX, OUT_LEVEL: OUT_LEVEL_MAX}
 
 
@@ -70,8 +76,8 @@ def _pdu(kind: int, body: bytes) -> bytes:
 
 
 def build_set(channel: int, parameter: int, value: int) -> bytes:
-    """Set the gain (0..67) or a switch (0/1: high-pass, +48 V, LINE instead
-    of MIC) of an input channel, or the mute (0/1) or level (0..255) of an
+    """Set the gain (0..67) or a switch (0/1: high-pass, pad, +48 V, LINE
+    instead of MIC) of an input channel, or the mute (0/1) or level (0..255) of an
     output channel."""
     if parameter not in _METHOD:
         raise ValueError("no such parameter")

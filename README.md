@@ -124,8 +124,8 @@ What to mind:
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
   rename, reboot, identify (flash the ID LED), set the AES67 receive latency, switch
   PTPv1 off and on — off is offered while the device's PTPv2 is on.
-- **Preamp of a Neutrik NA2-IO-DPRO:** gain, MIC/LINE, 80 Hz high-pass and +48 V of its
-  inputs, mute and level of its outputs, from the device menu. The preamp has its own
+- **Preamp of a Neutrik NA2-IO-DPRO:** gain, MIC/LINE, pad, 80 Hz high-pass and +48 V of
+  its inputs, mute and level of its outputs, from the device menu. The preamp has its own
   network address (host name or IP), which is entered once.
 - **Analog level of an AVIO adapter:** the five fixed levels per channel, from the device
   menu. A change made elsewhere, such as in Dante Controller, shows up as well.
