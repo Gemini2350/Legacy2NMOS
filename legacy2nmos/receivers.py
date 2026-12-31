@@ -62,8 +62,6 @@ class ReceiverManager:
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
-        self._started = time.time()     # see refresh_devices: known devices are asked at start
-        self._left_alone = set()        # addresses that stopped answering in this run
         self.gave_up = set()  # announced devices that stopped answering in the last
                               # scan: no longer asked (see refresh_devices)
         self._netaudio_missing_logged = False
@@ -643,17 +641,15 @@ class ReceiverManager:
         unanswered = {}
         gave_up = set()
         known = dante.announced_devices()   # cross-subnet discovery is always on
-        # ... and, for the first minutes after the gateway started, every
-        # device that has a receiver here. A device in another subnet
-        # announces itself when it boots, not when the gateway does: after a
-        # restart it would not be asked although it answers. One that stopped
-        # answering in this run is left alone as before.
-        self._left_alone -= set(dante.ANNOUNCED)        # announced itself again
-        if time.time() - self._started <= dante.ANNOUNCE_MAX_AGE:
-            with self.lock:
-                ours = {rx.dante_device_ip for rx in self.receivers.values()
-                        if rx.dante_device_ip}
-            known = sorted(set(known) | (ours - self._left_alone))
+        # ... and every device that has a receiver here, announced or not. A
+        # device in another subnet announces itself when it boots, not when
+        # the gateway does: after a restart it would not be asked although it
+        # answers. Devices are told apart by their MAC, so asking an address
+        # again cannot bring a device in twice.
+        with self.lock:
+            ours = {rx.dante_device_ip for rx in self.receivers.values()
+                    if rx.dante_device_ip}
+        known = sorted(set(known) | ours)
         for ip in known:
             if ip in found:
                 continue
@@ -677,9 +673,10 @@ class ReceiverManager:
                 if dev is None:
                     dante.forget_announced(ip)
                     gave_up.add(ip)
-                    self._left_alone.add(ip)
-                    self.log(f"Dante device {ip} (found by DNS discovery) no longer "
-                             f"answers — not asked again until it announces itself here")
+                    self.log(f"Dante device {ip} (found by DNS discovery) no longer answers — "
+                             + ("asked again with every scan, it has receivers here"
+                                if ip in ours else
+                                "not asked again until it announces itself here"))
                     continue
             if dev is None:
                 # It reaches us but cannot be asked: say why instead of
