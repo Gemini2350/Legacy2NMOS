@@ -850,3 +850,9 @@ td.name .tags { display: flex; margin: 2px 0 0; }
   align-items: center; margin: 10px 0; }
 
 .badge.small { font-size: 0.72rem; }
+/* tags of a sender or receiver sit on the line of its name, not under it */
+.lane td.name { display: flex; align-items: center; gap: 6px; }
+.lane td.name .name-wrap { flex: 0 1 auto; }
+.lane td.name .tags { display: flex; flex: 0 2 auto; gap: 4px; min-width: 0; margin: 0;
+  overflow: hidden; flex-wrap: nowrap; }
+.lane td.name .tags .tagchip { flex: none; }
