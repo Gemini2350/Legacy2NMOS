@@ -248,7 +248,7 @@ STATE_KEYS = {"version", "sap_enabled", "dante_enabled", "lawo_enabled", "cymati
               "auto_registrar", "search_domains", "search_domain_source", "registrar_domain",
               "sap_packets", "streams", "dante", "lawo", "cymatic", "log"}
 DANTE_KEYS = {"receivers", "devices", "devices_updated", "unanswered", "device_names",
-              "announced"}
+              "announced", "offline"}
 RECEIVER_KEYS = {"nmos_id", "label", "dante_device_ip", "dante_base_channel", "channels",
                  "stream_channels", "members",
                  "active", "source", "sender_id", "stream_health", "rx_status_codes",

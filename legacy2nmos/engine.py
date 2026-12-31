@@ -1066,6 +1066,8 @@ class Engine:
             # also when only flows tied it to us (they left the registry with
             # it): that is how it is recognised on a new address later.
             wanted |= {ip for ip in self._offline if ip in self.config["device_names"]}
+            # ... and one remembered for its flows from before a restart
+            wanted |= set(self.config["flow_devices"])
         moved = False
         if only_ip is not None:
             wanted &= {only_ip}
@@ -1104,13 +1106,14 @@ class Engine:
 
     def _sender_device_ips(self):
         """Addresses of the Dante devices that have a sender here: the flows
-        seen in this run, and the ones made or mapped here before (their
-        channels are kept in the configuration, so they are known after a
-        restart). The scan asks them also when they do not announce themselves."""
+        seen in this run, and — known after a restart — the devices that had a
+        flow when last asked and the flows made or mapped here. The scan asks
+        them also when they do not announce themselves."""
         with self.lock:
             ips = {s["src_ip"] for s in self.streams.values()
                    if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
             ips |= {key.split("|")[0] for key in self.config["flow_channels"]}
+            ips |= set(self.config["flow_devices"])
         return ips
 
     def _replaced_devices(self, ips):
@@ -1211,6 +1214,8 @@ class Engine:
             chans = self.config["flow_channels"]
             for key in [k for k in chans if k.startswith(old + "|")]:
                 chans[new + key[len(old):]] = chans.pop(key)
+            self.config["flow_devices"] = sorted(
+                {new if k == old else k for k in self.config["flow_devices"]})
             for done in ("auto_done_rx", "auto_done_tx"):
                 self.config[done] = [new if k == old else k for k in self.config[done]]
             latency = self.config["auto_done_latency"]
@@ -1419,6 +1424,8 @@ class Engine:
             chans = self.config["flow_channels"]
             for key in [k for k in chans if k.startswith(ip + "|")]:
                 del chans[key]
+            if ip in self.config["flow_devices"]:
+                self.config["flow_devices"].remove(ip)
             self.config["annotations"].pop("device:" + self._dante_device_id(ip), None)
             self.config["device_ids"].pop(ip, None)
             self.config["device_macs"].pop(ip, None)
@@ -2519,6 +2526,15 @@ class Engine:
                        and (only_ip is None or d.ip == only_ip)]
         # a device seen for the first time waits for its MAC (see _identity_settled)
         devices = [d for d in devices if self._identity_settled(d.ip)]
+        # Remember which devices have a flow, whoever made it: after a restart
+        # they are asked without waiting for their announcement.
+        with self.lock:
+            remembered = set(self.config["flow_devices"])
+            now = (remembered - {d.ip for d in devices if not d.flows}) \
+                | {d.ip for d in devices if d.flows}
+            if now != remembered:
+                self.config["flow_devices"] = sorted(now)
+                self.config.save()
         for d in devices:
             keys = set()
             for sdp in d.flows.values():

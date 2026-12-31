@@ -374,3 +374,45 @@ def test_a_device_with_only_senders_is_asked_without_an_announcement(tmp_path, m
     assert sorted(d.ip for d in e.receivers.devices) == ["192.168.5.8", "192.168.5.9"]
     dante.ANNOUNCED.clear()
     dante.ANSWERED.clear()
+
+
+def test_a_device_whose_flows_were_made_elsewhere_is_remembered(tmp_path, monkeypatch):
+    """A flow made in Dante Controller leaves nothing in the configuration but
+    this: the address of its device. After a restart the device is asked
+    without waiting for its announcement."""
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+    sdp = ("v=0\r\no=- 1 2 IN IP4 192.168.5.8\r\ns=AVIO : 2\r\nc=IN IP4 239.69.5.8/32\r\n"
+           "t=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")
+    e = Engine(config_mod.Config({"auto_registrar": False}))
+    with_flow = _dev("192.168.5.8", "AVIO", via_dns=True, reachable=True,
+                     flows={2: sdp}, flows_at=time.time())
+    without = _dev("192.168.5.9", "Idle", via_dns=True, reachable=True,
+                   flows={}, flows_at=time.time())
+    e.receivers.devices = [with_flow, without]
+    e._sync_dante_flows()
+    assert e.config["flow_devices"] == ["192.168.5.8"]
+
+    # a new process: nothing announced, and the device is asked all the same
+    e2 = Engine(config_mod.Config.load())
+    assert e2._sender_device_ips() == {"192.168.5.8"}
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    asked = []
+    monkeypatch.setattr(dante_devices, "query_announced_device",
+                        lambda ip: asked.append(ip) or with_flow)
+    e2.receivers.refresh_devices()
+    assert asked == ["192.168.5.8"] and [d.ip for d in e2.receivers.devices] == ["192.168.5.8"]
+
+    # its last flow is deleted: no longer remembered; removing a device forgets it too
+    with_flow.flows, with_flow.flows_at = {}, time.time() + 1
+    e2._sync_dante_flows()
+    assert e2.config["flow_devices"] == []
+    e2.config["flow_devices"] = ["192.168.5.8"]
+    e2._offline.add("192.168.5.8")
+    e2.receivers.devices = []                              # it does not answer any more
+    assert e2.remove_device("192.168.5.8")[0] is True
+    assert e2.config["flow_devices"] == []
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()

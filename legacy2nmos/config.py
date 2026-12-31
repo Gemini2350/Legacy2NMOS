@@ -32,6 +32,8 @@ DEFAULTS = {
                                  # how it is told from others and found on a new address
     "mac_ids": False,            # set once the ids of the devices known before
                                  # MAC-derived ids existed were kept (see engine)
+    "flow_devices": [],          # device ips that had a TX flow when last asked: the scan
+                                 # asks them also when they do not announce themselves
     "flow_names": {},            # "mcast:port" -> custom NMOS label (survives SAP)
     "annotations": {},           # IS-13: "<kind>:<id>" -> {label, description, tags}
     "sap_enabled": False,        # run the SAP discovery listener + show its tab
