@@ -189,7 +189,7 @@ button.filter.on .count { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .dev-line {
   display: grid;
   grid-template-columns:
-    minmax(250px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
+    minmax(250px, 2.2fr) 118px minmax(110px, 1.5fr) 140px minmax(150px, 1.6fr)
     52px 52px 84px 190px;
   align-items: center;
   gap: 0 12px;
@@ -331,11 +331,11 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 /* narrower: type and latency go first, then the columns close up, then the
    list becomes two-line entries — the name keeps its room at every step */
 @container (max-width: 1150px) {
-  .dev-line { grid-template-columns: minmax(250px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
+  .dev-line { grid-template-columns: minmax(250px, 2fr) 118px 140px minmax(140px, 1.4fr) 52px 52px 190px; }
   .dev-line .c2, .dev-line .c7 { display: none; }
 }
 @container (max-width: 980px) {
-  .dev-line { grid-template-columns: minmax(240px, 2fr) 110px 90px minmax(110px, 1fr) 44px 44px 176px;
+  .dev-line { grid-template-columns: minmax(240px, 2fr) 110px 136px minmax(110px, 1fr) 44px 44px 176px;
     gap: 0 8px; }
 }
 @container (max-width: 840px) {
@@ -882,3 +882,4 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 /* a device without an AES67 mode is only listed: its line steps back */
 .dev-line.no-aes67 .dev-name, .dev-line.no-aes67 .c1, .dev-line.no-aes67 .c2,
 .dev-line.no-aes67 .c5.num, .dev-line.no-aes67 .c6.num { color: var(--text-dim); font-weight: 400; }
+.dev-line .c3 > span[title] { display: inline-flex; align-items: center; }
