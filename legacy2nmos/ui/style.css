@@ -779,3 +779,8 @@ label { display: block; font-size: 0.8rem; color: var(--text-dim); margin-bottom
 
 /* a name being renamed where it stands */
 input.inline-edit { font: inherit; font-weight: 600; margin: 0; padding: 1px 6px; width: 220px; max-width: 100%; min-width: 0; border: 1px solid var(--rx); background: #fff; color: var(--text); }
+
+/* About, at the end of the settings */
+.about { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.about h3 { margin: 0 0 4px; font-size: 0.85rem; }
+.about p { margin: 0 0 4px; font-size: 0.82rem; }

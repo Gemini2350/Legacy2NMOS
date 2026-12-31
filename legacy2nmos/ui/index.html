@@ -13,7 +13,7 @@
 <header>
   <div class="brand">
     <h1>Legacy2NMOS <span id="app-version" class="app-version"></span></h1>
-    <span class="subtitle">Legacy audio sources &rarr; NMOS</span>
+    <span class="subtitle">Dante and AES67 &harr; NMOS</span>
   </div>
   <div class="header-status">
     <span id="registry-chip" class="chip">registry</span>
@@ -392,9 +392,17 @@
         <input type="number" id="cfg-recheck">
       </label>
     </div>
+    <div class="about">
+      <h3>About</h3>
+      <p><span id="settings-version">Legacy2NMOS</span> &middot; Oliver Ettlin &middot;
+        <a href="https://github.com/Gemini2350/Legacy2NMOS" target="_blank" rel="noopener">Gemini2350</a>
+        &middot; Simplexity</p>
+      <p class="note">Built on reverse engineering from packet captures. An independent
+        project, not affiliated with, endorsed by or supported by Audinate.</p>
+    </div>
     <div class="error" id="settings-error"></div>
     <div class="modal-actions">
-      <span class="note" id="settings-version" style="margin-right:auto">Legacy2NMOS</span>
+      <span style="margin-right:auto"></span>
       <button class="secondary" data-close>Cancel</button>
       <button class="primary" id="btn-settings-save">Save &amp; restart engine</button>
     </div>
