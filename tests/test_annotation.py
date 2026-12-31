@@ -159,7 +159,8 @@ def test_description_and_tags(api):
     # the same on a device, a sender and the node
     for path in (f"node/devices/{x['d1']}", f"node/senders/{x['stream']['sender_id']}", "node/self"):
         body = call(path, {"description": "Notiz", "tags": {USER + "k": ["v"]}})[1]
-        assert body["description"] == "Notiz" and body["tags"] == {USER + "k": ["v"]}
+        own = {k: v for k, v in body["tags"].items() if k.startswith(USER)}
+        assert body["description"] == "Notiz" and own == {USER + "k": ["v"]}
     # a sender's notes are kept with its address, so they survive a new sender id
     assert e.config["annotations"]["sender:239.69.1.1:5004"]["description"] == "Notiz"
     # reset everything: what is left is what the receiver inherits from its device
@@ -231,3 +232,36 @@ def test_what_is_refused(api):
     assert e.receivers.get(x["rx"].nmos_id).label == "AVIO RX"       # nothing was applied
     assert call("node/flows/00000000-0000-4000-8000-000000000000", {"label": "x"})[0] == 404
     assert call(path, method="OPTIONS")[0] == 200
+
+
+def test_devices_and_the_node_say_what_they_are(api):
+    """BCP-002-02: manufacturer, product, instance identifier and function."""
+    e, call, x = api
+    asset = "urn:x-nmos:tag:asset:"
+    x["avio"].manufacturer, x["avio"].product = "Audinate", "AVIO-USB"
+    e.config["device_macs"]["10.0.0.1"] = "00:1d:c1:52:66:a3"
+    tags = e._build_dante_device(x["d1"], "10.0.0.1")["tags"]
+    assert tags == {asset + "manufacturer/v1.0": ["Audinate"], asset + "product/v1.0": ["AVIO-USB"],
+                    asset + "instance-id/v1.0": ["00:1d:c1:52:66:a3"],
+                    asset + "function/v1.0": ["Dante device"]}
+    # while the device does not answer, what was registered stays
+    e._devices[x["d1"]] = {"label": "AVIOUSBC", "tags": dict(tags)}
+    x["avio"].reachable, x["avio"].manufacturer = False, ""
+    assert e._build_dante_device(x["d1"], "10.0.0.1")["tags"] == tags
+    e._devices.pop(x["d1"])
+    x["avio"].reachable, x["avio"].manufacturer = True, "Audinate"
+    # a device that reports nothing about itself still has every tag, each with one value
+    other = e._build_dante_device(x["d2"], "10.0.0.2")["tags"]
+    assert sorted(k[len(asset):] for k in other) == [
+        "function/v1.0", "instance-id/v1.0", "manufacturer/v1.0", "product/v1.0"]
+    assert all(len(v) == 1 and v[0] for v in other.values())
+    # the gateway itself: its node and its own device
+    node, own = e._build_node()["tags"], e._build_device()["tags"]
+    assert node == {asset + "manufacturer/v1.0": ["Gemini2350"],
+                    asset + "product/v1.0": ["Legacy2NMOS"],
+                    asset + "instance-id/v1.0": [e.config["node_id"]]}
+    assert own == {**node, asset + "function/v1.0": ["Gateway"]}
+    # a user tag set over IS-13 sits next to them, and they are not inherited
+    call(f"node/devices/{x['d1']}", {"tags": {USER + "k": ["v"]}})
+    assert set(call(f"node/devices/{x['d1']}")[1]["tags"]) >= {USER + "k", asset + "function/v1.0"}
+    assert call(f"node/receivers/{x['rx'].nmos_id}")[1]["tags"] == {USER + "k": ["v"]}

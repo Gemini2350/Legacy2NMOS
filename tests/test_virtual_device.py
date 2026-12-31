@@ -200,3 +200,29 @@ def test_caps_say_what_stream_a_receiver_needs(pair, monkeypatch):
     e.set_receiver_channels(right.nmos_id, [4])
     assert v.nmos_id in posted
     assert caps(v)[count] == {"minimum": 4, "maximum": 8}
+
+
+def test_members_of_a_virtual_device_are_one_natural_group(pair, monkeypatch):
+    """BCP-002-01: the group is named like the virtual device, each receiver
+    has its own role in it, and the scope is the node (they sit on two devices)."""
+    e, left, right, sent, cleared = pair
+    hint = "urn:x-nmos:tag:grouphint/v1.0"
+    assert hint not in e._build_receiver(left)["tags"]
+    v = e.add_virtual_device("Studio: Pair", [left.nmos_id, right.nmos_id])
+    assert e._build_receiver(left)["tags"][hint] == ["Studio- Pair:Left:node"]
+    assert e._build_receiver(right)["tags"][hint] == ["Studio- Pair:Right:node"]
+    assert hint not in e._build_receiver(v)["tags"]          # the group, not a member
+    asset = "urn:x-nmos:tag:asset:"
+    device = e._build_dante_device(e._receiver_device_id(v), "", [], [v.nmos_id])
+    assert device["tags"][asset + "function/v1.0"] == ["Virtual device"]
+    assert device["tags"][asset + "instance-id/v1.0"] == [device["id"]]
+    # a new name of the virtual device reaches its members; equal names get a number
+    posted = []
+    monkeypatch.setattr(e, "_on_receiver_status", posted.append)
+    e.rename_receiver(v.nmos_id, "Pair")
+    assert set(posted) == {v.nmos_id, left.nmos_id, right.nmos_id}
+    e.receivers.rename(right.nmos_id, "Left")
+    assert e._build_receiver(left)["tags"][hint] == ["Pair:Left 1:node"]
+    assert e._build_receiver(right)["tags"][hint] == ["Pair:Left 2:node"]
+    e.remove_receiver(v.nmos_id)
+    assert hint not in e._build_receiver(left)["tags"]

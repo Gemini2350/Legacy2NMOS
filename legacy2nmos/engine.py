@@ -21,6 +21,8 @@ EXTERNAL_RECHECK_INTERVAL = 30   # s between 'is the foreign sender still there?
 # from the device's MAC under this fixed namespace: the same device has the same
 # ids in every installation, also after the configuration was lost.
 MAC_NAMESPACE = uuid.UUID("8c2f9cac-4941-5990-8e4c-2bd843cc4537")
+ASSET_TAG = "urn:x-nmos:tag:asset:"                    # BCP-002-02
+GROUPHINT_TAG = "urn:x-nmos:tag:grouphint/v1.0"        # BCP-002-01
 IDENTITY_GRACE = 20.0   # s a device seen for the first time is held back for its MAC
 
 
@@ -1299,6 +1301,17 @@ class Engine:
             self._devices.pop(did, None)
             self._sync_devices()
 
+    @staticmethod
+    def _asset_tags(manufacturer, product, instance, function=None):
+        """BCP-002-02 Asset Distinguishing Information: what a controller lists
+        as manufacturer, product name, instance identifier and function."""
+        tags = {ASSET_TAG + "manufacturer/v1.0": [manufacturer],
+                ASSET_TAG + "product/v1.0": [product],
+                ASSET_TAG + "instance-id/v1.0": [instance]}
+        if function:
+            tags[ASSET_TAG + "function/v1.0"] = [function]
+        return tags
+
     def _build_dante_device(self, did, ip, senders=(), receivers=()):
         host = self._ip()
         dev = next((d for d in self.receivers.devices if d.ip == ip), None)
@@ -1309,11 +1322,21 @@ class Engine:
                  else self.config["device_names"].get(ip) or ip)
         kind = " ".join(x for x in ((dev.manufacturer, dev.product) if dev else ()) if x)
         description = f"Dante device {ip}" + (f" — {kind}" if kind else "")
+        # Asset tags: what the Dante device reports about itself and its MAC.
+        # While it does not answer, what was registered last stays.
+        asset = dict((known or {}).get("tags") or {})
+        asset = {k: v for k, v in asset.items() if k.startswith(ASSET_TAG)}
+        if dev and dev.reachable or not asset:
+            asset = self._asset_tags(
+                (dev.manufacturer if dev else "") or "Unknown",
+                (dev.product if dev else "") or (dev.model if dev else "") or "Dante device",
+                self._device_mac(ip) or ip, "Dante device")
         virtual = self._virtual_device(did)
         if virtual:
             label = virtual.label
             description = "Virtual device: " + ", ".join(
                 m.label for m in self.receivers._members_of(virtual))
+            asset = self._asset_tags("Gemini2350", "Legacy2NMOS", did, "Virtual device")
         # IS-08: this device's own instance — the channels of its receivers and senders
         mapping = [] if virtual or not (receivers or senders) else [{
             "href": f"http://{host}:{self.config['http_port']}"
@@ -1325,7 +1348,7 @@ class Engine:
             "version": now_ts(),
             "label": label,
             "description": description,
-            "tags": {},
+            "tags": asset,
             "type": "urn:x-nmos:device:generic",
             "node_id": self.config["node_id"],
             "senders": sorted(senders),
@@ -1887,6 +1910,8 @@ class Engine:
         if not rx:
             return False
         self._on_receiver_status(nmos_id)        # re-post the receiver resource
+        for member in rx.members:                # their group is named like it
+            self._on_receiver_status(member)
         monitor = getattr(self, "is12", None)
         if monitor is not None:
             monitor.receiver_renamed(nmos_id, rx.label)
@@ -2314,7 +2339,7 @@ class Engine:
             "version": now_ts(),
             "label": "Legacy2NMOS",
             "description": "SAP-to-NMOS senders + NMOS-to-Dante receivers",
-            "tags": {},
+            "tags": self._asset_tags("Gemini2350", "Legacy2NMOS", self.config["node_id"]),
             # the base of the Node's APIs, as every other node gives it: a
             # controller appends "x-nmos/node/<version>/" itself
             "href": f"http://{ip}:{port}/",
@@ -2346,7 +2371,8 @@ class Engine:
             "version": now_ts(),
             "label": "SAP Senders",
             "description": "SAP discovered streams",
-            "tags": {},
+            "tags": self._asset_tags("Gemini2350", "Legacy2NMOS", self.config["node_id"],
+                                     "Gateway"),
             "type": "urn:x-nmos:device:generic",
             "node_id": self.config["node_id"],
             "senders": [],
@@ -2408,6 +2434,20 @@ class Engine:
                 self._on_receiver_status(rx.nmos_id)
             self._caps_sent.setdefault(rx.nmos_id, caps)
 
+    def _group_hint(self, rx):
+        """BCP-002-01: the receivers a virtual device connects together are one
+        natural group, named like the virtual device — across devices, hence
+        the scope "node". The role is the receiver's name (":" is reserved)."""
+        virtual = self.receivers.virtual_of(rx.nmos_id)
+        if virtual is None:
+            return {}
+        clean = lambda text: (text or "").replace(":", "-").strip()     # noqa: E731
+        members = self.receivers._members_of(virtual)
+        role = clean(rx.label)
+        if [clean(m.label) for m in members].count(role) > 1:           # roles are unique
+            role += " %d" % (1 + [m.nmos_id for m in members].index(rx.nmos_id))
+        return {GROUPHINT_TAG: [f"{clean(virtual.label)}:{role}:node"]}
+
     def _build_receiver(self, rx):
         resource = {
             "id": rx.nmos_id,
@@ -2418,7 +2458,7 @@ class Engine:
                             if rx.members else
                             f"{rx.channels}ch -> {rx.dante_device_ip} "
                             f"ch{rx.dante_base_channel}"),
-            "tags": {},
+            "tags": self._group_hint(rx),
             "device_id": self._receiver_device_id(rx),
             "transport": "urn:x-nmos:transport:rtp.mcast",
             "format": "urn:x-nmos:format:audio",
