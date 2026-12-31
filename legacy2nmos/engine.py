@@ -1542,6 +1542,99 @@ class Engine:
         self._log(f"Identify sent to {dev.name} ({ip}) — its LED should flash")
         return True, "Identify sent — the device's LED flashes for a few seconds."
 
+    def preamp_key(self, ip):
+        """Under which key config["preamps"] holds this device."""
+        from . import dante_defaults
+        dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        return self._device_mac(ip) or (dante_defaults.device_key(dev) if dev else ip)
+
+    def set_preamp_address(self, ip, address):
+        """Where the preamp of a Neutrik NA2 is controlled (host or IP, with
+        or without :port; "" forgets it). The device has a second address for
+        that, which Dante does not tell. Returns (ok, msg)."""
+        from . import neutrik
+        if not self._known_dante_ip(ip):
+            return False, "no such device"
+        address = (address or "").strip()
+        if address:
+            try:
+                host, port = neutrik.parse_address(address)
+            except ValueError as e:
+                return False, str(e)
+            address = f"{host}:{port}"
+        with self.lock:
+            entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
+            entry["address"] = address
+            self.config.save()
+        return True, f"Preamp control address is {address}." if address else "Address removed."
+
+    def set_preamp(self, ip, channel, what, value):
+        """Set the gain (dB, 0..67), the 80 Hz high-pass, +48 V phantom power
+        or LINE instead of MIC on an input of a Neutrik NA2 and remember it — the value a device has cannot be read
+        yet. Returns (ok, msg)."""
+        from . import neutrik
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+            entry = dict(self.config["preamps"].get(self.preamp_key(ip)) or {})
+        if dev is None:
+            return False, "no such device"
+        if not entry.get("address"):
+            return False, "enter the preamp control address of this device first"
+        parameter = {"gain": neutrik.GAIN, "highpass": neutrik.HIGHPASS,
+                     "phantom": neutrik.PHANTOM, "line": neutrik.LINE}.get(what)
+        if parameter is None:
+            return False, "no such preamp setting"
+        try:
+            channel = int(channel)
+            value = int(value) if what == "gain" else int(bool(value))
+            host, port = neutrik.parse_address(entry["address"])
+            neutrik.build_set(channel, parameter, value)
+        except (TypeError, ValueError) as e:
+            return False, str(e)
+        ok, msg = neutrik.set_value(host, port, channel, parameter, value)
+        text = {"gain": f"{value} dB gain",
+                "highpass": f"80 Hz high-pass {'on' if value else 'off'}",
+                "phantom": f"+48 V {'on' if value else 'off'}",
+                "line": "LINE" if value else "MIC"}[what]
+        if not ok:
+            self._log(f"{dev.name} input {channel}: {text} not set — {msg}")
+            return False, msg
+        with self.lock:
+            entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
+            entry.setdefault("channels", {}).setdefault(str(channel), {})[what] = (
+                value if what == "gain" else bool(value))
+            self.config.save()
+        self._log(f"{dev.name} input {channel}: {text}")
+        return True, "ok"
+
+    def set_avio_level(self, ip, channel, level):
+        """Set the analog level (1..5, dante.AVIO_LEVELS) of a channel of an
+        AVIO analog adapter and remember it — the device does not confirm it
+        and the level it has cannot be read. Returns (ok, msg)."""
+        from . import dante
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        direction = dante.avio_direction(dev.product)
+        if not direction:
+            return False, "this device is not an AVIO analog adapter"
+        count = dev.tx_channels if direction == "in" else dev.rx_channels
+        try:
+            channel, level = int(channel), int(level)
+            if not 1 <= channel <= count:
+                raise ValueError(f"channel must be 1..{count}")
+            dante.set_avio_level(ip, direction, channel, level)
+        except (TypeError, ValueError, OSError) as e:
+            return False, str(e)
+        with self.lock:
+            self.config["avio_levels"].setdefault(self.preamp_key(ip), {})[str(channel)] = level
+            self.config.save()
+        text = dante.AVIO_LEVELS[direction][level]
+        self._log(f"{dev.name} ({ip}): analog {'input' if direction == 'in' else 'output'} "
+                  f"{channel} set to {text} (sent, the device does not confirm it)")
+        return True, f"{text} sent."
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 

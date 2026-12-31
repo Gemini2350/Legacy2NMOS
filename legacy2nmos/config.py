@@ -51,6 +51,11 @@ DEFAULTS = {
                                  # AES67 Dante device (µs); 0 = leave the devices alone
     "disable_ptpv1": False,      # switch PTPv1 (the Dante-native clock) off on every
                                  # device with PTPv2 on — only for pure AES67/ST-2110 islands
+    "preamps": {},               # device (MAC, else its key) -> {"address": "host:port",
+                                 # "channels": {"1": {"gain": 11, "highpass": True}}}:
+                                 # preamp control of a Neutrik NA2 and what was set
+    "avio_levels": {},           # device (MAC, else its key) -> {"1": 2}: the analog
+                                 # level (1..5) this gateway set per AVIO channel
     "auto_done_latency": {},     # device key -> the default latency applied there
     "flow_channels": {},         # "<device ip>|<mcast>:<port>" -> TX channels of
                                  # flows the gateway created (to re-create them)

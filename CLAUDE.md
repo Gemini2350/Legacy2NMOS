@@ -137,6 +137,28 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   (`clock_ptpv2` weder leer noch "off"), nicht am AES67-Modus. Einschalten geht immer.
 - LIVE UNVERIFIZIERT: Pegel über den Statuskanal und 0xfd als Stille.
 
+## Preamp Neutrik NA2-IO-DPRO (Stand 2026-12-31)
+
+- `legacy2nmos/neutrik.py`: Gain (0–67, als dB angenommen), MIC/LINE, 80-Hz-Hochpass und +48 V je Eingang.
+  KEIN Dante: OCA-artiges Protokoll (AES70-Rahmen, aber Little-Endian) über TCP an eine
+  ZWEITE Adresse des Geräts (im Capture 192.168.97.119:49280, Dante auf .120; MAC = Dante-
+  MAC + 2). Das Gerät kündigt sie nur per mDNS (`_oca._tcp`) an, das Dante-Modul nennt
+  sie nicht — deshalb wird sie im Dialog „Preamp…" eingetragen (Hostname oder IP,
+  Port optional, Standard 49280), gespeichert in `config["preamps"]`.
+- Befehle byte-genau gegen `Gain.pcapng` (Neutriks DPRO Controller; nicht im Repo, enthält
+  fremden Verkehr). Route `POST /api/devices/preamp`, `Engine.set_preamp`.
+- +48 V = Objekt 3, MIC/LINE = Objekt 8 (0 = MIC, 1 = LINE), belegt durch `Gain2.pcapng`.
+  +48 V einschalten fragt im GUI nach.
+- OFFEN: Lesen der Werte und der Verbindungsaufbau fehlen in beiden Captures (die
+  Verbindung war jeweils schon offen): das GUI zeigt, was das Gateway zuletzt gesetzt
+  hat; `set_value` öffnet je Befehl eine Verbindung.
+- AVIO-Analogpegel (`dante.build_avio_level`, Settings-Port 8700, Record `0727 1001`
+  Eingang / `0727 1002` Ausgang): fünf feste Stufen je Kanal, Bytes aus netaudio, KEIN
+  eigener Capture. Erkannt am Produktnamen (`AVIO-DAI…` Eingang, `AVIO-DAO…` Ausgang,
+  `dante.avio_direction`). Dialog „Analog level…", Route `POST /api/devices/level`,
+  gemerkt in `config["avio_levels"]`. Kein ACK, kein Lesen.
+- LIVE UNVERIFIZIERT.
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port
