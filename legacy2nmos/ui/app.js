@@ -1404,8 +1404,8 @@ $("btn-settings-save").onclick = async () => {
   }
   const disablePtpv1 = $("cfg-disable-ptpv1").checked;
   if (disablePtpv1 && !cfgSnapshot.disable_ptpv1 &&
-      !confirm("Disable PTPv1 on EVERY AES67 device?\n\n" +
-        "This switches the Dante-native clock off on all AES67 devices as they " +
+      !confirm("Disable PTPv1 on EVERY device with PTPv2 on?\n\n" +
+        "This switches the Dante-native clock off on those devices as they " +
         "are scanned. Only for a pure AES67/ST-2110 island. Any device that " +
         "clocks a Dante network would lose sync. PTPv2 stays on.")) return;
   const body = {
