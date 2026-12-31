@@ -821,7 +821,7 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .preamp-address { display: flex; gap: 8px; }
 #preamp-inputs { max-height: 50vh; overflow-y: auto; }
 .preamp-address input { flex: 1; min-width: 0; }
-.preamp-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 64px auto;
+.preamp-row { display: grid; grid-template-columns: 62px minmax(0, 1fr) 58px auto auto auto;
   gap: 12px; align-items: center; margin: 12px 0; }
 .preamp-row input[type=range] { width: 100%; }
 .preamp-db { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }

@@ -1558,8 +1558,8 @@ class Engine:
         return True, f"Preamp control address is {address}." if address else "Address removed."
 
     def set_preamp(self, ip, channel, what, value):
-        """Set the gain (dB, 0..67) or the 80 Hz high-pass of an input of a
-        Neutrik NA2 and remember it — the value a device has cannot be read
+        """Set the gain (dB, 0..67), the 80 Hz high-pass, +48 V phantom power
+        or LINE instead of MIC on an input of a Neutrik NA2 and remember it — the value a device has cannot be read
         yet. Returns (ok, msg)."""
         from . import neutrik
         with self.lock:
@@ -1569,18 +1569,22 @@ class Engine:
             return False, "no such device"
         if not entry.get("address"):
             return False, "enter the preamp control address of this device first"
-        if what not in ("gain", "highpass"):
-            return False, "only gain and high-pass can be set"
+        parameter = {"gain": neutrik.GAIN, "highpass": neutrik.HIGHPASS,
+                     "phantom": neutrik.PHANTOM, "line": neutrik.LINE}.get(what)
+        if parameter is None:
+            return False, "no such preamp setting"
         try:
             channel = int(channel)
             value = int(value) if what == "gain" else int(bool(value))
             host, port = neutrik.parse_address(entry["address"])
-            neutrik.build_set(channel, neutrik.GAIN if what == "gain" else neutrik.HIGHPASS, value)
+            neutrik.build_set(channel, parameter, value)
         except (TypeError, ValueError) as e:
             return False, str(e)
-        ok, msg = neutrik.set_value(
-            host, port, channel, neutrik.GAIN if what == "gain" else neutrik.HIGHPASS, value)
-        text = f"{value} dB gain" if what == "gain" else f"80 Hz high-pass {'on' if value else 'off'}"
+        ok, msg = neutrik.set_value(host, port, channel, parameter, value)
+        text = {"gain": f"{value} dB gain",
+                "highpass": f"80 Hz high-pass {'on' if value else 'off'}",
+                "phantom": f"+48 V {'on' if value else 'off'}",
+                "line": "LINE" if value else "MIC"}[what]
         if not ok:
             self._log(f"{dev.name} input {channel}: {text} not set — {msg}")
             return False, msg

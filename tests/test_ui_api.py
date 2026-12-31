@@ -186,8 +186,12 @@ def test_preamp_route_sets_gain_and_highpass(api):
     assert api("POST", "/api/devices/preamp", {"ip": "10.0.0.1", "channel": 2, "gain": 30})[0] == 200
     assert api("POST", "/api/devices/preamp",
                {"ip": "10.0.0.1", "channel": 1, "highpass": True})[0] == 200
+    assert api("POST", "/api/devices/preamp", {"ip": "10.0.0.1", "channel": 1, "phantom": True})[0] == 200
+    assert api("POST", "/api/devices/preamp", {"ip": "10.0.0.1", "channel": 1, "line": False})[0] == 200
     assert api.engine.calls == [("set_preamp", ("10.0.0.1", 2, "gain", 30), {}),
-                                ("set_preamp", ("10.0.0.1", 1, "highpass", True), {})]
+                                ("set_preamp", ("10.0.0.1", 1, "highpass", True), {}),
+                                ("set_preamp", ("10.0.0.1", 1, "phantom", True), {}),
+                                ("set_preamp", ("10.0.0.1", 1, "line", False), {})]
 
 
 def test_settings_are_written_only_where_allowed(api):

@@ -19,10 +19,11 @@ From Gain.pcapng (Neutrik's DPRO Controller, 2026-12-31):
   parameter 1 = 80 Hz high-pass (0/1, method 4)
             4 = gain (method 5); seen 0x00..0x12, the knob goes to 67 —
                 taken as dB, not confirmed
-            3 and 8 = +48 V and MIC/LINE (0/1, method 4). WHICH IS WHICH IS NOT
-                KNOWN: the capture has them in a different order on channel 1
-                and 2. Not offered until that is settled — phantom power on
-                the wrong switch can damage what is plugged in.
+            3 = +48 V phantom power (0/1, method 4; the device takes about
+                0.35 s to answer)
+            8 = MIC/LINE (0 = MIC, 1 = LINE, method 4)
+            3 and 8 told apart by Gain2.pcapng (first MIC/LINE on both
+            channels, both left on MIC, then +48 V on both, both left off).
 
 NOT in the capture: how the connection starts (it was already open) and how
 the current values are read. set_value opens a connection, sends the one
@@ -42,9 +43,11 @@ SYNC = 0x3B
 COMMAND, NOTIFICATION, RESPONSE, KEEPALIVE = 1, 2, 3, 4
 
 HIGHPASS = 1
+PHANTOM = 3
 GAIN = 4
+LINE = 8
 GAIN_MAX = 67
-_METHOD = {HIGHPASS: 4, GAIN: 5}
+_METHOD = {HIGHPASS: 4, PHANTOM: 4, GAIN: 5, LINE: 4}
 
 
 def object_number(channel: int, parameter: int) -> int:
@@ -56,9 +59,10 @@ def _pdu(kind: int, body: bytes) -> bytes:
 
 
 def build_set(channel: int, parameter: int, value: int) -> bytes:
-    """Set the gain (0..67) or the high-pass (0/1) of an input channel."""
+    """Set the gain (0..67) or a switch (0/1: high-pass, +48 V, LINE instead
+    of MIC) of an input channel."""
     if parameter not in _METHOD:
-        raise ValueError("only gain and high-pass are known")
+        raise ValueError("no such parameter")
     if not 1 <= channel <= 255:
         raise ValueError("channel must be 1..255")
     if not 0 <= value <= (GAIN_MAX if parameter == GAIN else 1):

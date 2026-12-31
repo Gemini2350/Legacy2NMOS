@@ -19,7 +19,16 @@ def test_neutrik_commands_as_in_the_capture():
         "3b01001b000000010100120000000400020104000201050000000112")
     assert neutrik.build_set(2, neutrik.HIGHPASS, 0) == H(
         "3b01001b000000010100120000000100020101000201040000000100")
-    for bad in ((1, 3, 1), (1, 8, 1),            # +48 V / MIC-LINE: which is which is open
+    # Gain2.pcapng: MIC/LINE first (left on MIC = 0), then +48 V
+    assert neutrik.build_set(1, neutrik.LINE, 1) == H(
+        "3b01001b000000010100120000000800010108000101040000000101")
+    assert neutrik.build_set(2, neutrik.LINE, 0) == H(
+        "3b01001b000000010100120000000800020108000201040000000100")
+    assert neutrik.build_set(1, neutrik.PHANTOM, 1) == H(
+        "3b01001b000000010100120000000300010103000101040000000101")
+    assert neutrik.build_set(2, neutrik.PHANTOM, 0) == H(
+        "3b01001b000000010100120000000300020103000201040000000100")
+    for bad in ((1, 2, 1), (1, neutrik.PHANTOM, 2),
                 (1, neutrik.GAIN, 68), (1, neutrik.HIGHPASS, 2), (0, neutrik.GAIN, 1)):
         with pytest.raises(ValueError):
             neutrik.build_set(*bad)
@@ -120,10 +129,15 @@ def test_engine_preamp(tmp_path, monkeypatch):
     assert e.set_preamp("10.0.0.5", 2, "highpass", True) == (True, "ok")
     assert e.set_preamp("10.0.0.5", 1, "gain", 66)[0] is False          # the device refuses
     assert e.set_preamp("10.0.0.5", 1, "gain", 68)[0] is False          # out of range: not sent
-    assert e.set_preamp("10.0.0.5", 1, "phantom", 1)[0] is False
+    assert e.set_preamp("10.0.0.5", 1, "pad", 1)[0] is False
+    assert e.set_preamp("10.0.0.5", 1, "phantom", True) == (True, "ok")
+    assert e.set_preamp("10.0.0.5", 2, "line", True) == (True, "ok")
     assert sent == [("na2.lab", 49280, 1, neutrik.GAIN, 20),
                     ("na2.lab", 49280, 2, neutrik.HIGHPASS, 1),
-                    ("na2.lab", 49280, 1, neutrik.GAIN, 66)]
+                    ("na2.lab", 49280, 1, neutrik.GAIN, 66),
+                    ("na2.lab", 49280, 1, neutrik.PHANTOM, 1),
+                    ("na2.lab", 49280, 2, neutrik.LINE, 1)]
     assert e.config["preamps"] == {"40:d8:55:0c:a5:c7": {
         "address": "na2.lab:49280",
-        "channels": {"1": {"gain": 20}, "2": {"highpass": True}}}}
+        "channels": {"1": {"gain": 20, "phantom": True},
+                     "2": {"highpass": True, "line": True}}}}

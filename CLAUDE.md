@@ -139,7 +139,7 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 
 ## Preamp Neutrik NA2-IO-DPRO (Stand 2026-12-31)
 
-- `legacy2nmos/neutrik.py`: Gain (0–67, als dB angenommen) und 80-Hz-Hochpass je Eingang.
+- `legacy2nmos/neutrik.py`: Gain (0–67, als dB angenommen), MIC/LINE, 80-Hz-Hochpass und +48 V je Eingang.
   KEIN Dante: OCA-artiges Protokoll (AES70-Rahmen, aber Little-Endian) über TCP an eine
   ZWEITE Adresse des Geräts (im Capture 192.168.97.119:49280, Dante auf .120; MAC = Dante-
   MAC + 2). Das Gerät kündigt sie nur per mDNS (`_oca._tcp`) an, das Dante-Modul nennt
@@ -147,10 +147,11 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Port optional, Standard 49280), gespeichert in `config["preamps"]`.
 - Befehle byte-genau gegen `Gain.pcapng` (Neutriks DPRO Controller; nicht im Repo, enthält
   fremden Verkehr). Route `POST /api/devices/preamp`, `Engine.set_preamp`.
-- OFFEN: +48 V und MIC/LINE sind die Objekte 3 und 8 — welches welches ist, zeigt der
-  Capture nicht (Reihenfolge je Kanal verschieden), deshalb NICHT eingebaut. Lesen der
-  Werte und der Verbindungsaufbau fehlen im Capture: das GUI zeigt, was das Gateway
-  zuletzt gesetzt hat; `set_value` öffnet je Befehl eine Verbindung.
+- +48 V = Objekt 3, MIC/LINE = Objekt 8 (0 = MIC, 1 = LINE), belegt durch `Gain2.pcapng`.
+  +48 V einschalten fragt im GUI nach.
+- OFFEN: Lesen der Werte und der Verbindungsaufbau fehlen in beiden Captures (die
+  Verbindung war jeweils schon offen): das GUI zeigt, was das Gateway zuletzt gesetzt
+  hat; `set_value` öffnet je Befehl eine Verbindung.
 - `dante.build_avio_level` (AVIO-Analogpegel, aus netaudio) ist gebaut, aber nirgends
   angeschlossen.
 - LIVE UNVERIFIZIERT.

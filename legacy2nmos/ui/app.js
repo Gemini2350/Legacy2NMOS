@@ -536,7 +536,7 @@ function deviceRow(e, open) {
     d.reachable ? `<button data-identify="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Flash this device's ID LED for a few seconds (Dante Controller's Identify)">Identify</button>` : "",
     d.preamp ? `<button data-preamp="${esc(d.ip)}"
-          title="Gain and 80 Hz high-pass of this device's inputs">Preamp…</button>` : "",
+          title="Gain, MIC/LINE, 80 Hz high-pass and +48 V of this device's inputs">Preamp…</button>` : "",
     d.reachable && ptpv2On && d.clock_ptpv1 !== "off"
       ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
           title="Disable PTPv1 (the Dante-native clock) on this device — offered while PTPv2 is on, which then carries the clock. Stops its Dante-native clock.">Disable PTPv1</button>` : "",
@@ -1066,7 +1066,11 @@ function openPreamp(ip, keepError) {
       <input type="range" min="0" max="67" step="1" value="${gain === null ? 0 : gain}" ${off}
         aria-label="Gain of input ${ch} in dB">
       <span class="preamp-db">${gain === null ? "not set" : gain + " dB"}</span>
-      <label class="preamp-hp"><input type="checkbox" ${was.highpass ? "checked" : ""} ${off}> 80 Hz</label>
+      <select data-what="line" ${off} aria-label="MIC or LINE on input ${ch}">
+        <option value="0" ${was.line ? "" : "selected"}>MIC</option>
+        <option value="1" ${was.line ? "selected" : ""}>LINE</option></select>
+      <label class="preamp-hp"><input type="checkbox" data-what="highpass" ${was.highpass ? "checked" : ""} ${off}> 80 Hz</label>
+      <label class="preamp-hp"><input type="checkbox" data-what="phantom" ${was.phantom ? "checked" : ""} ${off}> +48 V</label>
     </div>`;
   }).join("");
   openModal("modal-preamp");
@@ -1095,9 +1099,16 @@ $("preamp-inputs").addEventListener("change", async (e) => {
   const row = e.target.closest(".preamp-row");
   if (!row) return;
   const channel = parseInt(row.dataset.ch, 10);
+  const what = e.target.dataset.what;
+  if (what === "phantom" && e.target.checked &&
+      !confirm(`Switch +48 V phantom power ON at input ${channel}?\n\n` +
+        "Only for microphones that need it — it can damage other sources.")) {
+    e.target.checked = false;
+    return;
+  }
   const ok = await preampPost(e.target.type === "range"
     ? { channel, gain: parseInt(e.target.value, 10) }
-    : { channel, highpass: e.target.checked });
+    : { channel, [what]: what === "line" ? e.target.value === "1" : e.target.checked });
   if (!ok) openPreamp(preampIp, true);  // back to what the gateway last set
 });
 function closeModals() {
