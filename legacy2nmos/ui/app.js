@@ -1297,7 +1297,6 @@ $("btn-settings").onclick = async () => {
   $("cfg-disable-ptpv1").checked = cfg.disable_ptpv1 === true;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
-  $("cfg-dnsns").value = cfg.dns_sd_nameserver || "";
   $("cfg-autoreg").checked = !!cfg.auto_registrar;
   $("discover-results").innerHTML = "";
   $("cfg-timeout").value = cfg.stream_timeout;
@@ -1332,7 +1331,6 @@ $("btn-settings-save").onclick = async () => {
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),
-    dns_sd_nameserver: $("cfg-dnsns").value.trim(),
     interface_ip: $("cfg-interface").value,
     stream_timeout: parseInt($("cfg-timeout").value, 10) || 120,
     http_port: parseInt($("cfg-httpport").value, 10) || 8085,

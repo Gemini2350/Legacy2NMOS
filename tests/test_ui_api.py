@@ -57,7 +57,7 @@ class Recorder:
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(discovery, "discover_registries", lambda domain, ns: [])
+    monkeypatch.setattr(discovery, "discover_registries", lambda domain: [])
     monkeypatch.setattr(ui_state, "build", lambda engine: {"version": "test"})
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

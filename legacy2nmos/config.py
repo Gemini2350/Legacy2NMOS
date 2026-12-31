@@ -8,7 +8,6 @@ DEFAULTS = {
     "registrar": "",
     "auto_registrar": True,
     "dns_sd_domain": "",
-    "dns_sd_nameserver": "",
     "interface_ip": "",
     "http_port": 8085,
     "sap_group": "239.255.255.255",
