@@ -1672,6 +1672,13 @@ async function handleAction(e) {
     refresh();
   } else if (d.aviolevel) {
     openLevel(d.aviolevel);
+    // ask the device what it is set to; its answer takes a moment
+    const asked = d.aviolevel;
+    fetch("/api/devices/level", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: asked }) }).catch(() => {});
+    await new Promise((done) => setTimeout(done, 800));
+    await refresh();
+    if (levelIp === asked && !$("modal-level").hidden) openLevel(asked, true);
   } else if (d.preamp) {
     openPreamp(d.preamp);
   } else if (d.identify) {

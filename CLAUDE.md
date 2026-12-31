@@ -160,7 +160,8 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   feste Stufen je Kanal, byte-genau gegen `Pegelpgel.pcapng` (Dante Controller, AVIO-DAO1).
   Das Gerät meldet seinen Pegel nach jeder Änderung als `0x100b` auf dem Statuskanal
   (`dante.note_avio_level`) — so sieht das GUI auch Änderungen aus dem Dante Controller.
-  Eine Abfrage ist nicht bekannt: vor der ersten Meldung ist der Pegel unbekannt.
+  Abfrage: dieselbe Meldung `0x100a` mit leerem Rumpf (`build_avio_level_query`, belegt
+  durch `DVS.pcapng`); das GUI fragt beim Öffnen des Dialogs.
   Erkannt am Produktnamen (`AVIO-DAI…` Eingang, `AVIO-DAO…` Ausgang). Eingangs-Adapter
   und Kanal 2 sind UNVERIFIZIERT (Capture hat nur einen Ausgang). netaudios Bytes für
   diesen Befehl sind um ein Byte verschoben und wurden vom Gerät ignoriert.

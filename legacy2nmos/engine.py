@@ -1615,6 +1615,22 @@ class Engine:
         self._log(f"{dev.name} {where}: {text}")
         return True, "ok"
 
+    def ask_avio_level(self, ip):
+        """Ask an AVIO analog adapter for its level; the answer arrives as a
+        status message and shows in the next /api/state. Returns (ok, msg)."""
+        from . import dante
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        if not dante.avio_direction(dev.product):
+            return False, "this device is not an AVIO analog adapter"
+        try:
+            dante.ask_avio_level(ip)
+        except OSError as e:
+            return False, str(e)
+        return True, "ok"
+
     def set_avio_level(self, ip, channel, level):
         """Set the analog level (1..5, dante.AVIO_LEVELS) of a channel of an
         AVIO analog adapter. The device announces the level it then has about
