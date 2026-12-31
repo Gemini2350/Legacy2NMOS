@@ -564,8 +564,7 @@ function deviceRow(e, open) {
       <span class="c1 mono" title="${esc(d.mac ? "MAC " + d.mac : "MAC not reported yet")}">${esc(d.ip)}</span>
       <span class="c2 dim" title="${esc([d.model ? "Dante model " + d.model : "", rate,
         `${d.tx_channels} TX / ${d.rx_channels} RX channels`].filter(Boolean).join(" · "))}">${
-        esc(e.type)}<span class="sub">${[rate, `${d.tx_channels}tx/${d.rx_channels}rx`]
-          .filter(Boolean).join(" · ")}</span>${tagChips(d)}</span>
+        esc(e.type)}<span class="sub">${rate}</span>${tagChips(d)}</span>
       <span class="c3">${d.aes67_enabled ? badge("reg", "AES67")
           : d.aes67_supported === true ? badge("pending", "AES67 off")
           : d.aes67_supported === false ? badge("idle", "no AES67")
@@ -654,8 +653,13 @@ function senderRow(s, showSrc) {
   else if (s.registered) status = badge("reg", "registered");
   else status = badge("pending", "pending");
   const src = showSrc ? `<td class="mono">${esc(s.src_ip)}</td>` : "";
+  // inside a device the state is a dot in front of the name
+  const [dotCls, dotTip] = s.stale ? ["err", "stale — the stream is gone"]
+    : s.external ? ["idle", "in the registry, registered by someone else"]
+    : s.registered ? ["ok", "registered in the registry"] : ["warn", "not registered yet"];
+  const dot = showSrc ? "" : `<span class="dot ${dotCls}" role="img" title="${dotTip}" aria-label="${dotTip}"></span>`;
   return `<tr class="tx-row${s.stale ? " stale" : ""}">
-    <td class="name" title="${esc(s.name)}"><span class="name-wrap">
+    <td class="name" title="${esc(s.name)}"><span class="name-wrap">${dot}
       <span class="name-text">${esc(s.name) || "<i>unnamed</i>"}</span>
       <button class="pencil" data-rename="${s.hash}" data-rnval="${esc(s.name)}"
         title="Set the NMOS name" aria-label="Set the NMOS name"></button>
@@ -671,8 +675,7 @@ function senderRow(s, showSrc) {
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
     ${showSrc ? `<td class="c-status">${status}${signalIcon(s.signal)}</td>`
-      : `<td class="c-status">${status}</td>
-    <td class="c-level">${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>`}
+      : `<td class="c-level">${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>`}
     <td class="c-ago" data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
       <button class="icon" data-sdp="${s.hash}" title="View SDP">SDP</button>
@@ -684,11 +687,9 @@ function senderRow(s, showSrc) {
 // receivers are laid out in the same columns.
 const LANE_COLS = {
   tx: `<tr class="lane-cols"><td class="name">Sender</td><td class="c-addr">Multicast</td>
-    <td class="c-format">Format · TX channels</td><td class="c-status">NMOS</td>
-    <td class="c-level">Level</td></tr>`,
+    <td class="c-format">Format · TX channels</td><td class="c-level">Level</td></tr>`,
   rx: `<tr class="lane-cols"><td class="name">Receiver</td><td class="c-chan">Dante channels</td>
-    <td class="c-source">Source</td><td class="c-patch">Connection</td>
-    <td class="c-flow">Audio · level</td></tr>`,
+    <td class="c-source">Source</td><td class="c-level">Level</td></tr>`,
 };
 const laneTable = (kind, rows) => `<table><tbody>${LANE_COLS[kind]}${rows.join("")}</tbody></table>`;
 
@@ -698,37 +699,41 @@ function receiverRow(r, inVirtual) {
   const chRange = r.channels > 1
     ? `${r.dante_base_channel}–${r.dante_base_channel + r.channels - 1}`
     : `${r.dante_base_channel}`;
-  const patch = r.active ? badge("reg", "active") : badge("pending", "idle");
   // which stream channel each Dante channel takes — said only when it is not
-  // simply 1, 2, ... in order
+  // simply 1, 2, ... in order (always for a member of a virtual device)
   const sources = r.stream_channels || [];
-  const mapNote = sources.some((c, i) => c !== i + 1)
-    ? ` <span class="chmap" title="Stream channel taken by each Dante channel">← stream ch ${
+  const mapNote = inVirtual || sources.some((c, i) => c !== i + 1)
+    ? `<span class="chmap" title="Stream channel taken by each Dante channel">stream ${
         sources.map((c) => c || "–").join(", ")}</span>` : "";
-  let flow = "";
+  // the state is a dot in front of the name: grey while nothing is connected,
+  // else what the device says about the audio. Only a fault is also spelled out.
+  let dotCls = "idle", dotTip = "idle — nothing is connected", fault = "";
   if (r.active) {
-    const fmap = { connected: ["reg", "audio"], warning: ["pending", "warning"],
-      no_audio: ["stale", "NO AUDIO"],
-      no_channel: ["stale", "NO STREAM CHANNEL"],
-      none: ["idle", "no status"], unknown: ["idle", "no status"] };
-    const [cls, label] = fmap[r.stream_health] || fmap.unknown;
-    const codes = (r.rx_status_codes || []).join(",");
-    const flows = (r.rx_flow_codes || []).join(",");
-    flow = `<span title="Dante subscription status: ${codes || "?"} `
-      + `(0=none, 9/10=connected, 14=AES67 flow) · rx status: ${flows || "?"} `
-      + `(257=receiving, 256=no audio)">`
-      + `${badge(cls, label)}</span>`;
+    const codes = (r.rx_status_codes || []).join(","), flows = (r.rx_flow_codes || []).join(",");
+    const detail = ` (Dante subscription status ${codes || "?"}, rx status ${flows || "?"})`;
+    const fmap = { connected: ["ok", "connected, audio arrives"],
+      warning: ["warn", "connected, but the device reports a warning"],
+      no_audio: ["err", "connected, but NO AUDIO arrives"],
+      no_channel: ["err", "connected, but the stream does not have the channel this receiver takes"] };
+    [dotCls, dotTip] = fmap[r.stream_health] || ["ok", "connected"];
+    dotTip += detail;
+    if (r.stream_health === "no_audio") fault = badge("stale", "NO AUDIO");
+    if (r.stream_health === "no_channel") fault = badge("stale", "NO STREAM CHANNEL");
   }
+  const dot = `<span class="dot ${dotCls}" role="img" title="${esc(dotTip)}" aria-label="${esc(dotTip)}"></span>`;
   // one line for where the audio comes from: the NMOS sender when it is known
   // (the raw source stays in the tooltip), else what the device reports
-  let source = esc(r.source);
+  let source = r.source ? `<span class="note" title="${esc(r.source)}">${esc(r.source)}</span>` : "";
   if (r.sender_id) {
-    const who = r.sender_name
-      ? esc(r.sender_name) + (r.sender_device ? ` <span class="note">· ${esc(r.sender_device)}</span>` : "")
-      : esc(r.sender_id);
     const dest = /->\s*(\S+)/.exec(r.source || "");
-    source = `<span title="NMOS sender ${esc(r.sender_id)}${r.source ? " · " + esc(r.source) : ""}">← ${who}${
-      dest ? " · " + esc(dest[1]) : ""}</span>`;
+    // the device is said only when the sender's name does not start with it
+    const named = (r.sender_name || "").toLowerCase();
+    const device = r.sender_name && r.sender_device
+      && !named.startsWith(r.sender_device.toLowerCase()) ? r.sender_device : "";
+    const where = [device, dest ? dest[1] : ""].filter(Boolean);
+    source = `<span title="NMOS sender ${esc(r.sender_id)}${r.source ? " · " + esc(r.source) : ""}">${
+      esc(r.sender_name || r.sender_id)}${
+      where.length ? ` <span class="note">${esc(where.join(" · "))}</span>` : ""}</span>`;
   }
   // the last command only shows when it did not go through
   let lastCmd = "", details = "";
@@ -739,24 +744,23 @@ function receiverRow(r, inVirtual) {
       title="What was last sent to the device, and its answer">details</button> `;
   }
   return `<tr class="rx-row">
-    <td class="name" title="${esc(r.label)}"><span class="name-wrap">
+    <td class="name" title="${esc(r.label)}"><span class="name-wrap">${dot}
       <span class="name-text">${esc(r.label)}</span>
       <button class="pencil" data-rxrename="${r.nmos_id}" data-rnval="${esc(r.label)}"
         title="Rename this NMOS receiver" aria-label="Rename this NMOS receiver"></button>
       ${notesButton("receivers", r.nmos_id, r, r.label)}</span>${tagChips(r)}</td>
-    <td class="mono c-chan">${virtual ? `${r.channels}-channel stream`
-      : (inVirtual ? `${esc(r.device_name || r.dante_device_ip)} · ` : "")
-        + `ch ${chRange} (${r.channels})`}${
-      inVirtual && !mapNote ? ` <span class="chmap">← stream ch ${sources.join(", ")}</span>` : mapNote}${
-      !inVirtual && r.group ? ` <span class="ingroup" title="This receiver is part of the virtual device ${esc(r.group)}">in ${esc(r.group)}</span>` : ""}
+    <td class="c-chan"><span class="chan-wrap">${virtual
+      ? `<span class="chan-text">${r.channels}-channel stream</span>`
+      : `<span class="chan-text">${inVirtual ? `<span class="note">${esc(r.device_name || r.dante_device_ip)}</span> ` : ""}ch ${chRange}</span>`}${
+      mapNote}${
+      !inVirtual && r.group ? `<span class="ingroup" title="This receiver is part of the virtual device ${esc(r.group)}">${esc(r.group)}</span>` : ""}
       <button class="pencil" data-rxmap="${r.nmos_id}"
         title="Channel map: which stream channel each module channel takes"
-        aria-label="Channel map of ${esc(r.label)}"></button></td>
-    <td class="c-patch">${patch}</td>
-    <td class="c-flow">${flow}${signalIcon(r.signal)}${virtual ? "" : meter(r.dante_device_ip, "rx",
+        aria-label="Channel map of ${esc(r.label)}"></button></span></td>
+    <td class="c-level">${fault}${signalIcon(r.signal)}${virtual ? "" : meter(r.dante_device_ip, "rx",
       Array.from({ length: r.channels }, (_, i) => r.dante_base_channel + i))}</td>
     <td class="c-cmd">${lastCmd}</td>
-    <td class="mono c-source">${source}</td>
+    <td class="c-source">${source}</td>
     <td class="row-actions">
       ${details}${virtual ? "" : `<button class="icon" data-rxdel="${r.nmos_id}" title="Remove receiver">&#10005;</button>`}
     </td></tr>`;
@@ -1006,19 +1010,19 @@ function clockBadges(d) {
     return kind ? badge(kind[0], kind[1]) : "";
   }
   const one = (version, state) => {
-    const name = "PTPv" + version;
+    const name = "v" + version;        // short: the column is titled Clock
     if (state === "follower") {
       const kind = d.clock_sync === "locked" ? ["reg", "locked"]
         : d.clock_sync === "syncing" ? ["pending", "syncing"] : ["pending", "follower"];
-      return badge(kind[0], `${name} ${kind[1]}`);
+      return badge(kind[0] + " small", `${name} ${kind[1]}`);
     }
     if (state === "leader") {
-      return badge("reg", name + " leader");
+      return badge("reg small", name + " leader");
     }
     if (state === "off") {
-      return badge("idle", name + " off");
+      return badge("idle small", name + " off");
     }
-    return badge(d.clock_sync === "unlocked" ? "stale" : "pending", `${name} ${esc(state)}`);
+    return badge((d.clock_sync === "unlocked" ? "stale" : "pending") + " small", `${name} ${esc(state)}`);
   };
   // the version the clock follows comes first; PTPv2 "off" is only worth a
   // badge on a device that runs AES67

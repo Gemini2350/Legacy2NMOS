@@ -263,7 +263,8 @@ button.sort .arrow { display: inline-block; width: 1em; margin-left: 4px; font-s
 .badge.virtual { color: var(--rx); }
 .badge.virtual::before { background: var(--rx); border-radius: 0; }
 .dot.idle { background: #c9c5ba; }
-.ingroup { color: var(--rx); white-space: nowrap; }
+.ingroup { color: var(--text-dim); white-space: nowrap; font-size: 11px;
+  border: 1px solid #d8d3c7; border-radius: 10px; padding: 0 7px; }
 
 /* picking receivers in a dialog: tick, name, stream channels */
 .pick-head, .pick { display: grid; grid-template-columns: 22px 1fr 240px; gap: 0 10px; align-items: center; }
@@ -472,7 +473,25 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
   color: var(--text-dim);
 }
 .lane td:empty { display: none; }
-.chmap { color: var(--rx); font-weight: 600; white-space: nowrap; }
+.chmap { color: var(--rx); white-space: nowrap; font-size: 11px;
+  background: rgba(20, 110, 120, .09); border-radius: 10px; padding: 0 7px; }
+.lane td.c-source .note, .lane td.c-chan .note { color: var(--text-dim); font-size: 0.78rem; }
+.lane .name-wrap .dot { width: 8px; height: 8px; margin-right: 3px; }
+.lane tr.lane-cols td.name { padding-left: 15px; }
+.chan-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.chan-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* a row is quiet until it is pointed at: the pencils, "+ Tag" and "details"
+   show on hover or keyboard focus (always where there is no hover) */
+@media (hover: hover) {
+  .lane tr.rx-row button.pencil, .lane tr.rx-row .tagbtn:not(.has),
+  .lane tr.rx-row [data-rxdetail],
+  .lane tr.tx-row button.pencil, .lane tr.tx-row .tagbtn:not(.has) { opacity: 0; transition: opacity .12s; }
+  .lane tr.rx-row:hover button.pencil, .lane tr.rx-row:hover .tagbtn, .lane tr.rx-row:hover [data-rxdetail],
+  .lane tr.rx-row:focus-within button.pencil, .lane tr.rx-row:focus-within .tagbtn,
+  .lane tr.rx-row:focus-within [data-rxdetail],
+  .lane tr.tx-row:hover button.pencil, .lane tr.tx-row:hover .tagbtn,
+  .lane tr.tx-row:focus-within button.pencil, .lane tr.tx-row:focus-within .tagbtn { opacity: 1; }
+}
 .lane td.c-chan button.pencil { padding: 0 4px; }
 .lane td.name { order: 1; flex: 1 1 0; min-width: 0; max-width: none; font-size: 0.9rem; color: var(--text); }
 .lane td.c-status, .lane td.c-patch { order: 2; }
@@ -492,18 +511,17 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
     align-items: center;
     column-gap: 14px;
     padding: 3px 0;
-    grid-template-columns: minmax(180px, 1.7fr) minmax(0, 1.5fr) minmax(0, 1.1fr)
-      90px 130px 56px 104px;
+    grid-template-columns: minmax(180px, 1.7fr) minmax(0, 1.5fr) minmax(0, 1.3fr)
+      150px 56px 104px;
   }
   .lane tr.tx-row::before, .lane tr.rx-row::before, .lane tr.lane-cols::before { content: none; }
   .lane tr td { grid-row: 1; min-width: 0; }
   .lane tr td.name { grid-column: 1; font-size: 0.84rem; }
   .lane tr td.c-addr, .lane tr td.c-chan { grid-column: 2; }
   .lane tr td.c-format, .lane tr td.c-source { grid-column: 3; }
-  .lane tr td.c-status, .lane tr td.c-patch { grid-column: 4; }
-  .lane tr td.c-level, .lane tr td.c-flow { grid-column: 5; }
-  .lane tr td.c-ago, .lane tr td.c-cmd { grid-column: 6; }
-  .lane tr td.row-actions { grid-column: 7; }
+  .lane tr td.c-level { grid-column: 4; }
+  .lane tr td.c-ago, .lane tr td.c-cmd { grid-column: 5; }
+  .lane tr td.row-actions { grid-column: 6; }
   /* the source may be cut (its tooltip has all of it); the channel cell may
      not, its pencil sits at the end */
   .lane tr.rx-row td.c-source { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -830,3 +848,11 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 /* Analog level of an AVIO adapter */
 .level-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px;
   align-items: center; margin: 10px 0; }
+
+.badge.small { font-size: 0.72rem; }
+/* tags of a sender or receiver sit on the line of its name, not under it */
+.lane td.name { display: flex; align-items: center; gap: 6px; }
+.lane td.name .name-wrap { flex: 0 1 auto; }
+.lane td.name .tags { display: flex; flex: 0 2 auto; gap: 4px; min-width: 0; margin: 0;
+  overflow: hidden; flex-wrap: nowrap; }
+.lane td.name .tags .tagchip { flex: none; }
