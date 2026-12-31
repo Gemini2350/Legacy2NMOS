@@ -1581,7 +1581,7 @@ class Engine:
             return False, "no such device"
         if not entry.get("address"):
             return False, "enter the preamp control address of this device first"
-        parameter = {"gain": neutrik.GAIN, "highpass": neutrik.HIGHPASS,
+        parameter = {"gain": neutrik.GAIN, "highpass": neutrik.HIGHPASS, "pad": neutrik.PAD,
                      "phantom": neutrik.PHANTOM, "line": neutrik.LINE,
                      "mute": neutrik.MUTE, "level": neutrik.OUT_LEVEL}.get(what)
         if parameter is None:
@@ -1598,6 +1598,7 @@ class Engine:
         ok, msg = neutrik.set_value(host, port, channel, parameter, value)
         text = {"gain": f"{value} dB gain",
                 "highpass": f"80 Hz high-pass {'on' if value else 'off'}",
+                "pad": f"pad {'in' if value else 'out'}",
                 "phantom": f"+48 V {'on' if value else 'off'}",
                 "line": "LINE" if value else "MIC",
                 "mute": "muted" if value else "unmuted",

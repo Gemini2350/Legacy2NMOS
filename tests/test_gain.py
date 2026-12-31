@@ -28,6 +28,11 @@ def test_neutrik_commands_as_in_the_capture():
         "3b01001b000000010100120000000300010103000101040000000101")
     assert neutrik.build_set(2, neutrik.PHANTOM, 0) == H(
         "3b01001b000000010100120000000300020103000201040000000100")
+    # Pad.pcapng: pad of input 1 out, of input 2 in
+    assert neutrik.build_set(1, neutrik.PAD, 0) == H(
+        "3b01001b000000010100120000000200010102000101040000000100")
+    assert neutrik.build_set(2, neutrik.PAD, 1) == H(
+        "3b01001b000000010100120000000200020102000201040000000101")
     # Ausgang.pcapng: output 1 muted, unmuted, then the level
     assert neutrik.build_set(1, neutrik.MUTE, 1) == H(
         "3b01001b000000010100120000000500010105000101040000000101")
@@ -37,7 +42,7 @@ def test_neutrik_commands_as_in_the_capture():
         "3b01001b0000000101001200000007000101070001010600000001b7")
     assert neutrik.build_set(1, neutrik.OUT_LEVEL, 0xFF) == H(
         "3b01001b0000000101001200000007000101070001010600000001ff")
-    for bad in ((1, 2, 1), (1, neutrik.PHANTOM, 2), (1, neutrik.MUTE, 2),
+    for bad in ((1, 6, 1), (1, neutrik.PHANTOM, 2), (1, neutrik.MUTE, 2),
                 (1, neutrik.OUT_LEVEL, 256),
                 (1, neutrik.GAIN, 68), (1, neutrik.HIGHPASS, 2), (0, neutrik.GAIN, 1)):
         with pytest.raises(ValueError):
@@ -154,7 +159,7 @@ def test_engine_preamp(tmp_path, monkeypatch):
     assert e.set_preamp("10.0.0.5", 2, "highpass", True) == (True, "ok")
     assert e.set_preamp("10.0.0.5", 1, "gain", 66)[0] is False          # the device refuses
     assert e.set_preamp("10.0.0.5", 1, "gain", 68)[0] is False          # out of range: not sent
-    assert e.set_preamp("10.0.0.5", 1, "pad", 1)[0] is False
+    assert e.set_preamp("10.0.0.5", 1, "limiter", 1)[0] is False
     assert e.set_preamp("10.0.0.5", 1, "phantom", True) == (True, "ok")
     assert e.set_preamp("10.0.0.5", 2, "line", True) == (True, "ok")
     assert sent == [("na2.lab", 49280, 1, neutrik.GAIN, 20),
@@ -166,9 +171,11 @@ def test_engine_preamp(tmp_path, monkeypatch):
     assert e.set_preamp("10.0.0.5", 2, "level", 183) == (True, "ok")
     assert sent[-2:] == [("na2.lab", 49280, 1, neutrik.MUTE, 1),
                          ("na2.lab", 49280, 2, neutrik.OUT_LEVEL, 183)]
+    assert e.set_preamp("10.0.0.5", 1, "pad", True) == (True, "ok")
+    assert sent[-1] == ("na2.lab", 49280, 1, neutrik.PAD, 1)
     assert e.config["preamps"] == {"40:d8:55:0c:a5:c7": {
         "address": "na2.lab",
-        "channels": {"1": {"gain": 20, "phantom": True},
+        "channels": {"1": {"gain": 20, "phantom": True, "pad": True},
                      "2": {"highpass": True, "line": True}},
         "outputs": {"1": {"mute": True}, "2": {"level": 183}}}}
 
