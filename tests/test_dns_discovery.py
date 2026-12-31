@@ -159,51 +159,60 @@ def test_pending_reboot_is_tracked_for_remote_devices(tmp_path, monkeypatch):
     assert "192.168.50.7" not in e._aes67_pending
 
 
-def test_announced_device_that_stops_answering_is_left_alone(tmp_path, monkeypatch):
-    """It may have announced itself to another gateway since: no more queries
-    to its address until it announces itself here again."""
+def test_announced_device_that_stops_answering(tmp_path, monkeypatch):
+    """Without a receiver here it is left alone until it announces itself
+    again. With one it is asked with every scan — it comes back as soon as it
+    answers, also when it never announces itself again."""
     from legacy2nmos.engine import Engine
     monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
     e = Engine(config_mod.Config({"auto_registrar": False}))
     rm = e.receivers
     monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
-    asked, answers = [], {"192.168.50.7": True}
+    asked, answers = [], {"192.168.50.7": True, "192.168.50.8": True}
 
     def announced(ip):
         asked.append(ip)
-        return _dev(ip, "Remote AVIO", via_dns=True) if answers.get(ip) else None
+        return _dev(ip, "Remote " + ip[-1], via_dns=True) if answers.get(ip) else None
     monkeypatch.setattr(dante_devices, "query_announced_device", announced)
     probed = []
     monkeypatch.setattr(dante, "control_port_state",
                         lambda ip, **k: probed.append(ip) or "silent")
     dante.note_announcement("192.168.50.7", HELLO_AVIO)
+    dante.note_announcement("192.168.50.8", HELLO_AVIO)
     rm.refresh_devices()
-    rm.add("Remote 1+2", "192.168.50.7", 1, 2)
+    rm.add("Remote 1+2", "192.168.50.7", 1, 2)              # .8 has no receiver
     e._update_presence()
-    assert [d.ip for d in rm.devices] == ["192.168.50.7"] and not e._offline
+    assert [d.ip for d in rm.devices] == ["192.168.50.7", "192.168.50.8"] and not e._offline
 
-    # no answer: one more try in the same scan, then it is forgotten ...
+    # no answer: one more try in the same scan, then both are given up on ...
     answers.clear()
     asked.clear()
     rm.refresh_devices()
-    assert asked == ["192.168.50.7", "192.168.50.7"]
-    assert rm.devices == [] and rm.gave_up == {"192.168.50.7"}
+    assert sorted(asked) == ["192.168.50.7"] * 2 + ["192.168.50.8"] * 2
+    assert rm.devices == [] and rm.gave_up == {"192.168.50.7", "192.168.50.8"}
     assert dante.announced_devices() == []
-    # ... and offline without another packet to its address
+    # ... and the one with the receiver is offline without another packet
     e._update_presence()
     assert e._offline == {"192.168.50.7"} and probed == []
+    # the one with a receiver is asked with every scan, the other is left alone
     asked.clear()
     for _ in range(3):
         rm.refresh_devices()
         e._update_presence()
-    assert asked == [] and probed == [] and e._offline == {"192.168.50.7"}
+    assert asked == ["192.168.50.7"] * 3 and probed == []
+    assert e._offline == {"192.168.50.7"}
 
-    # it announces itself here again: asked again, back
-    answers["192.168.50.7"] = True
-    assert dante.note_announcement("192.168.50.7", HELLO_AVIO) is True
+    # it answers again — without announcing itself: back
+    answers["192.168.50.7"] = answers["192.168.50.8"] = True
     rm.refresh_devices()
     e._update_presence()
     assert [d.ip for d in rm.devices] == ["192.168.50.7"] and not e._offline
+    # the other one comes back with its next announcement
+    assert dante.note_announcement("192.168.50.8", HELLO_AVIO) is True
+    rm.refresh_devices()
+    assert [d.ip for d in rm.devices] == ["192.168.50.7", "192.168.50.8"]
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
 
 
 def test_device_on_a_new_address_takes_its_receivers_along(tmp_path, monkeypatch):
@@ -297,3 +306,49 @@ def test_device_with_only_flows_is_followed_one_scan_later(tmp_path, monkeypatch
     assert not e._offline and e._dante_device_id("10.237.9.102") == device_id
     assert e.config["device_names"] == {"10.237.9.102": "AVIO"}
     assert any("moved from 10.237.11.101 to 10.237.9.102" in line for line in e.log)
+
+
+def test_a_device_with_receivers_is_asked_without_an_announcement(tmp_path, monkeypatch):
+    """After a restart a device in another subnet has not announced itself
+    yet. One that has a receiver here is asked all the same — it was shown as
+    offline while it answered, and stood in the registry under its address."""
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+    logged = []
+    rm = ReceiverManager(config_mod.Config({"auto_registrar": False}), logged.append)
+    rm.add("Genelec-R RX 1-2", "192.168.5.5", 1, 2)
+    rm.add("Genelec-L RX 1-2", "192.168.5.6", 1, 2)
+    monkeypatch.setattr(dante_devices, "discover_aes67_devices", lambda: [])
+    answers = {"192.168.5.5": _dev("192.168.5.5", "Genelec-R", via_dns=True)}
+    asked = []
+    monkeypatch.setattr(dante_devices, "query_announced_device",
+                        lambda ip: asked.append(ip) or answers.get(ip))
+    monkeypatch.setattr(dante, "control_port_state", lambda ip, **k: "silent")
+    rm.refresh_devices()
+    assert sorted(asked) == ["192.168.5.5", "192.168.5.6"]
+    assert [(d.name, d.ip) for d in rm.devices] == [("Genelec-R", "192.168.5.5")]
+    # the one that is off is neither reported as unanswered nor given up on ...
+    assert rm.unanswered == {} and rm.gave_up == set()
+    # ... and is asked again with the next scan, when it is back
+    answers["192.168.5.6"] = _dev("192.168.5.6", "Genelec-L", via_dns=True)
+    rm.refresh_devices()
+    assert sorted(d.name for d in rm.devices) == ["Genelec-L", "Genelec-R"]
+    # it goes off: given up on for this scan (offline at once), asked again after
+    del answers["192.168.5.6"]
+    rm.refresh_devices()
+    assert rm.gave_up == {"192.168.5.6"} and "asked again with every scan" in logged[-1]
+    asked.clear()
+    rm.refresh_devices()
+    assert "192.168.5.6" in asked and rm.gave_up == set()
+    dante.ANNOUNCED.clear()
+    dante.ANSWERED.clear()
+
+
+def test_a_device_that_is_not_in_the_scan_keeps_its_name_in_the_registry(tmp_path, monkeypatch):
+    from legacy2nmos.engine import Engine
+    monkeypatch.setattr(config_mod, "config_dir", lambda: str(tmp_path))
+    e = Engine(config_mod.Config({"auto_registrar": False,
+                                  "device_names": {"192.168.5.5": "Genelec-R"}}))
+    assert e._build_dante_device("d-1", "192.168.5.5")["label"] == "Genelec-R"
+    assert e._build_dante_device("d-2", "192.168.5.9")["label"] == "192.168.5.9"   # never seen

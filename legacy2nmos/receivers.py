@@ -641,6 +641,15 @@ class ReceiverManager:
         unanswered = {}
         gave_up = set()
         known = dante.announced_devices()   # cross-subnet discovery is always on
+        # ... and every device that has a receiver here, announced or not. A
+        # device in another subnet announces itself when it boots, not when
+        # the gateway does: after a restart it would not be asked although it
+        # answers. Devices are told apart by their MAC, so asking an address
+        # again cannot bring a device in twice.
+        with self.lock:
+            ours = {rx.dante_device_ip for rx in self.receivers.values()
+                    if rx.dante_device_ip}
+        known = sorted(set(known) | ours)
         for ip in known:
             if ip in found:
                 continue
@@ -664,8 +673,10 @@ class ReceiverManager:
                 if dev is None:
                     dante.forget_announced(ip)
                     gave_up.add(ip)
-                    self.log(f"Dante device {ip} (found by DNS discovery) no longer "
-                             f"answers — not asked again until it announces itself here")
+                    self.log(f"Dante device {ip} (found by DNS discovery) no longer answers — "
+                             + ("asked again with every scan, it has receivers here"
+                                if ip in ours else
+                                "not asked again until it announces itself here"))
                     continue
             if dev is None:
                 # It reaches us but cannot be asked: say why instead of
