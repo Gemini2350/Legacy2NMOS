@@ -1113,7 +1113,7 @@ def test_state_names_the_search_domains_and_where_the_registry_was_found(tmp_pat
               "url": "http://registrar1.office.int:8010/x-nmos/registration/v1.3"}]
     asked = []
     monkeypatch.setattr(discovery, "discover_registries",
-                        lambda domain="", nameserver="": asked.append(domain) or found)
+                        lambda domain="": asked.append(domain) or found)
     e = Engine(Config({}))
 
     s = e.state()

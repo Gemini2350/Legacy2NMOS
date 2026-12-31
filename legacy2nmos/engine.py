@@ -2085,8 +2085,7 @@ class Engine:
             self._log("DNS-SD discovery needs the dnspython package")
             return
         try:
-            candidates = discover_registries(self.config["dns_sd_domain"],
-                                             self.config["dns_sd_nameserver"])
+            candidates = discover_registries(self.config["dns_sd_domain"])
         except Exception as e:
             self._log(f"DNS-SD discovery failed: {e}")
             return

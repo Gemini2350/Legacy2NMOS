@@ -57,7 +57,7 @@ ROUTES = (
 
 # settings the UI may write (POST /api/config)
 CONFIG_KEYS = ("registrar", "auto_registrar", "dns_sd_domain",
-               "dns_sd_nameserver", "interface_ip", "sap_group",
+               "interface_ip", "sap_group",
                "sap_port", "stream_timeout", "http_port",
                "device_scan_interval", "registry_recheck_interval",
                "sap_enabled", "dante_enabled",
@@ -78,7 +78,7 @@ def get(h, engine, config, path):
         domain = qs.get("domain", [config["dns_sd_domain"]])[0]
         try:
             from .discovery import discover_registries, system_search_domains
-            candidates = discover_registries(domain, config["dns_sd_nameserver"])
+            candidates = discover_registries(domain)
             domains = [domain] if domain else system_search_domains()
         except ImportError:
             return h.send_json({"error": "dnspython not installed"}, 501)

@@ -45,14 +45,9 @@ def system_search_domains():
     return unique
 
 
-def _make_resolver(nameserver=""):
-    if nameserver:
-        resolver = dns.resolver.Resolver(configure=False)
-        host, _, port = nameserver.partition(":")
-        resolver.nameservers = [socket.gethostbyname(host)]
-        resolver.port = int(port or 53)
-    else:
-        resolver = dns.resolver.Resolver()
+def _make_resolver():
+    """The DNS servers of this host."""
+    resolver = dns.resolver.Resolver()
     resolver.lifetime = 3
     return resolver
 
@@ -69,13 +64,13 @@ def _txt_map(resolver, name):
     return txt
 
 
-def discover_registries(domain="", nameserver=""):
+def discover_registries(domain=""):
     """Query PTR/SRV/TXT for NMOS registration services.
 
     Returns candidates sorted by priority (lowest first), each:
     {name, url, host, port, proto, versions, priority, domain}
     """
-    resolver = _make_resolver(nameserver)
+    resolver = _make_resolver()
     domains = [domain.rstrip(".")] if domain else system_search_domains()
     found = {}
 
