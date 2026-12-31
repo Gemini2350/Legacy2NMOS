@@ -56,7 +56,7 @@ route added in one place and not the others fails there.
 | `POST /api/devices/ptpv1` | Switch a device's PTPv1 clock on or off |
 | `POST /api/devices/identify` | Flash a device's identify LED |
 | `POST /api/devices/level` | Analog level of an AVIO analog adapter: `{ip, channel, level}` with level 1–5 |
-| `POST /api/devices/preamp` | Neutrik NA2 preamp: `{ip, address}` sets where it is controlled (host name or IP; the port is always 49280); `{ip, channel, gain}` (dB, 0–67), `{ip, channel, highpass}`, `{ip, channel, phantom}` (+48 V) or `{ip, channel, line}` (true = LINE, false = MIC) sets an input |
+| `POST /api/devices/preamp` | Neutrik NA2 preamp: `{ip, address}` sets where it is controlled (host name or IP; the port is always 49280); `{ip, channel, gain}` (dB, 0–67), `{ip, channel, highpass}`, `{ip, channel, phantom}` (+48 V) or `{ip, channel, line}` (true = LINE, false = MIC) sets an input; `{ip, channel, mute}` or `{ip, channel, level}` (0–255) sets an output |
 | `POST /api/devices/aes67` | Switch a device's AES67 mode on or off |
 | `POST /api/devices/reboot` | Reboot a device |
 | `POST /api/devices/rename` | Rename a device |

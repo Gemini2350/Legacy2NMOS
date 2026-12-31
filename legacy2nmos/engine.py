@@ -1582,12 +1582,15 @@ class Engine:
         if not entry.get("address"):
             return False, "enter the preamp control address of this device first"
         parameter = {"gain": neutrik.GAIN, "highpass": neutrik.HIGHPASS,
-                     "phantom": neutrik.PHANTOM, "line": neutrik.LINE}.get(what)
+                     "phantom": neutrik.PHANTOM, "line": neutrik.LINE,
+                     "mute": neutrik.MUTE, "level": neutrik.OUT_LEVEL}.get(what)
         if parameter is None:
             return False, "no such preamp setting"
+        output = what in ("mute", "level")        # these two are on an output
+        number = what in ("gain", "level")
         try:
             channel = int(channel)
-            value = int(value) if what == "gain" else int(bool(value))
+            value = int(value) if number else int(bool(value))
             host, port = neutrik.parse_address(entry["address"])
             neutrik.build_set(channel, parameter, value)
         except (TypeError, ValueError) as e:
@@ -1596,16 +1599,19 @@ class Engine:
         text = {"gain": f"{value} dB gain",
                 "highpass": f"80 Hz high-pass {'on' if value else 'off'}",
                 "phantom": f"+48 V {'on' if value else 'off'}",
-                "line": "LINE" if value else "MIC"}[what]
+                "line": "LINE" if value else "MIC",
+                "mute": "muted" if value else "unmuted",
+                "level": f"level {value} of 255"}[what]
+        where = f"{'output' if output else 'input'} {channel}"
         if not ok:
-            self._log(f"{dev.name} input {channel}: {text} not set — {msg}")
+            self._log(f"{dev.name} {where}: {text} not set — {msg}")
             return False, msg
         with self.lock:
             entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
-            entry.setdefault("channels", {}).setdefault(str(channel), {})[what] = (
-                value if what == "gain" else bool(value))
+            entry.setdefault("outputs" if output else "channels", {}).setdefault(
+                str(channel), {})[what] = value if number else bool(value)
             self.config.save()
-        self._log(f"{dev.name} input {channel}: {text}")
+        self._log(f"{dev.name} {where}: {text}")
         return True, "ok"
 
     def set_avio_level(self, ip, channel, level):

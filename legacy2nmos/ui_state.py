@@ -96,7 +96,9 @@ def dante_view(engine, dante_state):
             if address.endswith(":49280"):          # saved before the port was left out
                 address = address[:-len(":49280")]
             d["preamp"] = {"address": address, "inputs": d["tx_channels"],
-                           "channels": saved.get("channels", {})}
+                           "channels": saved.get("channels", {}),
+                           "outputs": d.get("rx_channels") or 0,
+                           "out": saved.get("outputs", {})}
         since = engine._aes67_pending.get(d["ip"])
         if since is None:
             continue

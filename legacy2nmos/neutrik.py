@@ -25,6 +25,13 @@ From Gain.pcapng (Neutrik's DPRO Controller, 2026-12-31):
             3 and 8 told apart by Gain2.pcapng (first MIC/LINE on both
             channels, both left on MIC, then +48 V on both, both left off).
 
+  Outputs (Ausgang.pcapng, output 1 only; the object is numbered like an
+  input's, 01 <channel> 00 <parameter>):
+  parameter 5 = mute (0/1, 1 = muted, method 4)
+            7 = level (method 6); seen 0x04, 0xb7, 0xe5, 0xff while the fader
+                was moved up. 0xff is taken as the top; what the steps are in
+                dB is NOT known. Output 2 is unverified.
+
 NOT in the capture: how the connection starts (it was already open) and how
 the current values are read. set_value opens a connection, sends the one
 command and waits for its response — whether the device wants more than that
@@ -45,9 +52,13 @@ COMMAND, NOTIFICATION, RESPONSE, KEEPALIVE = 1, 2, 3, 4
 HIGHPASS = 1
 PHANTOM = 3
 GAIN = 4
+MUTE = 5            # output
+OUT_LEVEL = 7       # output
 LINE = 8
 GAIN_MAX = 67
-_METHOD = {HIGHPASS: 4, PHANTOM: 4, GAIN: 5, LINE: 4}
+OUT_LEVEL_MAX = 255
+_METHOD = {HIGHPASS: 4, PHANTOM: 4, GAIN: 5, LINE: 4, MUTE: 4, OUT_LEVEL: 6}
+_MAX = {GAIN: GAIN_MAX, OUT_LEVEL: OUT_LEVEL_MAX}
 
 
 def object_number(channel: int, parameter: int) -> int:
@@ -60,12 +71,13 @@ def _pdu(kind: int, body: bytes) -> bytes:
 
 def build_set(channel: int, parameter: int, value: int) -> bytes:
     """Set the gain (0..67) or a switch (0/1: high-pass, +48 V, LINE instead
-    of MIC) of an input channel."""
+    of MIC) of an input channel, or the mute (0/1) or level (0..255) of an
+    output channel."""
     if parameter not in _METHOD:
         raise ValueError("no such parameter")
     if not 1 <= channel <= 255:
         raise ValueError("channel must be 1..255")
-    if not 0 <= value <= (GAIN_MAX if parameter == GAIN else 1):
+    if not 0 <= value <= _MAX.get(parameter, 1):
         raise ValueError("value out of range")
     number = object_number(channel, parameter)
     return _pdu(COMMAND, struct.pack("<IIIIBB", 18, number, number,

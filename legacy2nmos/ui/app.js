@@ -1115,6 +1115,17 @@ function openPreamp(ip, keepError) {
       <label class="preamp-hp"><input type="checkbox" data-what="phantom" ${was.phantom ? "checked" : ""} ${off}> +48 V</label>
     </div>`;
   }).join("");
+  $("preamp-outputs").innerHTML = Array.from({ length: d.preamp.outputs || 0 }, (_, i) => {
+    const ch = i + 1, was = (d.preamp.out || {})[ch] || {};
+    const level = was.level === undefined ? null : was.level;
+    return `<div class="preamp-row out" data-ch="${ch}">
+      <span class="preamp-name">Output ${ch}</span>
+      <input type="range" data-what="level" min="0" max="255" step="1" value="${level === null ? 255 : level}" ${off}
+        aria-label="Level of output ${ch}">
+      <span class="preamp-db">${level === null ? "not set" : Math.round(level / 2.55) + " %"}</span>
+      <label class="preamp-hp"><input type="checkbox" data-what="mute" ${was.mute ? "checked" : ""} ${off}> Mute</label>
+    </div>`;
+  }).join("");
   openModal("modal-preamp");
 }
 
@@ -1132,12 +1143,15 @@ async function preampPost(body) {
 $("btn-preamp-address").onclick = async () => {
   if (await preampPost({ address: $("preamp-address").value.trim() })) openPreamp(preampIp);
 };
-$("preamp-inputs").addEventListener("input", (e) => {
+const preampInput = (e) => {
   if (e.target.type === "range") {
-    e.target.closest(".preamp-row").querySelector(".preamp-db").textContent = e.target.value + " dB";
+    e.target.closest(".preamp-row").querySelector(".preamp-db").textContent =
+      e.target.dataset.what === "level" ? Math.round(e.target.value / 2.55) + " %" : e.target.value + " dB";
   }
-});
-$("preamp-inputs").addEventListener("change", async (e) => {
+};
+$("preamp-inputs").addEventListener("input", preampInput);
+$("preamp-outputs").addEventListener("input", preampInput);
+const preampChange = async (e) => {
   const row = e.target.closest(".preamp-row");
   if (!row) return;
   const channel = parseInt(row.dataset.ch, 10);
@@ -1149,10 +1163,12 @@ $("preamp-inputs").addEventListener("change", async (e) => {
     return;
   }
   const ok = await preampPost(e.target.type === "range"
-    ? { channel, gain: parseInt(e.target.value, 10) }
+    ? { channel, [what || "gain"]: parseInt(e.target.value, 10) }
     : { channel, [what]: what === "line" ? e.target.value === "1" : e.target.checked });
   if (!ok) openPreamp(preampIp, true);  // back to what the gateway last set
-});
+};
+$("preamp-inputs").addEventListener("change", preampChange);
+$("preamp-outputs").addEventListener("change", preampChange);
 function closeModals() {
   document.querySelectorAll(".modal-backdrop").forEach((m) => (m.hidden = true));
 }

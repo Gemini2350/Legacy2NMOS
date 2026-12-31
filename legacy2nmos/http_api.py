@@ -43,7 +43,7 @@ ROUTES = (
     ("POST", "/api/devices/ptpv1", "switch a device's PTPv1 clock on or off"),
     ("POST", "/api/devices/identify", "flash a device's identify LED"),
     ("POST", "/api/devices/level", "analog level of an AVIO adapter channel"),
-    ("POST", "/api/devices/preamp", "preamp of a Neutrik NA2: control address, gain, high-pass, +48 V, MIC/LINE"),
+    ("POST", "/api/devices/preamp", "preamp of a Neutrik NA2: control address; inputs: gain, high-pass, +48 V, MIC/LINE; outputs: mute, level"),
     ("POST", "/api/devices/aes67", "switch a device's AES67 mode on or off"),
     ("POST", "/api/devices/reboot", "reboot a device"),
     ("POST", "/api/devices/rename", "rename a device"),
@@ -202,7 +202,7 @@ def post(h, engine, config, path):
             if "address" in body:
                 ok, msg = engine.set_preamp_address(ip, body.get("address") or "")
             else:
-                what = next((k for k in ("gain", "highpass", "phantom", "line")
+                what = next((k for k in ("gain", "highpass", "phantom", "line", "mute", "level")
                              if k in body), "")
                 ok, msg = engine.set_preamp(ip, body.get("channel"), what, body.get(what))
             return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
