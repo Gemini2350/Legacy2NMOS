@@ -62,6 +62,7 @@ class ReceiverManager:
         self.devices = []     # discovered Dante devices (dataclasses)
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
+        self.sender_devices = lambda: ()    # addresses of devices with senders (engine)
         self.gave_up = set()  # announced devices that stopped answering in the last
                               # scan: no longer asked (see refresh_devices)
         self._netaudio_missing_logged = False
@@ -641,7 +642,8 @@ class ReceiverManager:
         unanswered = {}
         gave_up = set()
         known = dante.announced_devices()   # cross-subnet discovery is always on
-        # ... and every device that has a receiver here, announced or not. A
+        # ... and every device that has a receiver or a sender here (the
+        # engine names the ones with senders), announced or not. A
         # device in another subnet announces itself when it boots, not when
         # the gateway does: after a restart it would not be asked although it
         # answers. Devices are told apart by their MAC, so asking an address
@@ -649,6 +651,7 @@ class ReceiverManager:
         with self.lock:
             ours = {rx.dante_device_ip for rx in self.receivers.values()
                     if rx.dante_device_ip}
+        ours |= set(self.sender_devices())
         known = sorted(set(known) | ours)
         for ip in known:
             if ip in found:
@@ -674,7 +677,7 @@ class ReceiverManager:
                     dante.forget_announced(ip)
                     gave_up.add(ip)
                     self.log(f"Dante device {ip} (found by DNS discovery) no longer answers — "
-                             + ("asked again with every scan, it has receivers here"
+                             + ("asked again with every scan, it has senders or receivers here"
                                 if ip in ours else
                                 "not asked again until it announces itself here"))
                     continue
