@@ -1160,6 +1160,37 @@ def build_identify(mac: bytes | None = None, seq: int = 0) -> bytes:
             + (seq & 0xFFFF).to_bytes(2, "big") + body)
 
 
+# ---------------------------------------------------------------------------
+# Analog level of an AVIO adapter (settings port 8700, record 0727 1001 for an
+# input, 0727 1002 for an output). Taken from the netaudio project (the bytes
+# its command builder gives), NOT from a capture of ours. LIVE UNVERIFIED; how
+# the level a device has is read is not known.
+# ---------------------------------------------------------------------------
+AVIO_LEVELS = {
+    "in": {1: "+24 dBu", 2: "+4 dBu", 3: "0 dBu", 4: "0 dBV", 5: "-10 dBV"},
+    "out": {1: "+18 dBu", 2: "+4 dBu", 3: "0 dBu", 4: "0 dBV", 5: "-10 dBV"},
+}
+
+
+def build_avio_level(direction: str, channel: int, level: int,
+                     mac: bytes | None = None, seq: int = 0) -> bytes:
+    """Set the analog level (1..5, see AVIO_LEVELS) of an AVIO input ('in') or
+    output ('out') channel."""
+    if direction not in AVIO_LEVELS:
+        raise ValueError("direction must be in or out")
+    if level not in AVIO_LEVELS[direction]:
+        raise ValueError("level must be 1..5")
+    if not 1 <= channel <= 255:
+        raise ValueError("channel must be 1..255")
+    mac = mac or host_mac()
+    kind = 1 if direction == "in" else 2
+    record = (b"\x07\x27\x10" + bytes([kind]) + bytes.fromhex("0a0000000000010001000c0010")
+              + bytes([kind]) + b"\x00" * 5 + bytes([channel]) + b"\x00" * 3 + bytes([level]))
+    body = b"\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC + record
+    return (b"\xff\xff" + (6 + len(body)).to_bytes(2, "big")
+            + (seq & 0xFFFF).to_bytes(2, "big") + body)
+
+
 def identify(device_ip: str, repeats: int = 4) -> bool:
     """Flash a device's identify LED. Sent a few times (the LED flashes for a
     few seconds; the device does not ACK on this socket). Returns True once sent."""
