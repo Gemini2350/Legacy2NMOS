@@ -1288,7 +1288,8 @@ class Engine:
         known = self._devices.get(did)
         # the Dante device's own name; while it is offline, the last one seen
         label = (dev.name if dev and dev.reachable and dev.name
-                 else known["label"] if known else ip)
+                 else known["label"] if known
+                 else self.config["device_names"].get(ip) or ip)
         kind = " ".join(x for x in ((dev.manufacturer, dev.product) if dev else ()) if x)
         description = f"Dante device {ip}" + (f" — {kind}" if kind else "")
         virtual = self._virtual_device(did)
