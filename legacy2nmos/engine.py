@@ -1549,8 +1549,8 @@ class Engine:
         return self._device_mac(ip) or (dante_defaults.device_key(dev) if dev else ip)
 
     def set_preamp_address(self, ip, address):
-        """Where the preamp of a Neutrik NA2 is controlled (host or IP, with
-        or without :port; "" forgets it). The device has a second address for
+        """Where the preamp of a Neutrik NA2 is controlled (host name or IP; the
+        port is always 49280; "" forgets it). The device has a second address for
         that, which Dante does not tell. Returns (ok, msg)."""
         from . import neutrik
         if not self._known_dante_ip(ip):
@@ -1561,7 +1561,8 @@ class Engine:
                 host, port = neutrik.parse_address(address)
             except ValueError as e:
                 return False, str(e)
-            address = f"{host}:{port}"
+            # the port is the same on every NA2 and is not said
+            address = host if port == neutrik.DEFAULT_PORT else f"{host}:{port}"
         with self.lock:
             entry = self.config["preamps"].setdefault(self.preamp_key(ip), {})
             entry["address"] = address

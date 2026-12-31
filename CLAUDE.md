@@ -144,7 +144,7 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   ZWEITE Adresse des Geräts (im Capture 192.168.97.119:49280, Dante auf .120; MAC = Dante-
   MAC + 2). Das Gerät kündigt sie nur per mDNS (`_oca._tcp`) an, das Dante-Modul nennt
   sie nicht — deshalb wird sie im Dialog „Preamp…" eingetragen (Hostname oder IP,
-  Port optional, Standard 49280), gespeichert in `config["preamps"]`.
+  Port fest 49280), gespeichert in `config["preamps"]`.
 - Befehle byte-genau gegen `Gain.pcapng` (Neutriks DPRO Controller; nicht im Repo, enthält
   fremden Verkehr). Route `POST /api/devices/preamp`, `Engine.set_preamp`.
 - +48 V = Objekt 3, MIC/LINE = Objekt 8 (0 = MIC, 1 = LINE), belegt durch `Gain2.pcapng`.

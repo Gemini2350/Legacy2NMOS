@@ -153,7 +153,7 @@ def test_engine_preamp(tmp_path, monkeypatch):
                     ("na2.lab", 49280, 1, neutrik.PHANTOM, 1),
                     ("na2.lab", 49280, 2, neutrik.LINE, 1)]
     assert e.config["preamps"] == {"40:d8:55:0c:a5:c7": {
-        "address": "na2.lab:49280",
+        "address": "na2.lab",
         "channels": {"1": {"gain": 20, "phantom": True},
                      "2": {"highpass": True, "line": True}}}}
 
