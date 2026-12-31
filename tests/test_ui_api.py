@@ -88,7 +88,6 @@ CASES = [
     ("GET", "/api/config", "/api/config", None, None, None),
     ("POST", "/api/config", "/api/config", {"auto_rx": False, "node_id": "x"},
      {"ok": True}, ("restart", (), {})),
-    ("GET", "/api/interfaces", "/api/interfaces", None, None, None),
     ("GET", "/api/discover", "/api/discover?domain=example.org", None,
      {"domains": ["example.org"], "candidates": []}, None),
     ("POST", "/api/start", "/api/start", None, {"ok": True}, ("start", (), {})),

@@ -33,7 +33,6 @@ route added in one place and not the others fails there.
 | `GET /api/state` | Everything the UI shows (see ui_state) |
 | `GET /api/config` | The settings |
 | `POST /api/config` | Write settings (CONFIG_KEYS), restart the engine |
-| `GET /api/interfaces` | Network interfaces of the host |
 | `GET /api/discover` | Look for registries by DNS-SD (?domain=) |
 | `POST /api/start` | Start the engine |
 | `POST /api/stop` | Stop the engine |

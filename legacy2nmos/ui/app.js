@@ -302,8 +302,8 @@ function notesButton(kind, id, x, label) {
     tags: x.tags || {}, device_tags: x.device_tags || {} };
   const has = x.description || Object.keys(x.tags || {}).length;
   return `<button class="tagbtn${has ? " has" : ""}" data-notes="${kind}/${id}"
-    title="${esc(x.description || "Description and tags")}"
-    aria-label="Description and tags of ${esc(label)}">#</button>`;
+    title="${esc(x.description || "Set a description and tags (NMOS IS-13)")}"
+    aria-label="Description and tags of ${esc(label)}">${has ? "Tags" : "+ Tag"}</button>`;
 }
 
 function tagSearchText(x) {
@@ -1315,20 +1315,8 @@ $("btn-tx-confirm").onclick = async () => {
 let cfgSnapshot = {};
 $("btn-settings").onclick = async () => {
   $("settings-error").textContent = "";
-  const [cfg, ifaces] = await Promise.all([
-    (await fetch("/api/config")).json(),
-    (await fetch("/api/interfaces")).json(),
-  ]);
+  const cfg = await (await fetch("/api/config")).json();
   cfgSnapshot = cfg;
-  const sel = $("cfg-interface");
-  sel.innerHTML = '<option value="">auto (default route)</option>';
-  for (const i of ifaces) {
-    const o = document.createElement("option");
-    o.value = i.ip;
-    o.textContent = `${i.ip}  (${i.name})`;
-    sel.appendChild(o);
-  }
-  sel.value = cfg.interface_ip || "";
   $("cfg-sap-enabled").checked = cfg.sap_enabled !== false;
   $("cfg-dante-enabled").checked = cfg.dante_enabled !== false;
   $("cfg-lawo-enabled").checked = cfg.lawo_enabled !== false;
@@ -1343,9 +1331,6 @@ $("btn-settings").onclick = async () => {
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-autoreg").checked = !!cfg.auto_registrar;
   $("discover-results").innerHTML = "";
-  $("cfg-timeout").value = cfg.stream_timeout;
-  $("cfg-httpport").value = cfg.http_port;
-  $("cfg-recheck").value = cfg.registry_recheck_interval;
   openModal("modal-settings");
 };
 
@@ -1375,10 +1360,6 @@ $("btn-settings-save").onclick = async () => {
     registrar: $("cfg-registrar").value.trim(),
     auto_registrar: $("cfg-autoreg").checked,
     dns_sd_domain: $("cfg-dnsdomain").value.trim(),
-    interface_ip: $("cfg-interface").value,
-    stream_timeout: parseInt($("cfg-timeout").value, 10) || 120,
-    http_port: parseInt($("cfg-httpport").value, 10) || 8085,
-    registry_recheck_interval: parseInt($("cfg-recheck").value, 10) || 300,
   };
   const r = await fetch("/api/config", {
     method: "POST",

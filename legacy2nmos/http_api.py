@@ -9,7 +9,6 @@ import json
 from urllib.parse import parse_qs, urlparse
 
 from . import ui_state
-from .engine import list_interfaces
 
 PREFIX = "/api/"
 
@@ -21,7 +20,6 @@ ROUTES = (
     ("GET", "/api/state", "everything the UI shows (see ui_state)"),
     ("GET", "/api/config", "the settings"),
     ("POST", "/api/config", "write settings (CONFIG_KEYS), restart the engine"),
-    ("GET", "/api/interfaces", "network interfaces of the host"),
     ("GET", "/api/discover", "look for registries by DNS-SD (?domain=)"),
     ("POST", "/api/start", "start the engine"),
     ("POST", "/api/stop", "stop the engine"),
@@ -70,8 +68,6 @@ CONFIG_KEYS = ("registrar", "auto_registrar", "dns_sd_domain",
 def get(h, engine, config, path):
     if path == "/api/state":
         return h.send_json(ui_state.build(engine))
-    if path == "/api/interfaces":
-        return h.send_json(list_interfaces())
     if path == "/api/config":
         return h.send_json(config.public())
     if path == "/api/discover":
