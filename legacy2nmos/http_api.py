@@ -49,7 +49,9 @@ ROUTES = (
     ("POST", "/api/devices/rename", "rename a device"),
     ("POST", "/api/devices/tx", "create an AES67 TX flow on a device"),
     ("GET", "/api/lawo/browse", "browse a Lawo device's Ember+ tree"),
+    ("GET", "/api/lawo/io", "what a sender on a Lawo device can be made of"),
     ("POST", "/api/lawo/device", "add a Lawo device"),
+    ("POST", "/api/lawo/sender", "make a sender on a Lawo device and register it"),
     ("POST", "/api/lawo/set", "set an Ember+ parameter"),
     ("DELETE", "/api/lawo/device/{host}/{port}", "remove a Lawo device"),
     ("GET", "/api/cymatic/snapshot", "read a Cymatic / Archwave device (?host=)"),
@@ -92,6 +94,13 @@ def get(h, engine, config, path):
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
         return h.send_json(engine.cymatic.snapshot(host))
+    if path == "/api/lawo/io":
+        qs = parse_qs(urlparse(h.path).query)
+        try:
+            return h.send_json(engine.lawo.io(qs.get("host", [""])[0],
+                                              int(qs.get("port", ["9000"])[0])))
+        except Exception as e:
+            return h.send_json({"error": str(e)}, 502)
     if path == "/api/lawo/browse":
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
@@ -276,6 +285,13 @@ def post(h, engine, config, path):
                 body.get("label") or "")
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
+        if path == "/api/lawo/sender":
+            body = json.loads(h.read_body() or b"{}")
+            ok, msg = engine.create_lawo_sender(
+                body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
+                body.get("source") or "", body.get("first") or 1, body.get("channels") or 2,
+                body.get("multicast") or "", body.get("rtp_port") or 5004)
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path == "/api/lawo/set":
             body = json.loads(h.read_body() or b"{}")
             try:

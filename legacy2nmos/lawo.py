@@ -6,9 +6,30 @@ so the Lawo tab ships a tree browser to locate the stream/routing parameters on
 a real device before we map them to NMOS.
 """
 
+import re
+import socket
 import threading
 
 from . import ember
+
+
+def sender_sdp(device_ip, name, multicast, port, channels, ttl=64, rate=48000):
+    """The SDP of a sender the gateway created on a Lawo device. Built from
+    what was asked for: the device's own SDP is not in the documented Ember+
+    tree. L24, 1 ms packets; payload type 98 as Lawo devices use it —
+    UNVERIFIED against a device."""
+    return (f"v=0\r\no=- 1 1 IN IP4 {device_ip}\r\n"
+            f"s={name}\r\n"
+            f"c=IN IP4 {multicast}/{ttl}\r\n"
+            f"t=0 0\r\nm=audio {port} RTP/AVP 98\r\n"
+            f"a=rtpmap:98 L24/{rate}/{channels}\r\n"
+            f"a=source-filter: incl IN IP4 {multicast} {device_ip}\r\n"
+            f"a=ptime:1\r\n")
+
+
+def stream_key(name):
+    """The device's internal key of a stream the gateway makes for `name`."""
+    return "nmos_" + (re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "sender")
 
 
 class LawoManager:
@@ -28,8 +49,13 @@ class LawoManager:
         if not host:
             return False, "enter a host/IP"
         entry = {"host": host, "port": int(port or 9000),
-                 "label": label.strip() or host}
+                 "label": label.strip() or host, "ip": self.ip_of(host)}
         ok, info = self._probe(entry)
+        if ok:
+            try:
+                entry["identity"] = self.identity(host, entry["port"])
+            except (OSError, ember.EmberError):
+                pass
         with self.lock:
             if not any(d["host"] == host and d["port"] == entry["port"]
                        for d in self.config["lawo_devices"]):
@@ -60,6 +86,33 @@ class LawoManager:
             return True, f"connected — root: {names or 'empty'}"
         except (OSError, ember.EmberError):
             return False, ""
+
+    # ------------------------------------------------------------- identity
+
+    @staticmethod
+    def ip_of(host):
+        """The address a host name stands for; the name itself if it does not
+        resolve (streams are matched to their device by this address)."""
+        try:
+            return socket.gethostbyname(host)
+        except OSError:
+            return host
+
+    def device_for_ip(self, ip):
+        """The Lawo device that has this address, or None."""
+        if not ip:
+            return None
+        with self.lock:
+            return next((d for d in self.config["lawo_devices"]
+                         if ip in (d.get("ip"), d["host"])), None)
+
+    def identity(self, host, port):
+        """/identity (de.l-s-b.emberplus.identity): product, company, serial,
+        version, role — whatever of it the device has."""
+        with ember.EmberClient(host, int(port), timeout=3.0) as c:
+            kids = c.get_directory(self._resolve(c, ("identity",)))
+        return {e.identifier: str(e.value) for e in kids
+                if e.kind == "parameter" and e.identifier and e.value not in (None, "")}
 
     # ------------------------------------------------------------- browse
 
@@ -143,7 +196,84 @@ class LawoManager:
         return self._invoke_func(host, port, "connectChannel",
                                  [(output_path, self.S), (input_path, self.S)])
 
+    # ------------------------------------------------------------- senders
+    # A sender the gateway makes itself: a Tx stream of N channels, one
+    # multicast sender on it, and the device's physical inputs connected to
+    # its channels (A__line User Guide 9.3/9.4). What an existing sender is
+    # set to is not in the documented tree ("TBD"), so existing ones are not
+    # read. UNVERIFIED against a device.
+
+    def io(self, host, port):
+        """What a sender can be made of: the streaming interfaces (strm0) and
+        the physical inputs with their channel count (the mono matrix' input
+        axis: /ravenna/routing/inputs)."""
+        interfaces, sources = [], []
+        with ember.EmberClient(host, int(port), timeout=4.0) as c:
+            for axis in ("outputs", "inputs"):
+                root = self._resolve(c, ("ravenna", "routing", axis))
+                for dev in c.get_directory(root):
+                    if dev.kind != "node" or not dev.identifier:
+                        continue
+                    kids = c.get_directory(dev.path)
+                    streaming = any(k.identifier == "streams" for k in kids)
+                    if axis == "outputs" and streaming:
+                        interfaces.append(dev.identifier)
+                    elif axis == "inputs" and not streaming:
+                        count = sum(1 for k in kids if (k.identifier or "").startswith("_"))
+                        if count:
+                            sources.append({"name": dev.identifier, "channels": count})
+        return {"interfaces": interfaces, "sources": sources}
+
+    @staticmethod
+    def _failed(result):
+        """The error of a function call, "" when it went through."""
+        success, values = result
+        text = next((v for v in values if isinstance(v, str) and v.strip()), "")
+        return text or ("" if success else "the device refused the call")
+
+    def create_sender(self, host, port, interface, stream_id, source, first,
+                      channels, multicast, rtp_port=5004):
+        """Make a Tx stream with one multicast sender and connect `channels`
+        inputs of `source`, from channel `first` (1-based), to it. -> (ok, msg)"""
+        err = self._failed(self.create_output_stream(host, port, interface, stream_id, channels))
+        if err:
+            return False, f"createOutputStream: {err}"
+        err = self._failed(self.create_output_sender(host, port, interface, stream_id,
+                                                     "nmos", multicast, rtp_port))
+        if not err:
+            for n in range(int(channels)):
+                err = self._failed(self.connect_channel(
+                    host, port, f"{interface}/{stream_id}/{n}", f"{source}/{int(first) - 1 + n}"))
+                if err:
+                    err = f"connectChannel {n + 1}: {err}"
+                    break
+        else:
+            err = f"createOutputStreamSender: {err}"
+        if err:
+            self.delete_sender(host, port, interface, stream_id)    # leave nothing half-made
+            return False, err
+        try:
+            self._invoke_func(host, port, "saveRouting", [])        # keep it over a restart
+        except (OSError, ember.EmberError):
+            pass
+        return True, "ok"
+
+    def delete_sender(self, host, port, interface, stream_id):
+        """Remove a sender the gateway made, and its stream. -> (ok, msg)"""
+        try:
+            self._invoke_func(host, port, "deleteOutputStreamSender",
+                              [(interface, self.S), (stream_id, self.S), ("nmos", self.S)])
+            err = self._failed(self._invoke_func(
+                host, port, "deleteOutputStream", [(interface, self.S), (stream_id, self.S)]))
+        except (OSError, ember.EmberError) as e:
+            return False, str(e)
+        return (False, err) if err else (True, "ok")
+
     # ------------------------------------------------------------- UI data
 
     def as_api(self):
-        return {"devices": self.devices()}
+        with self.lock:
+            made = list(self.config["lawo_senders"])
+        return {"devices": [dict(d, made=[m for m in made if m["host"] == d["host"]
+                                         and int(m["port"]) == int(d["port"])])
+                            for d in self.devices()]}

@@ -62,7 +62,9 @@ route added in one place and not the others fails there.
 | `POST /api/devices/rename` | Rename a device |
 | `POST /api/devices/tx` | Create an AES67 TX flow on a device |
 | `GET /api/lawo/browse` | Browse a Lawo device's Ember+ tree |
+| `GET /api/lawo/io` | `?host&port`: the streaming interfaces of a Lawo device and its physical inputs with their channel count — what a sender can be made of |
 | `POST /api/lawo/device` | Add a Lawo device |
+| `POST /api/lawo/sender` | `{host, port, name, source, first, channels, multicast, rtp_port}`: make a sender on a Lawo device and register it as an NMOS sender |
 | `POST /api/lawo/set` | Set an Ember+ parameter |
 | `DELETE /api/lawo/device/{host}/{port}` | Remove a Lawo device |
 | `GET /api/cymatic/snapshot` | Read a Cymatic / Archwave device (?host=) |

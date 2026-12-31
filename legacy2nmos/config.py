@@ -23,6 +23,9 @@ DEFAULTS = {
     "registry_recheck_interval": 300,  # re-check SAP streams vs registry (s)
     "manual_devices": [],        # device IPs to query by unicast (cross-subnet)
     "lawo_devices": [],          # Lawo devices controlled over Ember+
+    "lawo_senders": [],          # senders the gateway made on Lawo devices: host, port,
+                                 # interface, stream_id, name, multicast, rtp_port,
+                                 # channels, source, first, sdp
     "cymatic_devices": [],       # Cymatic/Archwave devices (HTTP+JSON)
     "device_names": {},          # "<device ip>" -> name the Dante device last reported;
                                  # shown on its card while it does not answer

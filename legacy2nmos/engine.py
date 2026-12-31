@@ -202,6 +202,8 @@ class Engine:
         self._receivers_synced = False
         for sdp in self.config["manual_sdps"]:
             self._ingest(sdp, origin="manual")
+        for made in self.config["lawo_senders"]:
+            self._ingest(made["sdp"], origin="lawo")
         self._threads = []
         self._spawn(self._maintenance_loop, "maint")
         # SAP discovery (listener) — optional, can be turned off in settings.
@@ -416,9 +418,87 @@ class Engine:
         # SAP. Only on explicit user delete (suppress=True), never on churn.
         if suppress:
             self._delete_dante_flow(s)
+            self._delete_lawo_sender(s)
         self._unregister_stream(s)
         self._log(f"Removed {s['name'] or h[:8]}")
         return True
+
+    def _delete_lawo_sender(self, s):
+        """Remove the sender behind stream `s` from its Lawo device, if the
+        gateway made it there."""
+        if s.get("origin") != "lawo":
+            return
+        with self.lock:
+            made = next((m for m in self.config["lawo_senders"]
+                         if (m["multicast"], m["rtp_port"]) == (s.get("mcast"), s.get("port"))
+                         and self.lawo.ip_of(m["host"]) == s.get("src_ip")), None)
+            if made:
+                self.config["lawo_senders"].remove(made)
+                self.config.save()
+        if not made:
+            return
+        ok, msg = self.lawo.delete_sender(made["host"], made["port"],
+                                          made["interface"], made["stream_id"])
+        self._log(f"Lawo {made['host']}: sender {made['name']} "
+                  + ("removed" if ok else f"not removed on the device — {msg}"))
+
+    def create_lawo_sender(self, host, port, name, source, first, channels,
+                           multicast, rtp_port=5004, interface=""):
+        """Make a sender on a Lawo device (see LawoManager.create_sender) and
+        register it as an NMOS sender of that device. Returns (ok, msg)."""
+        from . import ember
+        from .lawo import sender_sdp, stream_key
+        with self.lock:
+            entry = next((d for d in self.config["lawo_devices"]
+                          if d["host"] == host and int(d["port"]) == int(port or 9000)), None)
+        if entry is None:
+            return False, "no such Lawo device"
+        name = (name or "").strip()
+        try:
+            first, channels, rtp_port = int(first), int(channels), int(rtp_port or 5004)
+            if not name or not source:
+                raise ValueError("a name and a source are needed")
+            if not 1 <= channels <= 64 or first < 1:
+                raise ValueError("1 to 64 channels, counted from 1")
+            if not 224 <= int(multicast.split(".")[0]) <= 239 or len(multicast.split(".")) != 4:
+                raise ValueError("the address must be a multicast address")
+            if not 1024 <= rtp_port <= 65535:
+                raise ValueError("the port must be 1024..65535")
+        except (TypeError, ValueError, AttributeError) as e:
+            return False, str(e) if isinstance(e, ValueError) and "invalid literal" not in str(e) \
+                else "channels, first channel and port must be numbers"
+        with self.lock:
+            if any((m["multicast"], m["rtp_port"]) == (multicast, rtp_port)
+                   for m in self.config["lawo_senders"]):
+                return False, f"{multicast}:{rtp_port} is already used by a Lawo sender"
+        key = stream_key(name)
+        try:
+            if not interface:
+                interfaces = self.lawo.io(host, entry["port"])["interfaces"]
+                if not interfaces:
+                    return False, "the device has no streaming interface"
+                interface = interfaces[0]
+            ok, msg = self.lawo.create_sender(host, entry["port"], interface, key, source,
+                                              first, channels, multicast, rtp_port)
+        except (OSError, ember.EmberError) as e:
+            ok, msg = False, str(e)
+        if not ok:
+            self._log(f"Lawo {host}: sender {name} not created — {msg}")
+            return False, msg
+        ip = self.lawo.ip_of(host)
+        sdp = sender_sdp(ip, name, multicast, rtp_port, channels)
+        with self.lock:
+            entry["ip"] = ip
+            self.config["lawo_senders"].append({
+                "host": host, "port": entry["port"], "interface": interface, "stream_id": key,
+                "name": name, "multicast": multicast, "rtp_port": rtp_port,
+                "channels": channels, "source": source, "first": first, "sdp": sdp})
+            self.config.save()
+        self.suppressed.discard((multicast, rtp_port))
+        self._log(f"Lawo {host}: sender {name} created, {source} {first}"
+                  f"–{first + channels - 1} -> {multicast}:{rtp_port}")
+        self._ingest(sdp, origin="lawo")
+        return True, "created and registered as an NMOS sender"
 
     def _delete_dante_flow(self, s):
         """Delete the multicast TX flow behind stream `s` on its Dante device and
@@ -690,6 +770,8 @@ class Engine:
                 dupes = [s for s in self.streams.values()
                          if (s["mcast"], s["port"]) == flow_key]
             for dup in dupes:
+                if origin == "lawo" and dup["origin"] == "lawo":
+                    return dup["hash"]   # the sender the gateway made, once
                 if origin == "dante-tx" and dup["origin"] in ("sap", "dante-tx", "dante"):
                     return dup["hash"]   # already known, don't duplicate
         stream = {
@@ -1024,6 +1106,9 @@ class Engine:
         ip = stream.get("src_ip") or ""
         if ip and (stream.get("origin") in ("dante", "dante-tx") or self._known_dante_ip(ip)):
             stream["device_id"] = self._dante_device_id(ip)
+        elif stream.get("origin") == "lawo" and self.lawo.device_for_ip(ip):
+            # only what the gateway made over Ember+; SAP plays no part for Lawo
+            stream["device_id"] = self._lawo_device_id(self.lawo.device_for_ip(ip))
         else:
             stream["device_id"] = own
         return stream["device_id"]
@@ -1313,7 +1398,44 @@ class Engine:
             tags[ASSET_TAG + "function/v1.0"] = [function]
         return tags
 
+    def _lawo_device_id(self, entry):
+        """NMOS device id of a Lawo device: derived from the node id and the
+        device's host and port, so it is the same after every restart."""
+        return str(uuid.uuid5(uuid.UUID(self.config["node_id"]),
+                              f"lawo:{entry['host']}:{entry['port']}"))
+
+    def _build_lawo_device(self, did, entry, senders=()):
+        """The NMOS device of a Lawo device: its senders, named as in the Lawo
+        tab, with what the device says about itself (/identity) as asset tags."""
+        ident = entry.get("identity") or {}
+        kind = " ".join(x for x in (ident.get("company"), ident.get("product")) if x)
+        resource = {
+            "id": did,
+            "version": now_ts(),
+            "label": entry.get("label") or entry["host"],
+            "description": f"Lawo device {entry['host']}" + (f" — {kind}" if kind else ""),
+            "tags": self._asset_tags(ident.get("company") or "Lawo",
+                                     ident.get("product") or "Lawo device",
+                                     ident.get("serial") or entry.get("ip") or entry["host"],
+                                     "Lawo device"),
+            "type": "urn:x-nmos:device:generic",
+            "node_id": self.config["node_id"],
+            "senders": sorted(senders),
+            "receivers": [],
+            "controls": [{
+                "href": f"http://{self._ip()}:{self.config['http_port']}/x-nmos/connection/v1.1/",
+                "type": "urn:x-nmos:control:sr-ctrl/v1.1",
+            }, {
+                "href": f"ws://{self._ip()}:{self.config['ncp_port']}/x-nmos/ncp/v1.0/{did}",
+                "type": "urn:x-nmos:control:ncp/v1.0",
+            }],
+        }
+        return self._annotate("device:" + did, resource)
+
     def _build_dante_device(self, did, ip, senders=(), receivers=()):
+        lawo = self.lawo.device_for_ip(ip)
+        if lawo and did == self._lawo_device_id(lawo):
+            return self._build_lawo_device(did, lawo, senders)
         host = self._ip()
         dev = next((d for d in self.receivers.devices if d.ip == ip), None)
         known = self._devices.get(did)
