@@ -582,8 +582,6 @@ function deviceRow(e, open) {
         ${d.aes67_reboot ? `<button class="icon" data-reboot="${esc(d.ip)}"
           data-devname="${esc(d.name)}"
           title="Reboot the device to apply the AES67 mode">Reboot</button>` : ""}
-        <button class="icon" data-devrefresh="${esc(d.ip)}"
-          title="Ask this device again now (status, flows, AES67)">&#8635;</button>
         ${menuItems.length ? `<button class="icon" data-menu="${esc(d.ip)}" aria-haspopup="true"
           aria-expanded="${openMenu === d.ip}" title="More actions" aria-label="More actions">&#8943;</button>
         <div class="menu" ${openMenu === d.ip ? "" : "hidden"}>${menuItems.join("")}</div>` : ""}
@@ -1675,10 +1673,6 @@ async function handleAction(e) {
   } else if (d.identify) {
     await devicePost("/api/devices/identify", { ip: d.identify });
     // nothing to refresh — the device just flashes its LED
-  } else if (d.devrefresh) {
-    btn.disabled = true;
-    await devicePost("/api/devices/refresh", { ip: d.devrefresh });
-    refresh();
   } else if (d.devrename) {
     const val = await editInPlace(btn, d.devname || "",
       { maxLength: 31, hint: "1-31 characters: A-Z a-z 0-9 and -" });
