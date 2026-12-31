@@ -301,8 +301,9 @@
 <div class="modal-backdrop" id="modal-device" hidden>
   <div class="modal">
     <h2>Add Dante device manually</h2>
-    <p class="hint">For devices that discovery does not find (e.g. in another
-    subnet). Legacy2NMOS queries the device directly by IP over the Dante control
+    <p class="hint">Devices are normally found on their own: by mDNS in the local
+    network, and across subnets by unicast DNS-SD when the devices are registered
+    in the DNS. Add a device here only when neither finds it. Legacy2NMOS queries the device directly by IP over the Dante control
     protocol (UDP 4440) — this must be routed to the device. Receivers and TX flows
     then work as usual.</p>
     <label>Device IP address
