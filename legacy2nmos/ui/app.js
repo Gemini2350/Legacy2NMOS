@@ -276,11 +276,11 @@ function ipKey(ip) {
 // What the list needs to know about a device that answers.
 function deviceEntry(d, senders = [], receivers = []) {
   const noAudio = receivers.filter((r) => r.active && ["no_audio", "no_channel"].includes(r.stream_health)).length;
-  const noAck = receivers.some((r) => r.last_ack === false);
   const ptpBad = d.aes67_enabled && !["locked", "leader"].includes(d.clock_sync);
-  const level = d.clock_sync === "unlocked" || noAudio || noAck || senders.some((s) => s.stale)
-    ? "err"
-    : ptpBad || !d.aes67_enabled || d.aes67_reboot ? "warn" : "ok";
+  // The dot says only whether the device is there and its clock is locked.
+  // What is wrong with a receiver or a sender is shown on its own line.
+  const level = d.clock_sync === "unlocked" ? "err"
+    : ["locked", "leader"].includes(d.clock_sync) ? "ok" : "warn";
   return {
     ip: d.ip, name: d.name || "", d, senders, receivers, offline: false,
     type: deviceType(d), ptpBad, noAudio, level,
@@ -309,7 +309,7 @@ function virtualEntry(v, members) {
     ip: "virtual:" + v.nmos_id, name: v.label, v, members, virtual: true, offline: false,
     d: null, senders: [], receivers: members, ptpBad: false, noAudio: bad,
     type: `${members.length} receiver${members.length === 1 ? "" : "s"} on ${devices} device${devices === 1 ? "" : "s"}`,
-    level: bad || v.last_ack === false ? "err" : v.active ? "ok" : "idle",
+    level: v.active ? "ok" : "idle",
     text: [v.label, "virtual"].join(" ").toLowerCase(),
     inner: members.map((m) => [m.label, m.device_name, m.dante_device_ip].join(" "))
       .concat([v.sender_name, v.sender_device, v.source]).join(" ").toLowerCase(),
@@ -320,7 +320,7 @@ function virtualRow(e, open) {
   const { v, members } = e;
   const row = document.createElement("div");
   row.className = "dev virtual" + (open ? " open" : "");
-  const dotTip = { ok: "connected", err: "problem", idle: "not connected" }[e.level];
+  const dotTip = { ok: "connected", idle: "not connected" }[e.level];
   row.innerHTML = `
     <div class="dev-line" role="row">
       <span class="c0">${expander(e.ip, open, v.label)}<span class="dot ${e.level}" title="${dotTip}"></span>
@@ -500,7 +500,7 @@ function deviceRow(e, open) {
           title="Remove this manually added device">Remove device</button>` : "",
   ].filter(Boolean);
 
-  const dotTip = { ok: "all fine", warn: "needs attention", err: "problem" }[e.level];
+  const dotTip = { ok: "reachable, clock locked", warn: "clock not locked yet", err: "clock unlocked" }[e.level];
   const rxTip = e.noAudio ? `${e.noAudio} connected receiver${e.noAudio === 1 ? "" : "s"} without audio` : "";
   row.innerHTML = `
     <div class="dev-line" role="row">
