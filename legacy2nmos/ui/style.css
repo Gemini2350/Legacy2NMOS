@@ -878,3 +878,7 @@ td.name .tags { display: flex; margin: 2px 0 0; }
     overflow: hidden;
   }
 }
+
+/* a device without an AES67 mode is only listed: its line steps back */
+.dev-line.no-aes67 .dev-name, .dev-line.no-aes67 .c1, .dev-line.no-aes67 .c2,
+.dev-line.no-aes67 .c5.num, .dev-line.no-aes67 .c6.num { color: var(--text-dim); font-weight: 400; }
