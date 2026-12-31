@@ -243,6 +243,16 @@ def test_metering_packets():
     assert dante.parse_metering(b"\x12\x00\x00\x2e") is None
 
 
+def test_identify():
+    # byte-exact with Dante Controller's "Identify" (Ident.pcapng, 2026-12-31):
+    # a settings write (UDP 8700) carrying the 073e control record.
+    assert dante.build_identify(H("3c18a00effd9"), 0x8d).hex() == (
+        "ffff0020008d00003c18a00effd90000417564696e617465073e006300000064")
+    assert dante.IDENTIFY_RECORD == H("073e006300000064")
+    pkt = dante.build_identify(H("001dc15027a5"), 0x1234)   # 6-byte controller MAC
+    assert len(pkt) == int.from_bytes(pkt[2:4], "big") == 0x20
+
+
 def test_metering_signal_lookup():
     import time
     from legacy2nmos.metering import Metering
@@ -256,6 +266,22 @@ def test_metering_signal_lookup():
     assert m.signal("10.0.0.1", "rx", [9]) is None          # channel not reported
     m._levels["10.0.0.1"] = (time.time() - 60, [0x20], [0x20])
     assert m.signal("10.0.0.1", "tx") is None                # stale
+
+
+def test_levels_in_decibels_and_from_a_heartbeat_by_unicast():
+    import time
+    from legacy2nmos.metering import Metering
+    assert dante.level_db(0x17) == -23 and dante.level_db(0) == 0
+    assert dante.level_db(0xFE) is None and dante.level_db(0xFD) is None
+    m = Metering(lambda: [("10.0.0.1", "AVIO", 2, 2)])
+    m._levels["10.0.0.2"] = (time.time() - 60, [0x20], [])           # stale: left out
+    m.feed_heartbeat("10.0.0.9", HEARTBEAT_AVIO)                     # not a device of ours
+    assert m.decibels() == {}
+    m.feed_heartbeat("10.0.0.1", HEARTBEAT_AVIO)                     # fe fe 17 17
+    assert m.decibels() == {"10.0.0.1": {"tx": [None, None], "rx": [-23, -23]}}
+    # 0xfd is silence as well (idle channels in Ident.pcapng)
+    m._levels["10.0.0.1"] = (time.time(), [0xFE, 0xFE], [0xFD, 0xFD])
+    assert m.signal("10.0.0.1", "rx") is False
 
 
 HEARTBEAT_AVIO = H(     # AVIO USB-C heartbeat while Dante Controller showed RX signal

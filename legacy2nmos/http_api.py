@@ -19,6 +19,7 @@ PREFIX = "/api/"
 ROUTES = (
     ("GET", "/api/state", "everything the UI shows (see ui_state)"),
     ("GET", "/api/config", "the settings"),
+    ("GET", "/api/levels", "audio levels of the Dante devices, in dBFS"),
     ("POST", "/api/config", "write settings (CONFIG_KEYS), restart the engine"),
     ("GET", "/api/discover", "look for registries by DNS-SD (?domain=)"),
     ("POST", "/api/start", "start the engine"),
@@ -40,6 +41,7 @@ ROUTES = (
     ("DELETE", "/api/devices/{ip}", "forget an offline device and its receivers"),
     ("POST", "/api/devices/latency", "set a device's AES67 receive latency"),
     ("POST", "/api/devices/ptpv1", "switch a device's PTPv1 clock on or off"),
+    ("POST", "/api/devices/identify", "flash a device's identify LED"),
     ("POST", "/api/devices/aes67", "switch a device's AES67 mode on or off"),
     ("POST", "/api/devices/reboot", "reboot a device"),
     ("POST", "/api/devices/rename", "rename a device"),
@@ -70,6 +72,8 @@ def get(h, engine, config, path):
         return h.send_json(ui_state.build(engine))
     if path == "/api/config":
         return h.send_json(config.public())
+    if path == "/api/levels":
+        return h.send_json(engine.metering.decibels())
     if path == "/api/discover":
         qs = parse_qs(urlparse(h.path).query)
         domain = qs.get("domain", [config["dns_sd_domain"]])[0]
@@ -186,13 +190,15 @@ def post(h, engine, config, path):
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
         if path in ("/api/devices/aes67", "/api/devices/reboot",
-                    "/api/devices/rename"):
+                    "/api/devices/identify", "/api/devices/rename"):
             body = json.loads(h.read_body() or b"{}")
             ip = (body.get("ip") or "").strip()
             if path.endswith("/aes67"):
                 ok, msg = engine.set_device_aes67(ip, bool(body.get("enabled")))
             elif path.endswith("/reboot"):
                 ok, msg = engine.reboot_device(ip)
+            elif path.endswith("/identify"):
+                ok, msg = engine.set_device_identify(ip)
             else:
                 ok, msg = engine.rename_device(ip, body.get("name") or "")
             return h.send_json({"ok": ok, "message": msg},

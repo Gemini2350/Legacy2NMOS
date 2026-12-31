@@ -1137,6 +1137,41 @@ def set_ptp_version(device_ip: str, *, ptpv1: bool | None = None,
         return False
 
 
+# ---------------------------------------------------------------------------
+# Identify — the "Identify" button in Dante Controller (flash the ID LED).
+# Reverse engineered from Ident.pcapng (2026-12-31): a settings write (UDP 8700,
+# unicast) whose 8-byte control record is
+#     073e 0063 00000064   (type 0x073e, subtype 0x0063, the 0x64 control word
+#                           also seen in the 0x073a clock control)
+# There is no off/duration: the device flashes for a few seconds, so Dante
+# Controller repeats the command to keep it going. Every one makes the device
+# announce 0x0738/0x0062 to the notification group. No device ACK on 8700.
+# Verified byte-exact against the capture (tests/test_dante_read.py).
+# ---------------------------------------------------------------------------
+IDENTIFY_RECORD = b"\x07\x3e\x00\x63\x00\x00\x00\x64"
+
+
+def build_identify(mac: bytes | None = None, seq: int = 0) -> bytes:
+    """0x073e: ask a device to flash its identify LED (settings port 8700).
+    ``mac`` is the controller's MAC, as in build_clock_control."""
+    mac = mac or host_mac()
+    body = b"\x00\x00" + mac + b"\x00\x00" + _SETTINGS_MAGIC + IDENTIFY_RECORD
+    return (b"\xff\xff" + (6 + len(body)).to_bytes(2, "big")
+            + (seq & 0xFFFF).to_bytes(2, "big") + body)
+
+
+def identify(device_ip: str, repeats: int = 4) -> bool:
+    """Flash a device's identify LED. Sent a few times (the LED flashes for a
+    few seconds; the device does not ACK on this socket). Returns True once sent."""
+    import os
+    seq = int.from_bytes(os.urandom(2), "big")
+    try:
+        send_settings(device_ip, build_identify(host_mac(device_ip), seq), repeats=repeats)
+        return True
+    except OSError:
+        return False
+
+
 def _clock_id(data: bytes, offset: int) -> str:
     """Clock identity as EUI-64 text. The fixed field holds 6 bytes; the full
     8 bytes stand in the list at the end of the message."""
@@ -1434,6 +1469,15 @@ def _send_to(device_ip: str, port: int, pkt: bytes, timeout: float):
 # ---------------------------------------------------------------------------
 METERING_PORT = 8800
 LEVEL_SILENCE = 0xFE
+# A level byte is the level below full scale in dB: 0x17 = -23 dBFS. Silence is
+# 0xfe; idle channels of AVIO and Genelec also read 0xfd (Ident.pcapng), which
+# as a level would be -253 dBFS — taken as silence too.
+LEVEL_FLOOR = 0xFD
+
+
+def level_db(value: int):
+    """A level byte as dBFS (0 = full scale), None for silence."""
+    return None if value >= LEVEL_FLOOR else -value
 
 
 CHANNEL_METERING = 1        # levels, every 100 ms

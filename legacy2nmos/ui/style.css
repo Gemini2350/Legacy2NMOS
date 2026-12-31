@@ -189,7 +189,7 @@ button.filter.on .count { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .dev-line {
   display: grid;
   grid-template-columns:
-    minmax(210px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
+    minmax(250px, 2.2fr) 118px minmax(110px, 1.5fr) 96px minmax(150px, 1.6fr)
     52px 52px 84px 190px;
   align-items: center;
   gap: 0 12px;
@@ -326,12 +326,17 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 .dev-none { padding: 18px 14px; color: var(--text-dim); font-size: 0.85rem; }
 .dev-none button { margin-left: 8px; }
 
-/* narrower: type and latency go first, then the list becomes two-line entries */
+/* narrower: type and latency go first, then the columns close up, then the
+   list becomes two-line entries — the name keeps its room at every step */
 @container (max-width: 1150px) {
-  .dev-line { grid-template-columns: minmax(210px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
+  .dev-line { grid-template-columns: minmax(250px, 2fr) 118px 96px minmax(140px, 1.4fr) 52px 52px 190px; }
   .dev-line .c2, .dev-line .c7 { display: none; }
 }
-@container (max-width: 700px) {
+@container (max-width: 980px) {
+  .dev-line { grid-template-columns: minmax(240px, 2fr) 110px 90px minmax(110px, 1fr) 44px 44px 156px;
+    gap: 0 8px; }
+}
+@container (max-width: 840px) {
   .dev-cols { display: none; }
   .dev-line { grid-template-columns: 1fr auto auto auto; gap: 2px 10px; }
   .dev-line .c0 { grid-column: 1 / -1; }
@@ -476,7 +481,7 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
 .lane td.c-source { order: 11; flex: 1 1 100%; }
 /* On a wide window a sender or receiver is one line, in columns that line up
    from row to row; the two-line form above is what a narrow window gets. */
-@media (min-width: 1000px) {
+@media (min-width: 1120px) {
   .lane { padding: 5px 12px; }
   .lane-title { margin-bottom: 1px; }
   .lane tr.tx-row, .lane tr.rx-row {
@@ -487,10 +492,10 @@ button.expand:hover { background: #fff; border-color: #b9b4a8; color: var(--text
   }
   .lane tr.tx-row::before, .lane tr.rx-row::before { content: none; }
   .lane tr.tx-row {
-    grid-template-columns: minmax(180px, 1fr) 160px minmax(0, 1fr) 150px max-content 84px;
+    grid-template-columns: minmax(180px, 1.6fr) 160px minmax(150px, 1fr) 150px max-content 84px;
   }
   .lane tr.rx-row {
-    grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1.5fr) minmax(0, 1.5fr)
+    grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1.8fr) minmax(0, 1.2fr)
       58px 150px max-content 104px;
   }
   .lane tr.tx-row td, .lane tr.rx-row td { grid-row: 1; min-width: 0; }
@@ -636,6 +641,15 @@ td.mono { font-family: var(--mono); font-size: 0.82rem; color: var(--text-dim); 
 }
 .sig.on  { color: var(--ok); }
 .sig.off { color: #aaa69b; }
+
+/* level meter: one bar per channel, filled from the bottom */
+.meter { display: inline-flex; align-items: stretch; gap: 2px; height: 18px;
+  margin-left: 6px; vertical-align: middle; }
+.meter[hidden] { display: none; }
+.meter i { width: 6px; border-radius: 1px; --l: 0%; --c: var(--ok);
+  background: linear-gradient(to top, var(--c) var(--l), rgba(0, 0, 0, 0.13) var(--l)); }
+.meter i.warm { --c: #d9a21b; }
+.meter i.hot { --c: var(--err, #c0392b); }
 
 .empty {
   text-align: center;

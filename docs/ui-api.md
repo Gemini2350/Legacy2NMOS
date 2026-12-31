@@ -32,6 +32,7 @@ route added in one place and not the others fails there.
 | --- | --- |
 | `GET /api/state` | Everything the UI shows (see ui_state) |
 | `GET /api/config` | The settings |
+| `GET /api/levels` | Audio levels of the Dante devices, in dBFS |
 | `POST /api/config` | Write settings (CONFIG_KEYS), restart the engine |
 | `GET /api/discover` | Look for registries by DNS-SD (?domain=) |
 | `POST /api/start` | Start the engine |
@@ -53,6 +54,7 @@ route added in one place and not the others fails there.
 | `DELETE /api/devices/{ip}` | Forget an offline device and its receivers |
 | `POST /api/devices/latency` | Set a device's AES67 receive latency |
 | `POST /api/devices/ptpv1` | Switch a device's PTPv1 clock on or off |
+| `POST /api/devices/identify` | Flash a device's identify LED |
 | `POST /api/devices/aes67` | Switch a device's AES67 mode on or off |
 | `POST /api/devices/reboot` | Reboot a device |
 | `POST /api/devices/rename` | Rename a device |

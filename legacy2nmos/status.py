@@ -37,6 +37,7 @@ class StatusChannel:
         self._seq = 0
         self._threads = []
         self._heard = set()                  # device ips that delivered by unicast
+        self.on_heartbeat = lambda ip, data: None    # fn(device ip, heartbeat)
 
     def start(self):
         if self._running:
@@ -119,6 +120,10 @@ class StatusChannel:
                 break
             if data[:2] == b"\xff\xfe":      # heartbeat: late packet counts
                 dante.note_heartbeat(ip, data)
+                try:
+                    self.on_heartbeat(ip, data)      # it carries the levels too
+                except Exception:  # noqa: BLE001 — one bad packet must not end the thread
+                    pass
                 continue
             if data[:2] != b"\xff\xff":      # 0x1200: the subscription's own answer
                 continue

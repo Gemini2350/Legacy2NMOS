@@ -28,6 +28,7 @@ ANSWERS = {
     "add_virtual_device": SimpleNamespace(nmos_id="rx-1"),
     "refresh_dante_device": True, "rename_receiver": True, "set_receiver_channels": True, "set_stream_name": True,
     "remove_stream": True, "remove_receiver": True, "remove_manual_device": True,
+    "metering.decibels": {"10.0.0.1": {"tx": [-20, None], "rx": []}},
     "restart": None, "start": None, "stop": None, "refresh_devices": None,
     "lawo.browse": [{"path": "1"}], "lawo.set_value": None, "lawo.remove_device": True,
     "cymatic.snapshot": {"host": "c1"}, "cymatic.set_ttl": True,
@@ -42,7 +43,7 @@ class Recorder:
         self.calls = [] if calls is None else calls
         self._prefix = prefix
         if not prefix:
-            for part in ("lawo", "cymatic", "receivers"):
+            for part in ("lawo", "cymatic", "receivers", "metering"):
                 setattr(self, part, Recorder(self.calls, part + "."))
 
     def __getattr__(self, name):
@@ -86,6 +87,8 @@ def api(tmp_path, monkeypatch):
 CASES = [
     ("GET", "/api/state", "/api/state", None, {"version": "test"}, None),
     ("GET", "/api/config", "/api/config", None, None, None),
+    ("GET", "/api/levels", "/api/levels", None,
+     {"10.0.0.1": {"tx": [-20, None], "rx": []}}, ("metering.decibels", (), {})),
     ("POST", "/api/config", "/api/config", {"auto_rx": False, "node_id": "x"},
      {"ok": True}, ("restart", (), {})),
     ("GET", "/api/discover", "/api/discover?domain=example.org", None,
@@ -133,6 +136,8 @@ CASES = [
      {"ok": True, "message": "ok"}, ("set_device_aes67", ("10.0.0.1", True), {})),
     ("POST", "/api/devices/reboot", "/api/devices/reboot", {"ip": "10.0.0.1"},
      {"ok": True, "message": "ok"}, ("reboot_device", ("10.0.0.1",), {})),
+    ("POST", "/api/devices/identify", "/api/devices/identify", {"ip": "10.0.0.1"},
+     {"ok": True, "message": "ok"}, ("set_device_identify", ("10.0.0.1",), {})),
     ("POST", "/api/devices/rename", "/api/devices/rename", {"ip": "10.0.0.1", "name": "Foyer"},
      {"ok": True, "message": "ok"}, ("rename_device", ("10.0.0.1", "Foyer"), {})),
     ("POST", "/api/devices/tx", "/api/devices/tx",

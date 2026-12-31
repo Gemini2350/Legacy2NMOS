@@ -140,6 +140,7 @@ class Engine:
         self.status = StatusChannel(
             lambda: [(d.ip, d.name) for d in self.receivers.devices if d.reachable],
             self._on_conmon, self._log)
+        self.status.on_heartbeat = self.metering.feed_heartbeat
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
         from .cymatic import CymaticManager
@@ -1515,6 +1516,21 @@ class Engine:
         return True, (f"PTPv1 {'enabled' if enabled else 'disabled'} (sent; no device ACK). "
                       + ("" if enabled else "The device's Dante clock is now off."))
 
+    def set_device_identify(self, ip):
+        """Flash a device's identify LED (Dante Controller's "Identify"). The
+        LED flashes for a few seconds; there is no device ACK. Returns (ok, msg)."""
+        with self.lock:
+            dev = next((d for d in self.receivers.devices if d.ip == ip), None)
+        if dev is None or not dev.reachable:
+            return False, "no such device, or it does not answer"
+        from . import dante
+        try:
+            dante.identify(ip)
+        except OSError as e:
+            return False, str(e)
+        self._log(f"Identify sent to {dev.name} ({ip}) — its LED should flash")
+        return True, "Identify sent — the device's LED flashes for a few seconds."
+
     def _known_dante_ip(self, ip):
         return any(d.ip == ip for d in self.receivers.devices)
 
@@ -2716,16 +2732,17 @@ class Engine:
             self.config.save()
 
     def _apply_ptpv1_policy(self):
-        """When the global 'disable PTPv1' setting is on, switch PTPv1 off on
-        every reachable AES67 device once (per device per gateway run). This is
-        for pure AES67/ST-2110 islands; it stops the Dante-native clock."""
+        """When the global 'disable PTPv1' setting is on, switch PTPv1 off once
+        (per device per gateway run) on every reachable device whose PTPv2 is
+        on — whether it is in AES67 mode or not; PTPv2 then carries the clock.
+        A device that does not report its PTPv2 state is left alone."""
         if not self.config["disable_ptpv1"]:
             return
         from . import dante_defaults
         with self.lock:
             devices = list(self.receivers.devices)
         for d in devices:
-            if not d.reachable or not d.aes67_enabled:
+            if not d.reachable or d.clock_ptpv2 in ("", "off") or d.clock_ptpv1 == "off":
                 continue
             key = dante_defaults.device_key(d)
             if key in self._ptpv1_disabled:

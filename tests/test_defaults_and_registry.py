@@ -1164,19 +1164,24 @@ def test_global_disable_ptpv1_applies_once_per_device(engine, monkeypatch):
     monkeypatch.setattr(dante, "set_ptp_version",
                         lambda ip, **kw: sent.append((ip, kw)) or True)
     monkeypatch.setattr(engine.receivers, "refresh_devices", lambda: None)
-    engine.receivers.devices = [dev("10.0.0.5", "A"),
-                                dev("10.0.0.6", "B", aes67_enabled=False),
-                                dev("10.0.0.7", "C", reachable=False)]
+    # A: AES67 with PTPv2; B: PTPv2 on without AES67 mode (a Q-SYS Core);
+    # C: does not answer; D: PTPv2 off; E: does not report it; F: PTPv1 off already
+    engine.receivers.devices = [dev("10.0.0.5", "A", clock_ptpv2="follower"),
+                                dev("10.0.0.6", "B", aes67_enabled=False, clock_ptpv2="leader"),
+                                dev("10.0.0.7", "C", reachable=False, clock_ptpv2="follower"),
+                                dev("10.0.0.8", "D", clock_ptpv2="off"),
+                                dev("10.0.0.9", "E"),
+                                dev("10.0.0.10", "F", clock_ptpv2="follower", clock_ptpv1="off")]
     # off by default -> nothing
     engine._apply_ptpv1_policy()
     assert sent == []
     engine.config["disable_ptpv1"] = True
     engine._apply_ptpv1_policy()
-    # only the reachable AES67 device
-    assert sent == [("10.0.0.5", {"ptpv1": False})]
+    # the reachable devices whose PTPv2 is on, AES67 mode or not
+    assert sent == [("10.0.0.5", {"ptpv1": False}), ("10.0.0.6", {"ptpv1": False})]
     # second scan does not repeat it
     engine._apply_ptpv1_policy()
-    assert sent == [("10.0.0.5", {"ptpv1": False})]
+    assert len(sent) == 2
 
 
 def test_node_gives_its_base_url_and_a_real_mac(monkeypatch):

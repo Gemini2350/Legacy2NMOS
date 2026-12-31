@@ -526,12 +526,17 @@ function deviceRow(e, open) {
         ${rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : ""}
       </div>`;
 
-  // rarely used actions live behind the "more" button
+  // PTPv1 can be switched off while PTPv2 is on — then PTPv2 still carries the
+  // clock. That does not depend on the AES67 mode: a Q-SYS Core locks to PTPv2
+  // without it. Switching PTPv1 on again is always offered.
+  const ptpv2On = !!d.clock_ptpv2 && d.clock_ptpv2 !== "off";
   const menuItems = [
-    d.aes67_enabled && d.clock_ptpv1 !== "off"
+    d.reachable ? `<button data-identify="${esc(d.ip)}" data-devname="${esc(d.name)}"
+          title="Flash this device's ID LED for a few seconds (Dante Controller's Identify)">Identify</button>` : "",
+    d.reachable && ptpv2On && d.clock_ptpv1 !== "off"
       ? `<button data-ptpv1off="${esc(d.ip)}" data-devname="${esc(d.name)}"
-          title="Disable PTPv1 (the Dante-native clock) on this device — only for pure AES67/ST-2110 use. Stops its Dante clock.">Disable PTPv1</button>` : "",
-    d.aes67_enabled && d.clock_ptpv1 === "off"
+          title="Disable PTPv1 (the Dante-native clock) on this device — offered while PTPv2 is on, which then carries the clock. Stops its Dante-native clock.">Disable PTPv1</button>` : "",
+    d.reachable && d.clock_ptpv1 === "off"
       ? `<button data-ptpv1on="${esc(d.ip)}"
           title="Switch PTPv1 (the Dante-native clock) on again on this device">Enable PTPv1</button>` : "",
     !d.aes67_reboot ? `<button data-reboot="${esc(d.ip)}" data-devname="${esc(d.name)}"
@@ -659,7 +664,7 @@ function senderRow(s, showSrc) {
     ${showSrc ? `<td>${badge(s.origin, { sap: "SAP", manual: "manual",
       dante: "Dante", "dante-tx": "Dante TX" }[s.origin] || s.origin)}</td>` : ""}
     ${src}
-    <td class="c-status">${status}${signalIcon(s.signal)}</td>
+    <td class="c-status">${status}${signalIcon(s.signal)}${meter(s.src_ip, "tx", s.tx_channels)}</td>
     <td class="c-ago" data-ts="${s.last_seen}">${ago(s.last_seen)}</td>
     <td class="row-actions">
       <button class="icon" data-sdp="${s.hash}" title="View SDP">SDP</button>
@@ -728,7 +733,8 @@ function receiverRow(r, inVirtual) {
         title="Channel map: which stream channel each module channel takes"
         aria-label="Channel map of ${esc(r.label)}"></button></td>
     <td class="c-patch">${patch}</td>
-    <td class="c-flow">${flow}${signalIcon(r.signal)}</td>
+    <td class="c-flow">${flow}${signalIcon(r.signal)}${virtual ? "" : meter(r.dante_device_ip, "rx",
+      Array.from({ length: r.channels }, (_, i) => r.dante_base_channel + i))}</td>
     <td class="c-cmd">${lastCmd}</td>
     <td class="mono c-source">${source}</td>
     <td class="row-actions">
@@ -893,6 +899,47 @@ function statusCls(s) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+// Level meter: one bar per Dante channel, filled in by pollLevels(). It stays
+// hidden while the device reports no levels.
+function meter(ip, dir, channels) {
+  if (!ip || !channels || !channels.length) return "";
+  return `<span class="meter" data-meter="${esc(ip)}|${dir}|${channels.join(",")}" hidden>${
+    channels.map(() => "<i></i>").join("")}</span>`;
+}
+
+const METER_FLOOR = -60;          // dBFS at the bottom of a bar
+let levels = {};                  // device ip -> {tx: [dBFS | null], rx: [...]}
+
+function applyLevels() {
+  for (const el of document.querySelectorAll(".meter")) {
+    const [ip, dir, list] = el.dataset.meter.split("|");
+    const values = (levels[ip] || {})[dir];
+    el.hidden = !values;
+    if (!values) continue;
+    const text = [];
+    list.split(",").forEach((ch, i) => {
+      const db = values[ch - 1];
+      const bar = el.children[i];
+      const on = db !== null && db !== undefined;
+      bar.style.setProperty("--l", on
+        ? Math.max(6, Math.min(100, (1 - db / METER_FLOOR) * 100)) + "%" : "0%");
+      bar.className = !on ? "" : db > -6 ? "hot" : db > -18 ? "warm" : "";
+      text.push(`ch ${ch}: ${on ? db + " dBFS" : "silent"}`);
+    });
+    el.title = text.join(" · ");
+  }
+}
+
+async function pollLevels() {
+  if (document.hidden || !document.querySelector(".meter")) return;
+  try {
+    levels = await (await fetch("/api/levels")).json();
+  } catch {
+    levels = {};
+  }
+  applyLevels();
+}
 
 // Signal indicator from the device's metering (Dante Controller's speaker
 // icon): green = signal, dim = silence, nothing = device reports no levels.
@@ -1480,6 +1527,9 @@ async function handleAction(e) {
       `Audio on this device is interrupted while it restarts.`)) return;
     await devicePost("/api/devices/reboot", { ip: d.reboot });
     refresh();
+  } else if (d.identify) {
+    await devicePost("/api/devices/identify", { ip: d.identify });
+    // nothing to refresh — the device just flashes its LED
   } else if (d.devrefresh) {
     btn.disabled = true;
     await devicePost("/api/devices/refresh", { ip: d.devrefresh });
@@ -1750,8 +1800,10 @@ $("log-toggle").onclick = () => {
   $("log-arrow").innerHTML = log.hidden ? "&#9662;" : "&#9652;";
 };
 
-refresh();
-setInterval(refresh, 2000);
+// a fresh list has empty meters: fill them from the last levels at once
+refresh().then(applyLevels);
+setInterval(() => refresh().then(applyLevels), 2000);
+setInterval(pollLevels, 500);
 
 // ---------------------------------------------------- description and tags
 

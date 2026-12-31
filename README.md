@@ -122,7 +122,10 @@ What to mind:
   ids when it is back. Its card stays on the Dante tab marked offline; **Remove device**
   deletes it for good, with its receivers.
 - **Device settings from the UI:** switch AES67 mode on (with the reboot it needs),
-  rename, reboot, set the AES67 receive latency, switch PTPv1 off and on.
+  rename, reboot, identify (flash the ID LED), set the AES67 receive latency, switch
+  PTPv1 off and on — off is offered while the device's PTPv2 is on.
+- **Level meters:** senders and receivers show a bar per channel with the level the
+  device reports (dBFS), also for devices in other subnets.
 - **New devices are set up by default:** AES67 mode is switched on (the device reboots),
   and each device gets a 2-channel receiver and a 2-channel TX flow. Each of the three
   can be switched off in the settings.
