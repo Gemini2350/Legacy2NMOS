@@ -1388,7 +1388,6 @@ $("btn-settings").onclick = async () => {
   $("cfg-default-latency").value = cfg.default_aes67_latency_us
     ? fmtMs(cfg.default_aes67_latency_us) : "";
   $("cfg-disable-ptpv1").checked = cfg.disable_ptpv1 === true;
-  $("cfg-name-channels").checked = cfg.name_channels === true;
   $("cfg-registrar").value = cfg.registrar;
   $("cfg-dnsdomain").value = cfg.dns_sd_domain || "";
   $("cfg-autoreg").checked = !!cfg.auto_registrar;
@@ -1405,14 +1404,13 @@ $("btn-settings-save").onclick = async () => {
   }
   const disablePtpv1 = $("cfg-disable-ptpv1").checked;
   if (disablePtpv1 && !cfgSnapshot.disable_ptpv1 &&
-      !confirm("Disable PTPv1 on EVERY device with PTPv2 on?\n\n" +
-        "This switches the Dante-native clock off on those devices as they " +
+      !confirm("Disable PTPv1 on EVERY AES67 device?\n\n" +
+        "This switches the Dante-native clock off on all AES67 devices as they " +
         "are scanned. Only for a pure AES67/ST-2110 island. Any device that " +
         "clocks a Dante network would lose sync. PTPv2 stays on.")) return;
   const body = {
     default_aes67_latency_us: Math.round(latencyMs * 1000),
     disable_ptpv1: disablePtpv1,
-    name_channels: $("cfg-name-channels").checked,
     sap_enabled: $("cfg-sap-enabled").checked,
     dante_enabled: $("cfg-dante-enabled").checked,
     lawo_enabled: $("cfg-lawo-enabled").checked,

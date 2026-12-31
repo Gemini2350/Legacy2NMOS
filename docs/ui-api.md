@@ -71,7 +71,7 @@ route added in one place and not the others fails there.
 ### Settings (`POST /api/config`)
 
 Only these keys are written; anything else in the body is ignored:
-`registrar`, `auto_registrar`, `dns_sd_domain`, `interface_ip`, `sap_group`, `sap_port`, `stream_timeout`, `http_port`, `device_scan_interval`, `registry_recheck_interval`, `sap_enabled`, `dante_enabled`, `lawo_enabled`, `cymatic_enabled`, `auto_rx`, `auto_tx`, `auto_aes67`, `disable_ptpv1`, `name_channels`, and `default_aes67_latency_us` (0 = off, at most 4 000 000).
+`registrar`, `auto_registrar`, `dns_sd_domain`, `interface_ip`, `sap_group`, `sap_port`, `stream_timeout`, `http_port`, `device_scan_interval`, `registry_recheck_interval`, `sap_enabled`, `dante_enabled`, `lawo_enabled`, `cymatic_enabled`, `auto_rx`, `auto_tx`, `auto_aes67`, `disable_ptpv1`, and `default_aes67_latency_us` (0 = off, at most 4 000 000).
 
 `GET /api/config` returns all settings except `manual_sdps` and `receivers`.
 
