@@ -883,3 +883,17 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .dev-line.no-aes67 .dev-name, .dev-line.no-aes67 .c1, .dev-line.no-aes67 .c2,
 .dev-line.no-aes67 .c5.num, .dev-line.no-aes67 .c6.num { color: var(--text-dim); font-weight: 400; }
 .dev-line .c3 > span[title] { display: inline-flex; align-items: center; }
+
+/* Lawo tab: senders and receivers of a device, one line each */
+.lawo-lane { padding: 6px 14px 8px; border-top: 1px solid var(--line, #e3dfd5); }
+.lawo-lane .lane-title { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px; }
+.lawo-row {
+  display: grid;
+  grid-template-columns: 12px minmax(140px, 1.4fr) 170px 150px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 0.88rem;
+}
+.lawo-row .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lawo-row .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

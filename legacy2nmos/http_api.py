@@ -49,7 +49,6 @@ ROUTES = (
     ("POST", "/api/devices/rename", "rename a device"),
     ("POST", "/api/devices/tx", "create an AES67 TX flow on a device"),
     ("GET", "/api/lawo/browse", "browse a Lawo device's Ember+ tree"),
-    ("GET", "/api/lawo/io", "what a sender on a Lawo device can be made of"),
     ("POST", "/api/lawo/device", "add a Lawo device"),
     ("POST", "/api/lawo/sender", "make a sender on a Lawo device and register it"),
     ("POST", "/api/lawo/set", "set an Ember+ parameter"),
@@ -94,13 +93,6 @@ def get(h, engine, config, path):
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
         return h.send_json(engine.cymatic.snapshot(host))
-    if path == "/api/lawo/io":
-        qs = parse_qs(urlparse(h.path).query)
-        try:
-            return h.send_json(engine.lawo.io(qs.get("host", [""])[0],
-                                              int(qs.get("port", ["9000"])[0])))
-        except Exception as e:
-            return h.send_json({"error": str(e)}, 502)
     if path == "/api/lawo/browse":
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]

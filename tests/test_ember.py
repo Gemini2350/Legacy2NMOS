@@ -2,15 +2,32 @@
 from legacy2nmos import ember
 from legacy2nmos.ember import (
     S101Decoder, s101_encode, keepalive_response, CMD_PAYLOAD, CMD_KEEPALIVE_RSP,
-    _crc16_ccitt, _enc_len, enc_reloid, _oid_to_str, parse_glow_elements,
+    _crc16, _enc_len, enc_reloid, _oid_to_str, parse_glow_elements,
     APPLICATION, CONTEXT, CONSTRUCTED, U_INT, U_UTF8, _enc_tlv, enc_context,
     G_ROOT_ELEMENT_COLLECTION, G_NODE, G_PARAMETER,
 )
 
 
-def test_crc16_ccitt_false_known_vector():
-    # CRC-16/CCITT-FALSE("123456789") == 0x29B1
-    assert _crc16_ccitt(b"123456789") == 0x29B1
+def test_s101_checksum_as_a_lawo_device_answers_it():
+    # CRC-16/X-25("123456789") == 0x906E; the keepalive a Lawo device accepts
+    assert _crc16(b"123456789") == 0x906E
+    assert s101_encode(b"", command=0x01) == bytes.fromhex("fe000e010194e4ff")
+
+
+def test_root_directory_answer_of_a_lawo_device():
+    # what 192.168.97.130 answered to the root GetDirectory
+    frame = bytes.fromhex(
+        "fe000e0001c001023202608200ae6b8200aaa0366334a003020100a12d312ba00a0c08"
+        "6964656e74697479a41d0c1b64652e6c2d732d622e656d626572706c75732e6964656e"
+        "74697479a0126310a003020101a1093107a0050c03707470a0136311a003020102a10a"
+        "3108a0060c0473796e63a0156313a003020103a10c310aa0080c0673797374656da018"
+        "6316a003020104a10f310da00b0c09496f436f6e74726f6ca0166314a003020105a10d"
+        "310ba0090c07726176656e6e613819ff")
+    (command, payload), = S101Decoder().feed(frame)
+    assert command == CMD_PAYLOAD
+    assert [(e.kind, e.path, e.identifier) for e in parse_glow_elements(payload)] == [
+        ("node", "0", "identity"), ("node", "1", "ptp"), ("node", "2", "sync"),
+        ("node", "3", "system"), ("node", "4", "IoControl"), ("node", "5", "ravenna")]
 
 
 def test_ber_length_encoding():
@@ -83,7 +100,8 @@ def test_parse_glow_nodes_and_parameters():
 def test_invoke_encoding_and_result_roundtrip():
     # Encode an invoke on path "1.2.3" with args (str "strm0", int 2)
     req = ember.qualified_invoke("1.2.3", [("strm0", U_UTF8), (2, U_INT)])
-    assert req[0] == (APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION)
+    assert req[0] == 0x60                      # the Glow root
+    assert req[2] == (APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION)
 
     # Build an InvocationResult(success=True, result=["ok"]) and parse it back.
     res_seq = _enc_tlv(CONTEXT | CONSTRUCTED | 0, _enc_tlv(U_UTF8, b"ok"))

@@ -62,7 +62,6 @@ route added in one place and not the others fails there.
 | `POST /api/devices/rename` | Rename a device |
 | `POST /api/devices/tx` | Create an AES67 TX flow on a device |
 | `GET /api/lawo/browse` | Browse a Lawo device's Ember+ tree |
-| `GET /api/lawo/io` | `?host&port`: the streaming interfaces of a Lawo device and its physical inputs with their channel count — what a sender can be made of |
 | `POST /api/lawo/device` | Add a Lawo device |
 | `POST /api/lawo/sender` | `{host, port, name, source, first, channels, multicast, rtp_port}`: make a sender on a Lawo device and register it as an NMOS sender |
 | `POST /api/lawo/set` | Set an Ember+ parameter |
@@ -98,7 +97,7 @@ Top level:
 | `sap_packets` | SAP packets received |
 | `streams` | The streams (NMOS senders); each without its SDP, with `signal` and `tx_channels` (the TX channels of its Dante device it carries, `null` when they cannot be chosen) |
 | `dante` | The Dante tab, see below |
-| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs |
+| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs. A Lawo device carries `online`, `error`, `identity`, `interfaces`, `sources` and `outputs` (name, channels), `senders` and `receivers` as read from the device. Its senders are also in `streams`, with `origin` `lawo` and `lawo` = `{host, port, interface, stream, sender}` |
 | `log` | The log lines |
 
 `dante`:

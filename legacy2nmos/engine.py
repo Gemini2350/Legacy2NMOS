@@ -143,6 +143,8 @@ class Engine:
         self.status.on_heartbeat = self.metering.feed_heartbeat
         from .lawo import LawoManager
         self.lawo = LawoManager(config, self._log)
+        self.lawo.on_change = lambda: threading.Thread(
+            target=self._scan_lawo, daemon=True).start()
         from .cymatic import CymaticManager
         self.cymatic = CymaticManager(config, self._log)
         self.receivers.add_status_listener(self._on_receiver_status)
@@ -202,8 +204,6 @@ class Engine:
         self._receivers_synced = False
         for sdp in self.config["manual_sdps"]:
             self._ingest(sdp, origin="manual")
-        for made in self.config["lawo_senders"]:
-            self._ingest(made["sdp"], origin="lawo")
         self._threads = []
         self._spawn(self._maintenance_loop, "maint")
         # SAP discovery (listener) — optional, can be turned off in settings.
@@ -423,31 +423,79 @@ class Engine:
         self._log(f"Removed {s['name'] or h[:8]}")
         return True
 
+    # -- Lawo devices over Ember+ -----------------------------------------
+    # The senders of a Lawo device are read from the device, SDP included
+    # (LawoManager.read). SAP plays no part.
+
+    def _scan_lawo(self, only=None):
+        """Read every Lawo device and bring its NMOS senders in line."""
+        from . import ember
+        for entry in self.lawo.devices():
+            if only and (entry["host"], int(entry["port"])) != only:
+                continue
+            key = f"{entry['host']}:{entry['port']}"
+            try:
+                found = self.lawo.read(entry["host"], entry["port"])
+            except (OSError, ember.EmberError, KeyError) as e:
+                was = self.lawo.state.get(key) or {}
+                if was.get("online", True):
+                    self._log(f"Lawo {entry['host']} does not answer: {e}")
+                self.lawo.state[key] = dict(was, online=False, error=str(e))
+                continue
+            if not (self.lawo.state.get(key) or {}).get("online"):
+                self._log(f"Lawo {entry['host']}: {found['identity'].get('product', '')} "
+                          f"{len(found['senders'])} sender(s), "
+                          f"{len(found['receivers'])} receiver(s)")
+            self.lawo.state[key] = dict(found, online=True, error="")
+            ip = self.lawo.ip_of(entry["host"])
+            with self.lock:
+                if entry.get("identity") != found["identity"] or entry.get("ip") != ip:
+                    entry["identity"], entry["ip"] = found["identity"], ip
+                    self.config.save()
+            seen = set()
+            for snd in found["senders"]:
+                if snd["disabled"]:
+                    continue
+                h = self._ingest(snd["sdp"], origin="lawo")
+                with self.lock:
+                    stream = self.streams.get(h)
+                    if stream is not None:
+                        stream["lawo"] = {"host": entry["host"], "port": int(entry["port"]),
+                                          "interface": snd["interface"],
+                                          "stream": snd["stream"], "sender": snd["sender"]}
+                        seen.add(h)
+            with self.lock:
+                gone = [h for h, x in self.streams.items() if x["origin"] == "lawo"
+                        and h not in seen and (x.get("lawo") or {}).get("host") == entry["host"]
+                        and (x.get("lawo") or {}).get("port") == int(entry["port"])]
+            for h in gone:
+                self.remove_stream(h)          # no longer on the device
+        if not only:
+            known = {(d["host"], int(d["port"])) for d in self.lawo.devices()}
+            with self.lock:
+                gone = [h for h, x in self.streams.items() if x["origin"] == "lawo"
+                        and ((x.get("lawo") or {}).get("host"),
+                             (x.get("lawo") or {}).get("port")) not in known]
+            for h in gone:
+                self.remove_stream(h)          # its device was removed
+        self._sync_devices()
+
     def _delete_lawo_sender(self, s):
-        """Remove the sender behind stream `s` from its Lawo device, if the
-        gateway made it there."""
-        if s.get("origin") != "lawo":
+        """Remove the sender behind stream `s` from its Lawo device."""
+        at = s.get("lawo")
+        if s.get("origin") != "lawo" or not at:
             return
-        with self.lock:
-            made = next((m for m in self.config["lawo_senders"]
-                         if (m["multicast"], m["rtp_port"]) == (s.get("mcast"), s.get("port"))
-                         and self.lawo.ip_of(m["host"]) == s.get("src_ip")), None)
-            if made:
-                self.config["lawo_senders"].remove(made)
-                self.config.save()
-        if not made:
-            return
-        ok, msg = self.lawo.delete_sender(made["host"], made["port"],
-                                          made["interface"], made["stream_id"])
-        self._log(f"Lawo {made['host']}: sender {made['name']} "
+        ok, msg = self.lawo.delete_sender(at["host"], at["port"], at["interface"],
+                                          at["stream"], at["sender"])
+        self._log(f"Lawo {at['host']}: sender {s['name']} "
                   + ("removed" if ok else f"not removed on the device — {msg}"))
 
     def create_lawo_sender(self, host, port, name, source, first, channels,
                            multicast, rtp_port=5004, interface=""):
-        """Make a sender on a Lawo device (see LawoManager.create_sender) and
-        register it as an NMOS sender of that device. Returns (ok, msg)."""
+        """Make a sender on a Lawo device (see LawoManager.create_sender); it
+        is then read back from the device, SDP included. Returns (ok, msg)."""
         from . import ember
-        from .lawo import sender_sdp, stream_key
+        from .lawo import stream_key
         with self.lock:
             entry = next((d for d in self.config["lawo_devices"]
                           if d["host"] == host and int(d["port"]) == int(port or 9000)), None)
@@ -456,48 +504,34 @@ class Engine:
         name = (name or "").strip()
         try:
             first, channels, rtp_port = int(first), int(channels), int(rtp_port or 5004)
-            if not name or not source:
-                raise ValueError("a name and a source are needed")
-            if not 1 <= channels <= 64 or first < 1:
-                raise ValueError("1 to 64 channels, counted from 1")
-            if not 224 <= int(multicast.split(".")[0]) <= 239 or len(multicast.split(".")) != 4:
-                raise ValueError("the address must be a multicast address")
-            if not 1024 <= rtp_port <= 65535:
-                raise ValueError("the port must be 1024..65535")
-        except (TypeError, ValueError, AttributeError) as e:
-            return False, str(e) if isinstance(e, ValueError) and "invalid literal" not in str(e) \
-                else "channels, first channel and port must be numbers"
-        with self.lock:
-            if any((m["multicast"], m["rtp_port"]) == (multicast, rtp_port)
-                   for m in self.config["lawo_senders"]):
-                return False, f"{multicast}:{rtp_port} is already used by a Lawo sender"
-        key = stream_key(name)
+        except (TypeError, ValueError):
+            return False, "channels, first channel and port must be numbers"
+        parts = str(multicast or "").split(".")
+        if not name or not source:
+            return False, "a name and a source are needed"
+        if not 1 <= channels <= 64 or first < 1:
+            return False, "1 to 64 channels, counted from 1"
+        if len(parts) != 4 or not parts[0].isdigit() or not 224 <= int(parts[0]) <= 239:
+            return False, "the address must be a multicast address"
+        if not 1024 <= rtp_port <= 65535:
+            return False, "the port must be 1024..65535"
         try:
             if not interface:
                 interfaces = self.lawo.io(host, entry["port"])["interfaces"]
                 if not interfaces:
                     return False, "the device has no streaming interface"
                 interface = interfaces[0]
-            ok, msg = self.lawo.create_sender(host, entry["port"], interface, key, source,
-                                              first, channels, multicast, rtp_port)
+            ok, msg = self.lawo.create_sender(host, entry["port"], interface, stream_key(name),
+                                              source, first, channels, multicast, rtp_port)
         except (OSError, ember.EmberError) as e:
             ok, msg = False, str(e)
         if not ok:
             self._log(f"Lawo {host}: sender {name} not created — {msg}")
             return False, msg
-        ip = self.lawo.ip_of(host)
-        sdp = sender_sdp(ip, name, multicast, rtp_port, channels)
-        with self.lock:
-            entry["ip"] = ip
-            self.config["lawo_senders"].append({
-                "host": host, "port": entry["port"], "interface": interface, "stream_id": key,
-                "name": name, "multicast": multicast, "rtp_port": rtp_port,
-                "channels": channels, "source": source, "first": first, "sdp": sdp})
-            self.config.save()
         self.suppressed.discard((multicast, rtp_port))
         self._log(f"Lawo {host}: sender {name} created, {source} {first}"
                   f"–{first + channels - 1} -> {multicast}:{rtp_port}")
-        self._ingest(sdp, origin="lawo")
+        self._scan_lawo(only=(host, int(entry["port"])))
         return True, "created and registered as an NMOS sender"
 
     def _delete_dante_flow(self, s):
@@ -704,16 +738,20 @@ class Engine:
         """Take in a stream. Origins: "sap" (announcement), "manual" (pasted
         SDP), "dante" (flow read from the Dante device itself — authoritative)
         and "dante-tx" (flow the gateway just created, until the device or SAP
-        confirms it)."""
+        confirms it), "lawo" (sender read from a Lawo device over Ember+)."""
+        if "c=IN IP4 0.0.0.0" in sdp:
+            from .lawo import primary_sdp
+            sdp = primary_sdp(sdp)      # a second leg that is not in use
         h = sdp_hash(sdp)
         with self.lock:
             existing = self.streams.get(h)
             if existing:
                 existing["last_seen"] = time.time()
                 existing["stale"] = False
-                moved = origin == "dante" and existing["origin"] != "dante"
-                if origin == "dante":
-                    existing["origin"] = "dante"
+                moved = origin in ("dante", "lawo") and existing["origin"] != origin
+                if moved:
+                    existing["origin"] = origin
+                    existing.pop("device_id", None) if origin == "lawo" else None
         if existing:
             if moved and existing.get("external"):
                 self._take_over(existing)             # no longer SAP-only knowledge
@@ -723,7 +761,7 @@ class Engine:
 
         parsed = parse_sdp(sdp)
         flow_key = (parsed.get("ip"), parsed.get("port"))
-        if origin == "dante":
+        if origin in ("dante", "lawo"):
             # The device says the flow exists — that outranks an earlier delete.
             self.suppressed.discard(flow_key)
         elif flow_key in self.suppressed:
@@ -736,13 +774,13 @@ class Engine:
         # origin. Update the existing stream in place so the NMOS sender keeps
         # its id (and its connections).
         old = None
-        if origin in ("sap", "dante") and flow_key[0]:
+        if origin in ("sap", "dante", "lawo") and flow_key[0]:
             with self.lock:
                 old = next((s for s in self.streams.values()
-                            if s["origin"] in ("sap", "dante-tx", "dante")
+                            if s["origin"] in ("sap", "dante-tx", "dante", "lawo")
                             and (s["mcast"], s["port"]) == flow_key
                             and s["src_ip"] == parsed.get("src_ip", "")), None)
-                if old and origin == "sap" and old["origin"] == "dante":
+                if old and origin == "sap" and old["origin"] in ("dante", "lawo"):
                     # Read from the device already; SAP only confirms it is alive.
                     old["last_seen"] = time.time()
                     old["stale"] = False
@@ -770,8 +808,6 @@ class Engine:
                 dupes = [s for s in self.streams.values()
                          if (s["mcast"], s["port"]) == flow_key]
             for dup in dupes:
-                if origin == "lawo" and dup["origin"] == "lawo":
-                    return dup["hash"]   # the sender the gateway made, once
                 if origin == "dante-tx" and dup["origin"] in ("sap", "dante-tx", "dante"):
                     return dup["hash"]   # already known, don't duplicate
         stream = {
@@ -1412,7 +1448,9 @@ class Engine:
         resource = {
             "id": did,
             "version": now_ts(),
-            "label": entry.get("label") or entry["host"],
+            # the name given in the Lawo tab; none given: the device's own
+            "label": (entry.get("label") if entry.get("label") != entry["host"] else "")
+                     or ident.get("role") or entry["host"],
             "description": f"Lawo device {entry['host']}" + (f" — {kind}" if kind else ""),
             "tags": self._asset_tags(ident.get("company") or "Lawo",
                                      ident.get("product") or "Lawo device",
@@ -2743,6 +2781,8 @@ class Engine:
         while self.running:
             self.receivers.refresh_devices()
             try:
+                if self.config["lawo_enabled"]:
+                    self._scan_lawo()
                 self._update_presence()
                 self._sync_dante_flows()
                 self._sync_devices()        # device names may have changed

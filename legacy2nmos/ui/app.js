@@ -94,7 +94,7 @@ async function refresh() {
   window._lastStreams = state.streams;
   renderSap(state.streams);
   renderDante(dante);
-  renderLawo(state.lawo || { devices: [] });
+  renderLawo(state.lawo || { devices: [] }, state.streams || []);
   renderCymatic(state.cymatic || { devices: [] });
   $("log").textContent = state.log.slice().reverse().join("\n");
 }
@@ -775,22 +775,57 @@ function receiverInline(r) {
 
 let lastLawoSig = "";
 
-function renderLawo(lawo) {
+function renderLawo(lawo, streams) {
   const devices = lawo.devices || [];
   $("empty-lawo").hidden = devices.length > 0;
-  const sig = JSON.stringify(devices);
+  const mine = (d) => streams.filter((s) => s.lawo && s.lawo.host === d.host
+    && s.lawo.port === d.port);
+  const sig = JSON.stringify([devices, devices.map((d) => mine(d).map((s) =>
+    [s.hash, s.name, s.mcast, s.port, s.format, s.registered]))]);
   if (sig === lastLawoSig) return;
   lastLawoSig = sig;
+  window._lawoDevices = devices;
   const list = $("lawo-list");
+  // a tree that is open stays open over a redraw
+  const open = {};
+  list.querySelectorAll(".lawo-tree").forEach((t) => { if (t.childNodes.length) open[t.id] = t; });
   list.innerHTML = "";
   for (const d of devices) {
+    const ident = d.identity || {};
+    const name = d.label && d.label !== d.host ? d.label : (ident.role || d.host);
+    const senders = mine(d);
+    const senderRows = senders.map((s) => {
+      const at = (d.senders || []).find((x) => x.sender === s.lawo.sender
+        && x.stream === s.lawo.stream) || {};
+      return `<div class="lawo-row">
+        <span class="dot ${s.registered ? "ok" : "warn"}"
+          title="${s.registered ? "Registered as an NMOS sender" : "Not registered yet"}"></span>
+        <span class="name-text">${esc(s.name)}</span>
+        <span class="mono">${esc(s.mcast)}:${s.port}</span>
+        <span>${esc(s.format || "")}</span>
+        <span class="mono note">${esc((at.inputs || []).join(", "))}</span>
+        <button class="icon" data-lawosdp="${s.hash}" title="Show the SDP read from the device">SDP</button>
+        <button class="icon" data-lawosenderdel="${s.hash}" data-lawoname="${esc(s.name)}"
+          title="Delete this sender on the device">&#10005;</button>
+      </div>`;
+    }).join("");
+    const receiverRows = (d.receivers || []).map((r) => `<div class="lawo-row">
+        <span class="dot ${r.status ? "ok" : "off"}"></span>
+        <span class="name-text">${esc(r.label)}</span>
+        <span>${r.channels} ch</span>
+        <span class="note">read only for now</span>
+      </div>`).join("");
     const card = document.createElement("div");
     card.className = "device-card";
     card.innerHTML = `
       <div class="device-head">
         <div class="device-title">
-          <span class="device-name">${esc(d.label || d.host)}</span>
+          <span class="device-name">${esc(name)}</span>
           <span class="mono device-ip">${esc(d.host)}:${d.port}</span>
+          <span class="note">${esc([ident.company, ident.product, ident.version]
+            .filter(Boolean).join(" · "))}</span>
+          <span class="badge ${d.online ? "reg" : "stale"}"
+            title="${esc(d.error || "")}">${d.online ? "online" : "no answer"}</span>
         </div>
         <div class="device-actions">
           <button class="icon" data-lawobrowse="${esc(d.host)}" data-lawoport="${d.port}"
@@ -799,8 +834,19 @@ function renderLawo(lawo) {
             title="Remove device">&#10005;</button>
         </div>
       </div>
+      <div class="lawo-lane">
+        <div class="lane-title tx">Senders <span class="count">${senders.length}</span>
+          ${d.online ? `<button class="icon" data-lawoaddsender="${esc(d.host)}"
+            data-lawoport="${d.port}" title="Make a sender on this device">+</button>` : ""}</div>
+        ${senderRows}
+      </div>
+      ${receiverRows ? `<div class="lawo-lane">
+        <div class="lane-title rx">Receivers <span class="count">${d.receivers.length}</span></div>
+        ${receiverRows}</div>` : ""}
       <div class="lawo-tree" id="tree-${esc(d.host)}-${d.port}"></div>`;
     list.appendChild(card);
+    const kept = open[`tree-${d.host}-${d.port}`];
+    if (kept) card.querySelector(".lawo-tree").replaceWith(kept);
   }
 }
 
@@ -1831,6 +1877,44 @@ $("btn-lawo-confirm").onclick = async () => {
   refresh();
 };
 
+function openLawoSender(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port);
+  if (!dev) return;
+  $("lawosender-dev").textContent = (dev.identity || {}).role || dev.label || host;
+  $("lawosender-source").innerHTML = (dev.sources || []).map((src) =>
+    `<option value="${esc(src.name)}" data-ch="${src.channels}">${esc(src.name)} (${src.channels} ch)</option>`).join("");
+  $("lawosender-name").value = "";
+  $("lawosender-first").value = 1;
+  $("lawosender-channels").value = 2;
+  $("lawosender-mcast").value = "";
+  $("lawosender-port").value = 5004;
+  $("lawosender-error").textContent = "";
+  $("btn-lawosender-confirm").dataset.host = host;
+  $("btn-lawosender-confirm").dataset.port = port;
+  openModal("modal-lawosender");
+}
+
+$("btn-lawosender-confirm").onclick = async (e) => {
+  const body = {
+    host: e.target.dataset.host, port: parseInt(e.target.dataset.port, 10),
+    name: $("lawosender-name").value.trim(),
+    source: $("lawosender-source").value,
+    first: parseInt($("lawosender-first").value, 10) || 1,
+    channels: parseInt($("lawosender-channels").value, 10) || 2,
+    multicast: $("lawosender-mcast").value.trim(),
+    rtp_port: parseInt($("lawosender-port").value, 10) || 5004,
+  };
+  const r = await fetch("/api/lawo/sender", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await r.json();
+  if (!r.ok) { $("lawosender-error").textContent = res.message || "Failed."; return; }
+  closeModals();
+  lastLawoSig = "";
+  refresh();
+};
+
 // ---------------------------------------------------------------- Cymatic actions
 
 $("btn-add-cymatic").onclick = () => {
@@ -1879,9 +1963,22 @@ $("cymatic-list").addEventListener("click", async (e) => {
 });
 
 $("lawo-list").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel]");
+  const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel],"
+    + "[data-lawoaddsender],[data-lawosenderdel],[data-lawosdp]");
   if (!btn) return;
   const d = btn.dataset;
+
+  if (d.lawoaddsender) return openLawoSender(d.lawoaddsender, parseInt(d.lawoport, 10));
+  if (d.lawosdp) {
+    const r = await fetch("/api/sdp/" + d.lawosdp);
+    return alert(r.ok ? (await r.json()).sdp : "SDP not available.");
+  }
+  if (d.lawosenderdel) {
+    if (!confirm(`Delete sender ${d.lawoname} on the Lawo device? Its stream stops.`)) return;
+    await fetch("/api/stream/" + d.lawosenderdel, { method: "DELETE" });
+    lastLawoSig = "";
+    return refresh();
+  }
 
   if (d.lawobrowse) {
     lawoBrowse(d.lawobrowse, d.lawoport,

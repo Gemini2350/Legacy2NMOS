@@ -168,6 +168,28 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Dialog „Analog level…", Route `POST /api/devices/level`.
 - LIVE UNVERIFIZIERT.
 
+## Lawo über Ember+ (Stand 2027-01-02)
+
+- `legacy2nmos/ember.py` (S101/Glow-Client), `legacy2nmos/lawo.py` (`LawoManager`).
+  Gegen eine A__mic8 (Firmware 4.3.1.2, 192.168.97.130:9000) nur LESEND geprüft.
+  Der Client hatte bis dahin zwei Fehler, mit denen kein Gerät antwortet: die
+  S101-Prüfsumme ist CRC-16 reflektiert (0x8408, invertiert), und jede Glow-Nachricht
+  braucht den Wurzel-Rahmen `[APPLICATION 0]`.
+- Sender: `/ravenna/routing/outputs/<if>/streams/<stream>/senders/<sender>/sdp` — das
+  SDP schreibt das Gerät, das Gateway liest es (`LawoManager.read`, bei jedem
+  Geräte-Scan: `Engine._scan_lawo`). Das Gerät schreibt immer zwei Beine; ein
+  ungenutztes (0.0.0.0) fällt weg (`lawo.primary_sdp`). Origin `lawo`; SAP spielt für
+  Lawo keine Rolle (eine SAP-Ankündigung desselben Streams legt nichts an).
+- Je Lawo-Gerät ein eigenes NMOS-Device (`_build_lawo_device`, ID aus Node-ID + Host +
+  Port), Name = `/identity/role`, Asset-Tags aus `/identity`.
+- Sender anlegen/löschen (`create_lawo_sender`, `lawo.delete_sender`) ist nach dem
+  A__line-Handbuch gebaut und an KEINEM Gerät gelaufen; die Firmware hat mehr
+  Funktionen als das Handbuch (`createOutputStreamSenderEx`, `subscribeSDP`, …).
+- Noch nicht gebaut: Receiver (IS-05 → `sourceSDP`/`subscribeSDP`), Preamp
+  (`/IoControl/Boards/_0/InputChannels/_N/MicLine/…`: Gain, Pad, PhantomPower,
+  LowCutFrequency, LineMode), BCP-008 (Receiver-`status`, `/ptp/status`), IS-08
+  (`channels/_N/input`, `outputs/line0/_N/input`).
+
 ## Steuer-Port (ARC)
 
 - Standard 4440. Kündigt ein Gerät per mDNS (`_netaudio-arc._udp`) einen anderen Port

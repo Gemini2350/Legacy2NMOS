@@ -13,18 +13,33 @@ import threading
 from . import ember
 
 
-def sender_sdp(device_ip, name, multicast, port, channels, ttl=64, rate=48000):
-    """The SDP of a sender the gateway created on a Lawo device. Built from
-    what was asked for: the device's own SDP is not in the documented Ember+
-    tree. L24, 1 ms packets; payload type 98 as Lawo devices use it —
-    UNVERIFIED against a device."""
-    return (f"v=0\r\no=- 1 1 IN IP4 {device_ip}\r\n"
-            f"s={name}\r\n"
-            f"c=IN IP4 {multicast}/{ttl}\r\n"
-            f"t=0 0\r\nm=audio {port} RTP/AVP 98\r\n"
-            f"a=rtpmap:98 L24/{rate}/{channels}\r\n"
-            f"a=source-filter: incl IN IP4 {multicast} {device_ip}\r\n"
-            f"a=ptime:1\r\n")
+def primary_sdp(sdp):
+    """A Lawo sender's SDP as the gateway hands it on. The device always
+    writes two legs (`a=group:DUP primary secondary`); a leg that is not in
+    use has the address 0.0.0.0. Such a leg is dropped, and the grouping with
+    it when only one leg is left — a receiver would otherwise be told to join
+    0.0.0.0."""
+    head, *media = re.split(r"(?m)^(?=m=)", sdp)
+    live = [m for m in media if not re.search(r"(?m)^c=IN IP4 0\.0\.0\.0", m)]
+    if not live or len(live) == len(media):
+        return sdp
+    if len(live) == 1:
+        head = re.sub(r"(?m)^a=group:DUP.*\r?\n", "", head)
+        live = [re.sub(r"(?m)^a=mid:.*\r?\n", "", live[0])]
+    return head + "".join(live)
+
+
+def tree(client, path, depth=8):
+    """Everything below `path` as nested dicts: identifier -> value or dict."""
+    out = {}
+    for e in client.get_directory(path):
+        if not e.identifier:
+            continue
+        if e.kind == "parameter":
+            out[e.identifier] = e.value
+        elif e.kind == "node" and depth:
+            out[e.identifier] = tree(client, e.path, depth - 1)
+    return out
 
 
 def stream_key(name):
@@ -37,6 +52,8 @@ class LawoManager:
         self.config = config
         self.log = log
         self.lock = threading.RLock()
+        self.state = {}      # "host:port" -> what read() last found on the device
+        self.on_change = lambda: None      # the engine reads the devices again
 
     # ------------------------------------------------------------- devices
 
@@ -63,6 +80,7 @@ class LawoManager:
                 self.config.save()
         self.log(f"Lawo device added: {host}:{entry['port']}"
                  + ("" if ok else " (no Ember+ response yet)"))
+        self.on_change()
         return True, (info if ok else "added, but no Ember+ response on "
                       f"{host}:{entry['port']} — check routing/port")
 
@@ -75,6 +93,8 @@ class LawoManager:
             if len(self.config["lawo_devices"]) != before:
                 self.config.save()
                 self.log(f"Lawo device removed: {host}:{port}")
+                self.state.pop(f"{host}:{port}", None)
+                self.on_change()
                 return True
         return False
 
@@ -113,6 +133,66 @@ class LawoManager:
             kids = c.get_directory(self._resolve(c, ("identity",)))
         return {e.identifier: str(e.value) for e in kids
                 if e.kind == "parameter" and e.identifier and e.value not in (None, "")}
+
+    # ------------------------------------------------------------- read
+    # Where things are, read from an A__mic8 (firmware 4.3.1.2):
+    #   /ravenna/routing/outputs/<if>/streams/<stream>/senders/<sender>/sdp
+    #   /ravenna/routing/outputs/<if>/streams/<stream>/channels/_N/input
+    #   /ravenna/routing/inputs/<if>/streams/<stream>/sourceSDP, status/…
+    #   /ravenna/routing/inputs/<name>/_N   physical inputs (micline0)
+    #   /ravenna/routing/outputs/<name>/_N  physical outputs (line0)
+
+    def read(self, host, port):
+        """What the device has now: identity, senders with their SDP,
+        receivers, physical inputs and outputs. Only reads."""
+        with ember.EmberClient(host, int(port), timeout=4.0) as c:
+            identity = {k: str(v) for k, v in tree(c, self._resolve(c, ("identity",)), 0).items()
+                        if v not in (None, "")}
+            routing = self._resolve(c, ("ravenna", "routing"))
+            axes = {e.identifier: e.path for e in c.get_directory(routing)}
+            found = {"identity": identity, "interfaces": [], "senders": [],
+                     "receivers": [], "sources": [], "outputs": []}
+            for axis in ("outputs", "inputs"):
+                for dev in c.get_directory(axes[axis]):
+                    if dev.kind != "node" or not dev.identifier:
+                        continue
+                    kids = {k.identifier: k for k in c.get_directory(dev.path)}
+                    if "streams" not in kids:          # physical inputs / outputs
+                        count = sum(1 for k in kids if (k or "").startswith("_"))
+                        if count:
+                            found["sources" if axis == "inputs" else "outputs"].append(
+                                {"name": dev.identifier, "channels": count})
+                        continue
+                    streams = tree(c, kids["streams"].path)
+                    if axis == "outputs":
+                        found["interfaces"].append(dev.identifier)
+                    for key, st in streams.items():
+                        if not isinstance(st, dict):
+                            continue
+                        chans = st.get("channels") or {}
+                        order = sorted(chans, key=lambda k: int(k.strip("_") or 0))
+                        if axis == "inputs":
+                            found["receivers"].append({
+                                "interface": dev.identifier, "stream": key,
+                                "label": st.get("label") or key,
+                                "channels": st.get("channelCount") or len(order),
+                                "sdp": st.get("sourceSDP") or "",
+                                "status": ((st.get("status") or {}).get("primary") or {})
+                                .get("status"),
+                                "disabled": bool(st.get("disabled"))})
+                            continue
+                        for sender, sn in (st.get("senders") or {}).items():
+                            if not isinstance(sn, dict) or not sn.get("sdp"):
+                                continue
+                            found["senders"].append({
+                                "interface": dev.identifier, "stream": key, "sender": sender,
+                                "label": st.get("label") or key,
+                                "sdp": primary_sdp(sn["sdp"]),
+                                "multicast": sn.get("primaryAddress") or "",
+                                "rtp_port": sn.get("primaryPort"),
+                                "inputs": [(chans[k] or {}).get("input") or "" for k in order],
+                                "disabled": bool(st.get("disabled") or sn.get("disabled"))})
+        return found
 
     # ------------------------------------------------------------- browse
 
@@ -258,11 +338,11 @@ class LawoManager:
             pass
         return True, "ok"
 
-    def delete_sender(self, host, port, interface, stream_id):
+    def delete_sender(self, host, port, interface, stream_id, sender_id="nmos"):
         """Remove a sender the gateway made, and its stream. -> (ok, msg)"""
         try:
             self._invoke_func(host, port, "deleteOutputStreamSender",
-                              [(interface, self.S), (stream_id, self.S), ("nmos", self.S)])
+                              [(interface, self.S), (stream_id, self.S), (sender_id, self.S)])
             err = self._failed(self._invoke_func(
                 host, port, "deleteOutputStream", [(interface, self.S), (stream_id, self.S)]))
         except (OSError, ember.EmberError) as e:
@@ -272,8 +352,15 @@ class LawoManager:
     # ------------------------------------------------------------- UI data
 
     def as_api(self):
-        with self.lock:
-            made = list(self.config["lawo_senders"])
-        return {"devices": [dict(d, made=[m for m in made if m["host"] == d["host"]
-                                         and int(m["port"]) == int(d["port"])])
-                            for d in self.devices()]}
+        out = []
+        for d in self.devices():
+            st = self.state.get(f"{d['host']}:{d['port']}") or {}
+            out.append(dict(
+                d, online=bool(st.get("online")), error=st.get("error") or "",
+                interfaces=st.get("interfaces") or [], sources=st.get("sources") or [],
+                outputs=st.get("outputs") or [],
+                senders=[{k: v for k, v in x.items() if k != "sdp"}
+                         for x in st.get("senders") or []],
+                receivers=[{k: v for k, v in x.items() if k != "sdp"}
+                           for x in st.get("receivers") or []]))
+        return {"devices": out}
