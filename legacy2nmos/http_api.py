@@ -51,6 +51,7 @@ ROUTES = (
     ("GET", "/api/lawo/browse", "browse a Lawo device's Ember+ tree"),
     ("POST", "/api/lawo/device", "add a Lawo device"),
     ("POST", "/api/lawo/sender", "make a sender on a Lawo device and register it"),
+    ("POST", "/api/lawo/receiver", "make a receiver on a Lawo device and register it"),
     ("POST", "/api/lawo/set", "set an Ember+ parameter"),
     ("DELETE", "/api/lawo/device/{host}/{port}", "remove a Lawo device"),
     ("GET", "/api/cymatic/snapshot", "read a Cymatic / Archwave device (?host=)"),
@@ -283,6 +284,12 @@ def post(h, engine, config, path):
                 body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
                 body.get("source") or "", body.get("first") or 1, body.get("channels") or 2,
                 body.get("multicast") or "", body.get("rtp_port") or 5004)
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+        if path == "/api/lawo/receiver":
+            body = json.loads(h.read_body() or b"{}")
+            ok, msg = engine.create_lawo_receiver(
+                body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
+                body.get("output") or "", body.get("first") or 1, body.get("channels") or 2)
             return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         if path == "/api/lawo/set":
             body = json.loads(h.read_body() or b"{}")

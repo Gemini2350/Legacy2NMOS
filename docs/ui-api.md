@@ -64,6 +64,7 @@ route added in one place and not the others fails there.
 | `GET /api/lawo/browse` | Browse a Lawo device's Ember+ tree |
 | `POST /api/lawo/device` | Add a Lawo device |
 | `POST /api/lawo/sender` | `{host, port, name, source, first, channels, multicast, rtp_port}`: make a sender on a Lawo device and register it as an NMOS sender |
+| `POST /api/lawo/receiver` | `{host, port, name, output, first, channels}`: make a receiver on a Lawo device that plays on `channels` physical outputs of `output` from output `first`, and register it as an NMOS receiver. `DELETE /api/receiver/{id}` removes it on the device |
 | `POST /api/lawo/set` | Set an Ember+ parameter |
 | `DELETE /api/lawo/device/{host}/{port}` | Remove a Lawo device |
 | `GET /api/cymatic/snapshot` | Read a Cymatic / Archwave device (?host=) |
@@ -97,7 +98,7 @@ Top level:
 | `sap_packets` | SAP packets received |
 | `streams` | The streams (NMOS senders); each without its SDP, with `signal` and `tx_channels` (the TX channels of its Dante device it carries, `null` when they cannot be chosen) |
 | `dante` | The Dante tab, see below |
-| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs. A Lawo device carries `online`, `error`, `identity`, `interfaces`, `sources` and `outputs` (name, channels), `senders` and `receivers` as read from the device. Its senders are also in `streams`, with `origin` `lawo` and `lawo` = `{host, port, interface, stream, sender}` |
+| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs. A Lawo device carries `online`, `error`, `identity`, `interfaces`, `sources` and `outputs` (name, channels), `senders` and `receivers` as read from the device. Its senders are also in `streams`, with `origin` `lawo` and `lawo` = `{host, port, interface, stream, sender}`. A receiver carries `interface`, `stream`, `label`, `channels`, `status` and `error` (the device's), `outputs` (the physical outputs it plays on, e.g. `line0/1`), and as an NMOS receiver `nmos_id`, `active`, `source`, `sender_name`, `sender_device`, `stream_health`, `last_ack`, `description`, `tags`, `device_tags`. Lawo receivers are not in `dante.receivers` |
 | `log` | The log lines |
 
 `dante`:

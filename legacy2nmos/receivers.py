@@ -8,6 +8,7 @@ to the device (the gateway always operates live).
 import copy
 import threading
 import time
+import uuid
 from dataclasses import asdict
 
 from .dante_sdp import SdpParams, parse_aes67_sdp
@@ -63,6 +64,8 @@ class ReceiverManager:
         self.devices_updated = 0.0
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
         self.sender_devices = lambda: ()    # addresses of devices with senders (engine)
+        self.lawo = None                    # LawoManager (engine): receivers on Lawo devices
+        self.sender_for = lambda mcast, port: None   # NMOS sender on this address (engine)
         self.gave_up = set()  # announced devices that stopped answering in the last
                               # scan: no longer asked (see refresh_devices)
         self._netaudio_missing_logged = False
@@ -161,6 +164,8 @@ class ReceiverManager:
             rx = self.receivers.get(nmos_id)
             if not rx:
                 return None
+            if rx.lawo:
+                raise ValueError("the channels of a Lawo receiver are set on the device")
             if rx.members:
                 raise ValueError("a virtual device has no channels of its own — "
                                  "set them on its receivers")
@@ -433,6 +438,15 @@ class ReceiverManager:
         if rx.members:
             return self._fan_out(rx, {"master_enable": False,
                                       "activation": {"mode": "activate_immediate"}})
+        if rx.lawo:
+            ok, msg = self._lawo_subscribe(rx, "")
+            with self.lock:
+                self.state[rx.nmos_id]["last_result"] = [
+                    {"step": "Lawo: source cleared" if ok else f"Lawo: {msg}",
+                     "hex": "", "ack": ok}]
+                self.state[rx.nmos_id]["last_ack"] = ok
+                self.state[rx.nmos_id]["last_activation"] = time.time()
+            return None
         n = rx.channels
         steps = []
         for i in range(n):
@@ -540,6 +554,8 @@ class ReceiverManager:
     def _activate(self, rx, st):
         if rx.members:
             return self._activate_virtual(rx, st)
+        if rx.lawo:
+            return self._activate_lawo(rx, st)
         # Media parameters (channels, sample rate, ptime, payload type) come
         # from the SDP; the address, source and port come from the staged
         # transport_params, which the merge keeps in step with the SDP.
@@ -591,6 +607,145 @@ class ReceiverManager:
             self.log(f"  -> {s['step']}"
                      + ("" if "ack" not in s else f" ack={s['ack']}"))
         self._notify_status(rx.nmos_id)
+
+    # ---- receivers on Lawo devices (Rx streams, over Ember+)
+
+    def _lawo_subscribe(self, rx, sdp_text):
+        at = rx.lawo
+        if self.lawo is None:
+            return False, "no Lawo connection"
+        ok, msg = self.lawo.subscribe(at["host"], at["port"], at["interface"],
+                                      at["stream"], sdp_text)
+        self.log(f"Lawo {at['host']}: {rx.label} "
+                 + ("-> no source" if not sdp_text else "-> new source")
+                 + ("" if ok else f" NOT taken — {msg}"))
+        return ok, msg
+
+    def _activate_lawo(self, rx, st):
+        """The device subscribes by SDP: the transport file as it came, or —
+        a connection made with transport parameters only — one written from
+        them."""
+        from .lawo import minimal_sdp
+        sdp_text = (st.get("transport_file") or {}).get("data") or ""
+        leg = (st.get("transport_params") or [{}])[0] or {}
+        if not sdp_text:
+            if not leg.get("multicast_ip"):
+                raise ValueError("a Lawo receiver needs a transport file (SDP) or a "
+                                 "multicast address to connect to")
+            sdp_text = minimal_sdp(leg["multicast_ip"], leg.get("destination_port") or 5004,
+                                   leg.get("source_ip") or "", rx.channels)
+        sdp = parse_aes67_sdp(sdp_text)
+        self.log(f"IS-05 activate {rx.label}: {sdp.source_ip} -> "
+                 f"{sdp.multicast_ip}:{sdp.port} ({sdp.channels}ch)")
+        ok, msg = self._lawo_subscribe(rx, sdp_text)
+        with self.lock:
+            state = self.state[rx.nmos_id]
+            state["last_result"] = [{"step": "Lawo: subscribed" if ok else f"Lawo: {msg}",
+                                     "hex": "", "ack": ok}]
+            state["last_ack"] = ok
+            state["last_activation"] = time.time()
+            state["active"] = _snapshot(st, master_enable=True)
+            state["stream_health"] = "none"       # the next read of the device says
+            state["summary"] = {
+                "active": True, "sender_id": st.get("sender_id"),
+                "mcast": sdp.multicast_ip, "port": sdp.port, "channels": sdp.channels,
+                "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
+                          f"({sdp.channels}ch)"}
+            st["activation"] = {"mode": None, "requested_time": None,
+                                "activation_time": _now_ts()}
+        self._notify_status(rx.nmos_id)
+        if self.lawo is not None:                 # read the status once it has settled
+            threading.Timer(3.0, self.lawo.on_change).start()
+
+    def sync_lawo(self, host, port, device_id, found):
+        """Bring the receivers of one Lawo device in line with the Rx streams
+        read from it (`found`, LawoManager.read). The device is where they
+        live: what it is connected to and whether packets arrive is taken from
+        it — also a connection made on the device itself.
+        Returns (ids that are new, ids that are gone, ids that changed)."""
+        from .lawo import receiver_health
+        port = int(port)
+        new, changed, seen = [], set(), set()
+        with self.lock:
+            for r in found:
+                if r.get("disabled"):
+                    continue
+                rid = str(uuid.uuid5(uuid.UUID(device_id),
+                                     f"receiver/{r['interface']}/{r['stream']}"))
+                seen.add(rid)
+                outputs = list(r.get("outputs") or [])
+                channels = len(outputs) or int(r.get("channels") or 0) or 2
+                rx = self.receivers.get(rid)
+                if rx is None:
+                    rx = ReceiverMap(
+                        label=r["label"], dante_device_ip="", dante_base_channel=0,
+                        channels=channels, nmos_id=rid,
+                        lawo={"host": host, "port": port, "interface": r["interface"],
+                              "stream": r["stream"], "outputs": outputs})
+                    self.receivers[rid] = rx
+                    self.state[rid] = _fresh_state()
+                    new.append(rid)
+                elif (rx.label, rx.channels, rx.lawo.get("outputs")) != (
+                        r["label"], channels, outputs):
+                    rx.label, rx.channels = r["label"], channels
+                    rx.lawo["outputs"] = outputs
+                    changed.add(rid)
+                state = self.state[rid]
+                if time.time() - state["last_activation"] < 2:
+                    continue                    # read while it was being connected
+                summary = state["summary"]
+                sdp_text = (r.get("sdp") or "").strip()
+                health = "none"
+                if sdp_text:
+                    sdp = parse_aes67_sdp(sdp_text)
+                    if (not summary["active"] or (summary.get("mcast"), summary.get("port"))
+                            != (sdp.multicast_ip, sdp.port)):
+                        # connected on the device itself, or before we started
+                        sender_id = self.sender_for(sdp.multicast_ip, sdp.port)
+                        resource = dict(
+                            empty_staged(), sender_id=sender_id, master_enable=True,
+                            transport_file={"data": sdp_text, "type": "application/sdp"},
+                            transport_params=[{
+                                "multicast_ip": sdp.multicast_ip,
+                                "source_ip": sdp.source_ip or None,
+                                "destination_port": sdp.port, "rtp_enabled": True}])
+                        state["active"] = resource
+                        state["staged"] = copy.deepcopy(resource)
+                        state["last_ack"] = True
+                        state["summary"] = {
+                            "active": True, "sender_id": sender_id,
+                            "mcast": sdp.multicast_ip, "port": sdp.port,
+                            "channels": sdp.channels,
+                            "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
+                                      f"({sdp.channels}ch)"}
+                        changed.add(rid)
+                    health = receiver_health(r.get("status"), r.get("error"))
+                elif summary["active"]:
+                    state["summary"] = {"active": False, "source": "", "sender_id": None}
+                    state["active"] = _snapshot(state["active"], master_enable=False)
+                    changed.add(rid)
+                if health != state["stream_health"]:
+                    state["stream_health"] = health
+                    changed.add(rid)
+            gone = [rid for rid, rx in self.receivers.items()
+                    if rx.lawo and (rx.lawo["host"], rx.lawo["port"]) == (host, port)
+                    and rid not in seen]
+        for rid in gone:
+            self.remove(rid)
+        changed -= set(new)
+        for rid in changed:
+            self._notify_status(rid)
+        return new, gone, sorted(changed)
+
+    def drop_lawo(self, known):
+        """Remove the receivers of Lawo devices that are no longer configured
+        (`known`: the (host, port) that are). Returns their ids."""
+        with self.lock:
+            gone = [rid for rid, rx in self.receivers.items()
+                    if rx.lawo and (rx.lawo["host"], rx.lawo["port"]) not in known]
+        for rid in gone:
+            self.remove(rid)
+        return gone
 
     def _sync_link_offset(self, rx, st):
         """Write a staged ext_link_offset_delay to the device as its AES67
@@ -874,8 +1029,8 @@ class ReceiverManager:
             changed = []
             for rid, rx in self.receivers.items():
                 state = self.state[rid]
-                if not state["summary"]["active"] or rx.members:
-                    continue
+                if not state["summary"]["active"] or rx.members or rx.lawo:
+                    continue                    # a Lawo receiver: see sync_lawo
                 dev = by_ip.get(rx.dante_device_ip)
                 fed = self._fed_channels(rx, state)
                 if dev is None:
@@ -990,6 +1145,7 @@ class ReceiverManager:
                     "channels": rx.channels,
                     "stream_channels": [] if rx.members else rx.sources(),
                     "members": list(rx.members),
+                    "lawo": dict(rx.lawo),
                     "active": s["summary"]["active"],
                     "source": s["summary"]["source"],
                     "sender_id": s["summary"].get("sender_id"),

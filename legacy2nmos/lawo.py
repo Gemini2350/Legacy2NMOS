@@ -43,6 +43,29 @@ def tree(client, path, depth=8):
     return out
 
 
+def minimal_sdp(multicast, port, source, channels):
+    """An SDP for a connection a controller made with transport parameters
+    only: the device subscribes by SDP. L24 / 48 kHz / 1 ms, as AES67 has it."""
+    lines = ["v=0", f"o=- 1 0 IN IP4 {source or multicast}", "s=NMOS connection", "t=0 0",
+             f"m=audio {int(port)} RTP/AVP 98", f"c=IN IP4 {multicast}/32"]
+    if source:
+        lines.append(f"a=source-filter: incl IN IP4 {multicast} {source}")
+    lines += [f"a=rtpmap:98 L24/48000/{int(channels)}", "a=recvonly", "a=ptime:1",
+              "a=mediaclk:direct=0"]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def receiver_health(status, error=""):
+    """What an Rx stream's status says, in the gateway's words. Seen on an
+    A__mic8: 6 while packets arrive, 4 with "No RTP Packets received!", 0
+    while nothing is subscribed (and for the device's own sender)."""
+    if status == 6:
+        return "connected"
+    if status == 4 or error:
+        return "no_audio"
+    return "none"
+
+
 def stream_key(name):
     """The device's internal key of a stream the gateway makes for `name`."""
     return re.sub(r"[^A-Za-z0-9.-]+", "_", name).strip("_") or "sender"
@@ -159,10 +182,16 @@ class LawoManager:
                         continue
                     kids = {k.identifier: k for k in c.get_directory(dev.path)}
                     if "streams" not in kids:          # physical inputs / outputs
-                        count = sum(1 for k in kids if (k or "").startswith("_"))
-                        if count:
-                            found["sources" if axis == "inputs" else "outputs"].append(
-                                {"name": dev.identifier, "channels": count})
+                        chans = sorted((k for k in kids if (k or "").startswith("_")),
+                                       key=lambda k: int(k.strip("_") or 0))
+                        if chans and axis == "inputs":
+                            found["sources"].append(
+                                {"name": dev.identifier, "channels": len(chans)})
+                        elif chans:                    # ... and what each output plays
+                            found["outputs"].append(
+                                {"name": dev.identifier, "channels": len(chans),
+                                 "inputs": [tree(c, kids[k].path, 0).get("input") or ""
+                                            for k in chans]})
                         continue
                     streams = tree(c, kids["streams"].path)
                     if axis == "outputs":
@@ -180,6 +209,8 @@ class LawoManager:
                                 "sdp": st.get("sourceSDP") or "",
                                 "status": ((st.get("status") or {}).get("primary") or {})
                                 .get("status"),
+                                "error": (((st.get("status") or {}).get("primary") or {})
+                                          .get("error") or {}).get("message") or "",
                                 "disabled": bool(st.get("disabled"))})
                             continue
                         for sender, sn in (st.get("senders") or {}).items():
@@ -193,6 +224,10 @@ class LawoManager:
                                 "rtp_port": sn.get("primaryPort"),
                                 "inputs": [(chans[k] or {}).get("input") or "" for k in order],
                                 "disabled": bool(st.get("disabled") or sn.get("disabled"))})
+        for r in found["receivers"]:       # the physical outputs each one plays on
+            mine = f"{r['interface']}/{r['stream']}/"
+            r["outputs"] = [f"{o['name']}/{n + 1}" for o in found["outputs"]
+                            for n, src in enumerate(o["inputs"]) if src.startswith(mine)]
         return found
 
     # ------------------------------------------------------------- browse
@@ -356,6 +391,62 @@ class LawoManager:
             err = self._failed(self._invoke_func(
                 host, port, "deleteOutputStream", [(interface, self.S), (stream_id, self.S)]))
             self._invoke_func(host, port, "saveRouting", [])        # gone after a restart too
+        except (OSError, ember.EmberError) as e:
+            return False, str(e)
+        return (False, err) if err else (True, "ok")
+
+    # ------------------------------------------------------------- receivers
+    # An Rx stream takes its source as an SDP (subscribeSDP); an empty SDP
+    # lets go of it. Its channels play where they are connected to a physical
+    # output. Checked against an A__mic8.
+
+    def subscribe(self, host, port, interface, stream_id, sdp):
+        """Point an Rx stream at the stream this SDP describes; "" = at
+        nothing. A second media section is taken as the second leg. -> (ok, msg)"""
+        legs = len(re.findall(r"(?m)^m=", sdp))
+        try:
+            err = self._failed(self._invoke_func(
+                host, port, "subscribeSDP",
+                [(interface, self.S), (stream_id, self.S), (sdp, self.S),
+                 (0, self.I), (1 if legs > 1 else -1, self.I)]))
+            if not err:
+                self._invoke_func(host, port, "saveRouting", [])
+        except (OSError, ember.EmberError) as e:
+            return False, str(e)
+        return (False, err) if err else (True, "ok")
+
+    def create_receiver(self, host, port, interface, stream_id, output, first,
+                        channels, label="", delay=500):
+        """Make an Rx stream and connect its first `channels` channels to the
+        outputs of `output`, from output `first` (1-based). -> (ok, msg)"""
+        try:
+            err = self._failed(self.create_input_stream(host, port, interface, stream_id, delay))
+            if err:
+                return False, f"createInputStream: {err}"
+            for n in range(int(channels)):
+                err = self._failed(self.connect_channel(
+                    host, port, f"{output}/{int(first) - 1 + n}", f"{interface}/{stream_id}/{n}"))
+                if err:
+                    self.delete_receiver(host, port, interface, stream_id)   # nothing half-made
+                    return False, f"connectChannel {n + 1}: {err}"
+            if label and label != stream_id:
+                self.rename_receiver(host, port, interface, stream_id, label)
+            self._invoke_func(host, port, "saveRouting", [])
+        except (OSError, ember.EmberError) as e:
+            return False, str(e)
+        return True, "ok"
+
+    def rename_receiver(self, host, port, interface, stream_id, label):
+        return self._invoke_func(host, port, "setInputStreamLabel",
+                                 [(f"{interface}/{stream_id}", self.S), (label, self.S)])
+
+    def delete_receiver(self, host, port, interface, stream_id):
+        """Remove an Rx stream; the outputs it played on are left without a
+        source by the device. -> (ok, msg)"""
+        try:
+            err = self._failed(self._invoke_func(
+                host, port, "deleteInputStream", [(interface, self.S), (stream_id, self.S)]))
+            self._invoke_func(host, port, "saveRouting", [])
         except (OSError, ember.EmberError) as e:
             return False, str(e)
         return (False, err) if err else (True, "ok")

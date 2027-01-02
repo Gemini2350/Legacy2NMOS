@@ -145,6 +145,8 @@ class Engine:
         self.lawo = LawoManager(config, self._log)
         self.lawo.on_change = lambda: threading.Thread(
             target=self._scan_lawo, daemon=True).start()
+        self.receivers.lawo = self.lawo
+        self.receivers.sender_for = self._sender_at
         from .cymatic import CymaticManager
         self.cymatic = CymaticManager(config, self._log)
         self.receivers.add_status_listener(self._on_receiver_status)
@@ -477,7 +479,13 @@ class Engine:
                         and (x.get("lawo") or {}).get("port") == int(entry["port"])]
             for h in gone:
                 self.remove_stream(h)          # no longer on the device
+            self._lawo_receivers_changed(*self.receivers.sync_lawo(
+                entry["host"], entry["port"], self._lawo_device_id(entry),
+                found["receivers"]))
         if not only:
+            self._lawo_receivers_changed(
+                (), self.receivers.drop_lawo(
+                    {(d["host"], int(d["port"])) for d in self.lawo.devices()}), ())
             known = {(d["host"], int(d["port"])) for d in self.lawo.devices()}
             with self.lock:
                 gone = [h for h, x in self.streams.items() if x["origin"] == "lawo"
@@ -486,6 +494,83 @@ class Engine:
             for h in gone:
                 self.remove_stream(h)          # its device was removed
         self._sync_devices()
+
+    def _sender_at(self, mcast, port):
+        """The NMOS sender that sends to this address, or None."""
+        with self.lock:
+            return next((s.get("sender_id") for s in self.streams.values()
+                         if s.get("mcast") == mcast and (s.get("port") or 5004) == port
+                         and s.get("sender_id")), None)
+
+    def _lawo_receivers_changed(self, new, gone, changed):
+        """After a Lawo device was read: tell the registry and the monitors."""
+        for rid in gone:
+            self._forget_receiver(rid)
+        for rid in changed:                     # the status listeners posted it already
+            rx = self.receivers.get(rid)
+            monitor = getattr(self, "is12", None)
+            if rx is not None and monitor is not None:
+                monitor.receiver_renamed(rid, rx.label)
+        if new or gone:
+            if self._node_registered:
+                self._sync_receivers()
+            if self.on_receivers_changed:
+                self.on_receivers_changed()
+
+    def _lawo_entry(self, rx):
+        """The configured Lawo device a receiver is on, or None."""
+        return next((d for d in self.lawo.devices()
+                     if d["host"] == rx.lawo.get("host")
+                     and int(d["port"]) == rx.lawo.get("port")), None)
+
+    def _receiver_ip(self, rx):
+        """The address of the device a receiver is on ("" for a virtual one)."""
+        if rx.lawo:
+            entry = self._lawo_entry(rx) or {}
+            return entry.get("ip") or rx.lawo["host"]
+        return rx.dante_device_ip
+
+    def create_lawo_receiver(self, host, port, name, output, first, channels, interface=""):
+        """Make a receiver on a Lawo device: an Rx stream whose channels play
+        on `channels` physical outputs of `output`, from output `first`.
+        -> (ok, msg)"""
+        from . import ember
+        from .lawo import stream_key
+        with self.lock:
+            entry = next((d for d in self.config["lawo_devices"]
+                          if d["host"] == host and int(d["port"]) == int(port or 9000)), None)
+        name = (name or "").strip()
+        if entry is None:
+            return False, "no such Lawo device"
+        if not name:
+            return False, "give the receiver a name"
+        try:
+            first, channels = int(first), int(channels)
+        except (TypeError, ValueError):
+            return False, "first output and channels are whole numbers"
+        if first < 1 or not 1 <= channels <= 64:
+            return False, "the first output starts at 1; 1 to 64 channels"
+        try:
+            found = self.lawo.read(host, entry["port"])
+            interface = interface or (found["interfaces"] or ["strm0"])[0]
+            have = next((o["channels"] for o in found["outputs"] if o["name"] == output), 0)
+            if not have:
+                return False, f"the device has no output '{output}'"
+            if first + channels - 1 > have:     # the device takes any number without an error
+                return False, f"'{output}' has {have} outputs"
+            if any(r["stream"] == stream_key(name) for r in found["receivers"]):
+                return False, "a receiver of this name exists on the device"
+            ok, msg = self.lawo.create_receiver(host, entry["port"], interface,
+                                                stream_key(name), output, first, channels,
+                                                label=name)
+        except (OSError, ember.EmberError, KeyError) as e:
+            return False, f"Ember+ error: {e}"
+        if not ok:
+            return False, msg
+        self._log(f"Lawo {host}: receiver {name} on {output} {first}"
+                  + (f"-{first + channels - 1}" if channels > 1 else ""))
+        self._scan_lawo(only=(host, int(entry["port"])))
+        return True, "ok"
 
     def _delete_lawo_sender(self, s):
         """Remove the sender behind stream `s` from its Lawo device."""
@@ -1051,7 +1136,7 @@ class Engine:
             ok = True
             for rx in receivers:
                 ok = self._ensure_device_registered(
-                    self._receiver_device_id(rx), rx.dante_device_ip) and ok
+                    self._receiver_device_id(rx), self._receiver_ip(rx)) and ok
                 ok = self._post("receiver", self._build_receiver(rx)) and ok
             ok = self._sync_devices() and ok
             self._receivers_synced = ok
@@ -1065,6 +1150,8 @@ class Engine:
         if rx.members:
             return str(uuid.uuid5(uuid.UUID(self.config["node_id"]),
                                   "virtual-device/" + rx.nmos_id))
+        if rx.lawo:
+            return self._lawo_device_id(rx.lawo)
         return self._dante_device_id(rx.dante_device_ip)
 
     def _virtual_device(self, did):
@@ -1175,7 +1262,7 @@ class Engine:
                 if rx.dante_device_ip in self._offline:
                     continue                    # an offline device is not in the registry
                 did = self._receiver_device_id(rx)
-                members.setdefault(did, {"ip": rx.dante_device_ip, "senders": [],
+                members.setdefault(did, {"ip": self._receiver_ip(rx), "senders": [],
                                          "receivers": []})["receivers"].append(rx.nmos_id)
         return members
 
@@ -1196,7 +1283,7 @@ class Engine:
         with self.lock:
             present = {d.ip for d in self.receivers.devices if d.reachable}
             wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()
-                      if not rx.members}             # a virtual one has no device
+                      if not rx.members and not rx.lawo}   # only Dante devices
             wanted |= {s["src_ip"] for s in self.streams.values()
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
             # A device that went offline stays known under the name it had,
@@ -1453,9 +1540,10 @@ class Engine:
         return str(uuid.uuid5(uuid.UUID(self.config["node_id"]),
                               f"lawo:{entry['host']}:{entry['port']}"))
 
-    def _build_lawo_device(self, did, entry, senders=()):
-        """The NMOS device of a Lawo device: its senders, named as in the Lawo
-        tab, with what the device says about itself (/identity) as asset tags."""
+    def _build_lawo_device(self, did, entry, senders=(), receivers=()):
+        """The NMOS device of a Lawo device: its senders and receivers, named
+        as in the Lawo tab, with what the device says about itself (/identity)
+        as asset tags."""
         ident = entry.get("identity") or {}
         kind = " ".join(x for x in (ident.get("company"), ident.get("product")) if x)
         resource = {
@@ -1472,7 +1560,7 @@ class Engine:
             "type": "urn:x-nmos:device:generic",
             "node_id": self.config["node_id"],
             "senders": sorted(senders),
-            "receivers": [],
+            "receivers": sorted(receivers),
             "controls": [{
                 "href": f"http://{self._ip()}:{self.config['http_port']}/x-nmos/connection/v1.1/",
                 "type": "urn:x-nmos:control:sr-ctrl/v1.1",
@@ -1486,7 +1574,7 @@ class Engine:
     def _build_dante_device(self, did, ip, senders=(), receivers=()):
         lawo = self.lawo.device_for_ip(ip)
         if lawo and did == self._lawo_device_id(lawo):
-            return self._build_lawo_device(did, lawo, senders)
+            return self._build_lawo_device(did, lawo, senders, receivers)
         host = self._ip()
         dev = next((d for d in self.receivers.devices if d.ip == ip), None)
         known = self._devices.get(did)
@@ -2224,6 +2312,17 @@ class Engine:
     def rename_receiver(self, nmos_id, label):
         """Rename an NMOS receiver: persisted, sent to the registry, and the
         BCP-008 monitor of the receiver follows."""
+        was = self.receivers.get(nmos_id)
+        if was is not None and was.lawo and (label or "").strip():
+            from . import ember                 # the name is the label on the device
+            at = was.lawo
+            try:
+                self.lawo.rename_receiver(at["host"], at["port"], at["interface"],
+                                          at["stream"], label.strip())
+                self.lawo._invoke_func(at["host"], at["port"], "saveRouting", [])
+            except (OSError, ember.EmberError) as e:
+                self._log(f"Lawo {at['host']}: receiver not renamed on the device — {e}")
+                return False
         rx = self.receivers.rename(nmos_id, label)
         if not rx:
             return False
@@ -2257,9 +2356,27 @@ class Engine:
         return True
 
     def remove_receiver(self, nmos_id):
+        was = self.receivers.get(nmos_id)
+        if was is not None and was.lawo:        # it lives on the device: remove it there
+            at = was.lawo
+            ok, msg = self.lawo.delete_receiver(at["host"], at["port"], at["interface"],
+                                                at["stream"])
+            self._log(f"Lawo {at['host']}: receiver {was.label} "
+                      + ("removed" if ok else f"not removed on the device — {msg}"))
+            if not ok:
+                return False
         rx = self.receivers.remove(nmos_id)
         if not rx:
             return False
+        self._forget_receiver(nmos_id)
+        if self._node_registered and self._registrar():
+            self._sync_receivers()
+        if self.on_receivers_changed:
+            self.on_receivers_changed()
+        return True
+
+    def _forget_receiver(self, nmos_id):
+        """Take a receiver that is gone out of the registry, notes included."""
         if self.config["annotations"].pop("receiver:" + nmos_id, None) is not None:
             self.config.save()                # its IS-13 notes go with it
         deleted = False
@@ -2270,12 +2387,8 @@ class Engine:
                 deleted = r.status_code in (200, 204, 404)
             except requests.RequestException:
                 pass
-            self._sync_receivers()
         if not deleted:
             self._orphans_cleaned = False    # next heartbeat removes the leftover
-        if self.on_receivers_changed:
-            self.on_receivers_changed()
-        return True
 
     def _find_existing_sender(self, sdp):
         key = build_match_key(parse_sdp(sdp))
@@ -2722,6 +2835,15 @@ class Engine:
 
         A virtual device needs what all its members need. The packet time is
         left out: which ones a device takes is not verified."""
+        if rx.lawo:
+            # an Rx stream takes what its SDP says (an 8-channel stream was
+            # taken on two outputs); the device runs at 48 kHz
+            return {"media_types": ["audio/L24", "audio/L16"],
+                    "constraint_sets": [{
+                        "urn:x-nmos:cap:format:channel_count": {"minimum": 1, "maximum": 64},
+                        "urn:x-nmos:cap:format:sample_rate": {
+                            "enum": [{"numerator": 48000, "denominator": 1}]},
+                        "urn:x-nmos:cap:format:sample_depth": {"enum": [16, 24]}}]}
         members = self.receivers._members_of(rx) if rx.members else [rx]
         need = max([min([c for c in m.sources() if c] or [1]) for m in members] or [1])
         rates = []
@@ -2775,6 +2897,10 @@ class Engine:
             "description": (f"{rx.channels}ch -> " + ", ".join(
                                 m.label for m in self.receivers._members_of(rx))
                             if rx.members else
+                            f"{rx.lawo['host']} {rx.lawo['interface']}/{rx.lawo['stream']}"
+                            + (" -> " + ", ".join(rx.lawo["outputs"])
+                               if rx.lawo.get("outputs") else "")
+                            if rx.lawo else
                             f"{rx.channels}ch -> {rx.dante_device_ip} "
                             f"ch{rx.dante_base_channel}"),
             "tags": self._group_hint(rx),

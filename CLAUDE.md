@@ -191,9 +191,24 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   geprüft. Das SDP trägt als `s=` nur den Stream-Schlüssel; der Name ist das Label.
   Die Firmware hat mehr Funktionen als das Handbuch (`createOutputStreamSenderEx`,
   `subscribeSDP`, `connectChannels`, …).
-- Noch nicht gebaut: Receiver (IS-05 → `sourceSDP`/`subscribeSDP`), Preamp
+- Receiver (`tests/test_lawo_receivers.py`; an der A__mic8 geprüft: anlegen, schalten,
+  lösen, umbenennen, löschen; Gerät danach wieder im Ausgangszustand): jeder Rx-Stream
+  (`/ravenna/routing/inputs/<if>/streams/<stream>`) ist ein NMOS-Receiver des Lawo-Devices.
+  `ReceiverMap.lawo` = `{host, port, interface, stream, outputs}`, `dante_device_ip == ""`,
+  NICHT in der Config — das Gerät ist die Wahrheit (`ReceiverManager.sync_lawo`, ID =
+  uuid5(Device-ID, `receiver/<if>/<stream>`)). IS-05-Aktivierung → `subscribeSDP` mit dem
+  SDP (ohne Transport-File wird eines aus den Transport-Parametern geschrieben), Lösen →
+  `subscribeSDP` mit leerem SDP. Eine am Gerät gemachte Verbindung erscheint als aktiv.
+  Status `status/primary/status`: 6 = empfängt, 4 = „No RTP Packets received!", 0 = nichts
+  (auch beim eigenen Sender des Geräts). Kanäle spielen dort, wo sie per `connectChannel`
+  auf einen physischen Ausgang geschaltet sind (`outputs/line0/_N/input`); das geht schon
+  vor der ersten Quelle. Anlegen: `createInputStream` (delay 500 wie der vorhandene
+  Receiver, Einheit nicht geklärt) → `connectChannel` → `setInputStreamLabel` →
+  `saveRouting`. Lawo-Receiver stehen im Lawo-Tab, nicht in `dante.receivers`; IS-08 und
+  Dante-Abfragen lassen sie aus. Mit keinem Controller und keiner echten Registry geprüft.
+- Noch nicht gebaut: Preamp
   (`/IoControl/Boards/_0/InputChannels/_N/MicLine/…`: Gain, Pad, PhantomPower,
-  LowCutFrequency, LineMode), BCP-008 (Receiver-`status`, `/ptp/status`), IS-08
+  LowCutFrequency, LineMode), BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
   (`channels/_N/input`, `outputs/line0/_N/input`).
 
 ## Steuer-Port (ARC)

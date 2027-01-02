@@ -56,7 +56,7 @@ def _receivers(engine, scope):
     """The receivers with channels of their own, of one device or of all."""
     manager = engine.receivers
     with manager.lock:
-        found = [rx for rx in manager.receivers.values() if not rx.members]
+        found = [rx for rx in manager.receivers.values() if not rx.members and not rx.lawo]
     return [rx for rx in found if scope is None or engine._receiver_device_id(rx) == scope]
 
 

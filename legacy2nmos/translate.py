@@ -28,6 +28,10 @@ class ReceiverMap:
     # but the ids of ordinary receivers — on any devices — that it connects
     # together. `channels` is then the channel count of the stream it takes.
     members: list = field(default_factory=list)
+    # A receiver on a Lawo device (an Rx stream read over Ember+): {host, port,
+    # interface, stream, outputs}. It has no Dante device (dante_device_ip is
+    # "") and is not kept in the config — the device is where it lives.
+    lawo: dict = field(default_factory=dict)
 
     def sources(self):
         """Stream channel per Dante channel, one entry for each of them."""

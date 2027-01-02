@@ -273,6 +273,34 @@
 </div>
 
 <!-- Make a sender on a Lawo device -->
+<div class="modal-backdrop" id="modal-lawoRx" hidden>
+  <div class="modal">
+    <h2>Create receiver &middot; <span id="lawoRx-dev"></span></h2>
+    <p class="hint">Makes a receiver on the device and plays it on its physical outputs.
+    It is registered as an NMOS receiver; a controller connects it to a sender. Outputs
+    another receiver plays on are taken over.</p>
+    <label>Name
+      <input type="text" id="lawoRx-name" placeholder="e.g. Monitor 3-4">
+    </label>
+    <div class="grid2">
+      <label>Output
+        <select id="lawoRx-output"></select>
+      </label>
+      <label>First output
+        <input type="number" id="lawoRx-first" min="1" value="1">
+      </label>
+      <label>Channels
+        <input type="number" id="lawoRx-channels" min="1" max="64" value="2">
+      </label>
+    </div>
+    <div class="error" id="lawoRx-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-lawoRx-confirm">Create receiver</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="modal-lawosender" hidden>
   <div class="modal">
     <h2>Create sender &middot; <span id="lawosender-dev"></span></h2>

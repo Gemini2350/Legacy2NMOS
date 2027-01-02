@@ -809,12 +809,24 @@ function renderLawo(lawo, streams) {
           title="Delete this sender on the device">&#10005;</button>
       </div>`;
     }).join("");
-    const receiverRows = (d.receivers || []).map((r) => `<div class="lawo-row">
-        <span class="dot ${r.status ? "ok" : "off"}"></span>
+    const receiverRows = (d.receivers || []).map((r) => {
+      const health = { connected: ["ok", "Receiving"], no_audio: ["err", r.error || "No packets"] }[
+        r.stream_health] || (r.active ? ["warn", "Connected, no status from the device yet"]
+        : ["off", "Not connected"]);
+      const from = r.active ? (r.sender_name
+        ? `${r.sender_name}${r.sender_device ? " · " + r.sender_device : ""}` : r.source) : "";
+      return `<div class="lawo-row">
+        <span class="dot ${health[0]}" title="${esc(health[1])}"></span>
         <span class="name-text">${esc(r.label)}</span>
-        <span>${r.channels} ch</span>
-        <span class="note">read only for now</span>
-      </div>`).join("");
+        <span class="note" title="${esc(r.source || "")}">${esc(from || "not connected")}</span>
+        <span>${r.active ? r.channels + " ch" : ""}</span>
+        <span class="mono note">${esc((r.outputs || []).join(", "))}</span>
+        <span></span>
+        ${r.nmos_id ? `<button class="icon" data-lawo-rxdel="${r.nmos_id}"
+          data-lawoname="${esc(r.label)}" title="Delete this receiver on the device">&#10005;</button>`
+          : "<span></span>"}
+      </div>`;
+    }).join("");
     const card = document.createElement("div");
     card.className = "device-card";
     card.innerHTML = `
@@ -840,9 +852,12 @@ function renderLawo(lawo, streams) {
             data-lawoport="${d.port}" title="Make a sender on this device">+</button>` : ""}</div>
         ${senderRows}
       </div>
-      ${receiverRows ? `<div class="lawo-lane">
-        <div class="lane-title rx">Receivers <span class="count">${d.receivers.length}</span></div>
-        ${receiverRows}</div>` : ""}
+      <div class="lawo-lane">
+        <div class="lane-title rx">Receivers <span class="count">${(d.receivers || []).length}</span>
+          ${d.online ? `<button class="icon" data-lawoaddreceiver="${esc(d.host)}"
+            data-lawoport="${d.port}" title="Make a receiver on this device">+</button>` : ""}</div>
+        ${receiverRows}
+      </div>
       <div class="lawo-tree" id="tree-${esc(d.host)}-${d.port}"></div>`;
     list.appendChild(card);
     const kept = open[`tree-${d.host}-${d.port}`];
@@ -1915,6 +1930,43 @@ $("btn-lawosender-confirm").onclick = async (e) => {
   refresh();
 };
 
+function openLawoReceiver(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port);
+  if (!dev) return;
+  $("lawoRx-dev").textContent = (dev.identity || {}).role || dev.label || host;
+  $("lawoRx-output").innerHTML = (dev.outputs || []).map((o) =>
+    `<option value="${esc(o.name)}">${esc(o.name)} (${o.channels} outputs)</option>`).join("");
+  // the first output no receiver plays on yet
+  const out = (dev.outputs || [])[0];
+  const free = out ? (out.inputs || []).findIndex((src) => !src) : -1;
+  $("lawoRx-name").value = "";
+  $("lawoRx-first").value = free < 0 ? 1 : free + 1;
+  $("lawoRx-channels").value = 2;
+  $("lawoRx-error").textContent = "";
+  $("btn-lawoRx-confirm").dataset.host = host;
+  $("btn-lawoRx-confirm").dataset.port = port;
+  openModal("modal-lawoRx");
+}
+
+$("btn-lawoRx-confirm").onclick = async (e) => {
+  const body = {
+    host: e.target.dataset.host, port: parseInt(e.target.dataset.port, 10),
+    name: $("lawoRx-name").value.trim(),
+    output: $("lawoRx-output").value,
+    first: parseInt($("lawoRx-first").value, 10) || 1,
+    channels: parseInt($("lawoRx-channels").value, 10) || 2,
+  };
+  const r = await fetch("/api/lawo/receiver", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await r.json();
+  if (!r.ok) { $("lawoRx-error").textContent = res.message || "Failed."; return; }
+  closeModals();
+  lastLawoSig = "";
+  refresh();
+};
+
 // ---------------------------------------------------------------- Cymatic actions
 
 $("btn-add-cymatic").onclick = () => {
@@ -1964,9 +2016,18 @@ $("cymatic-list").addEventListener("click", async (e) => {
 
 $("lawo-list").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel],"
-    + "[data-lawoaddsender],[data-lawosenderdel],[data-lawosdp]");
+    + "[data-lawoaddsender],[data-lawosenderdel],[data-lawosdp],"
+    + "[data-lawoaddreceiver],[data-lawo-rxdel]");
   if (!btn) return;
   const d = btn.dataset;
+
+  if (d.lawoaddreceiver) return openLawoReceiver(d.lawoaddreceiver, parseInt(d.lawoport, 10));
+  if (d.lawoRxdel) {
+    if (!confirm(`Delete receiver ${d.lawoname} on the Lawo device? Its outputs go silent.`)) return;
+    await fetch("/api/receiver/" + d.lawoRxdel, { method: "DELETE" });
+    lastLawoSig = "";
+    return refresh();
+  }
 
   if (d.lawoaddsender) return openLawoSender(d.lawoaddsender, parseInt(d.lawoport, 10));
   if (d.lawosdp) {
