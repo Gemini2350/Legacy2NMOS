@@ -821,7 +821,8 @@ function renderLawo(lawo, streams) {
         <span class="note" title="${esc(r.source || "")}">${esc(from || "not connected")}</span>
         <span>${r.active ? r.channels + " ch" : ""}</span>
         <span class="mono note">${esc((r.outputs || []).join(", "))}</span>
-        <span></span>
+        <span class="note" title="Link offset (delay): ${r.delay} samples">${r.delay
+          ? (r.delay / 48).toFixed(r.delay % 48 ? 1 : 0) + " ms" : ""}</span>
         ${r.nmos_id ? `<button class="icon" data-lawo-rxdel="${r.nmos_id}"
           data-lawoname="${esc(r.label)}" title="Delete this receiver on the device">&#10005;</button>`
           : "<span></span>"}
@@ -840,6 +841,9 @@ function renderLawo(lawo, streams) {
             title="${esc(d.error || "")}">${d.online ? "online" : "no answer"}</span>
         </div>
         <div class="device-actions">
+          ${d.online && (d.sources || []).length ? `<button class="icon"
+            data-lawopreamp="${esc(d.host)}" data-lawoport="${d.port}"
+            title="Gain, MIC/LINE, pad, low cut and +48 V of the inputs">Preamp…</button>` : ""}
           <button class="icon" data-lawobrowse="${esc(d.host)}" data-lawoport="${d.port}"
             title="Browse the Ember+ tree">Browse</button>
           <button class="icon" data-lawodel="${esc(d.host)}" data-lawoport="${d.port}"
@@ -1930,6 +1934,78 @@ $("btn-lawosender-confirm").onclick = async (e) => {
   refresh();
 };
 
+// The preamp of a Lawo device: the values are read from the device when the
+// dialog opens and after every change.
+let lawoPreampAt = null;
+
+function drawLawoPreamp(p) {
+  const lowcut = p.lowcut_options || [];
+  $("lawopreamp-inputs").innerHTML = (p.inputs || []).map((c) => {
+    const what = c.line ? "line_gain" : "mic_gain";
+    const [min, max] = p[what] || [0, 0];
+    const mic = c.line ? "disabled" : "";
+    return `<div class="preamp-row lawo" data-ch="${c.channel}">
+      <span class="preamp-name">Input ${c.channel}</span>
+      <input type="range" data-what="${what}" min="${min}" max="${max}" step="0.5"
+        value="${c[what]}" aria-label="Gain of input ${c.channel} in dB">
+      <span class="preamp-db">${c[what]} dB</span>
+      <select data-what="line" aria-label="MIC or LINE on input ${c.channel}">
+        <option value="0" ${c.line ? "" : "selected"}>MIC</option>
+        <option value="1" ${c.line ? "selected" : ""}>LINE</option></select>
+      <label class="preamp-hp"><input type="checkbox" data-what="pad" ${c.pad ? "checked" : ""} ${mic}> Pad</label>
+      <select data-what="lowcut" ${mic} aria-label="Low cut of input ${c.channel}">
+        ${lowcut.map((name, i) => `<option value="${i}" ${i === c.lowcut ? "selected" : ""}>${
+          esc(name === "disabled" ? "no low cut" : name)}</option>`).join("")}</select>
+      <label class="preamp-hp" title="${c.overload ? "The device reports a phantom power overload" : ""}">
+        <input type="checkbox" data-what="phantom" ${c.phantom ? "checked" : ""} ${mic}> +48 V${
+          c.overload ? " ⚠" : ""}</label>
+    </div>`;
+  }).join("");
+}
+
+async function openLawoPreamp(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port) || {};
+  lawoPreampAt = { host, port };
+  $("lawopreamp-title").textContent = `Preamp — ${(dev.identity || {}).role || dev.label || host}`;
+  $("lawopreamp-inputs").innerHTML = '<div class="note">reading the device…</div>';
+  $("lawopreamp-error").textContent = "";
+  openModal("modal-lawopreamp");
+  const r = await fetch(`/api/lawo/preamp?host=${encodeURIComponent(host)}&port=${port}`);
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    $("lawopreamp-inputs").innerHTML = "";
+    $("lawopreamp-error").textContent = res.message || "The device does not answer.";
+    return;
+  }
+  drawLawoPreamp(res);
+}
+
+$("lawopreamp-inputs").addEventListener("input", (e) => {
+  if (e.target.type === "range") {
+    e.target.closest(".preamp-row").querySelector(".preamp-db").textContent = e.target.value + " dB";
+  }
+});
+$("lawopreamp-inputs").addEventListener("change", async (e) => {
+  const row = e.target.closest(".preamp-row");
+  const what = e.target.dataset.what;
+  if (!row || !what || !lawoPreampAt) return;
+  let value = e.target.type === "checkbox" ? e.target.checked
+    : e.target.type === "range" ? parseFloat(e.target.value)
+      : what === "line" ? e.target.value === "1" : parseInt(e.target.value, 10);
+  if (what === "phantom" && value
+      && !confirm(`Switch +48 V phantom power ON for input ${row.dataset.ch}?`)) {
+    e.target.checked = false;
+    return;
+  }
+  const r = await fetch("/api/lawo/preamp", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...lawoPreampAt, channel: parseInt(row.dataset.ch, 10), what, value }),
+  });
+  const res = await r.json().catch(() => ({}));
+  $("lawopreamp-error").textContent = r.ok ? "" : (res.message || "Request failed.");
+  if (r.ok) drawLawoPreamp(res);             // what the device has now
+});
+
 function openLawoReceiver(host, port) {
   const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port);
   if (!dev) return;
@@ -2017,9 +2093,11 @@ $("cymatic-list").addEventListener("click", async (e) => {
 $("lawo-list").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel],"
     + "[data-lawoaddsender],[data-lawosenderdel],[data-lawosdp],"
-    + "[data-lawoaddreceiver],[data-lawo-rxdel]");
+    + "[data-lawoaddreceiver],[data-lawo-rxdel],[data-lawopreamp]");
   if (!btn) return;
   const d = btn.dataset;
+
+  if (d.lawopreamp) return openLawoPreamp(d.lawopreamp, parseInt(d.lawoport, 10));
 
   if (d.lawoaddreceiver) return openLawoReceiver(d.lawoaddreceiver, parseInt(d.lawoport, 10));
   if (d.lawoRxdel) {

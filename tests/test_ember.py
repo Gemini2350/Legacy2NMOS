@@ -112,3 +112,23 @@ def test_invoke_encoding_and_result_roundtrip():
                     _enc_tlv(CONTEXT | CONSTRUCTED | 0, ir))
     success, values = ember.parse_invocation_result(root)
     assert success is True and values == ["ok"]
+
+
+def test_real_numbers_as_a_lawo_device_writes_them():
+    """Not X.690: the mantissa carries its leading 1 (libember). Bytes read
+    from an A__mic8 — its gain offset is 24, its analog system level."""
+    for raw, value in (("800403", 24.0), ("c00403", -24.0), ("c00201", -4.0),
+                       ("800537", 55.0), ("800523", 35.0), ("", 0.0)):
+        assert ember._dec_real(bytes.fromhex(raw)) == value
+        assert ember._enc_real(value).hex() == raw
+    for value in (0.5, -0.25, 3.5, 12.5, 48000.0):
+        assert ember._dec_real(ember._enc_real(value)) == value
+
+
+def test_a_parameter_is_written_as_value_field_of_a_set():
+    """contents [1] is a SET (0x31) whose field [2] is the value — with a
+    SEQUENCE or field [1] an A__mic8 takes nothing."""
+    frame = ember.qualified_set_parameter("4.0.0.3.8.1.10", False, ember.U_BOOL)
+    assert bytes.fromhex("a1 07 31 05 a2 03 01 01 00") in frame
+    real = ember.qualified_set_parameter("4.0.0.3.8.1.3.3", -20.0, ember.U_REAL)
+    assert bytes.fromhex("a2 05 09 03 c0 04 05") in real

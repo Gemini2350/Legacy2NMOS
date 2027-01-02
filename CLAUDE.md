@@ -206,10 +206,21 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Receiver, Einheit nicht geklärt) → `connectChannel` → `setInputStreamLabel` →
   `saveRouting`. Lawo-Receiver stehen im Lawo-Tab, nicht in `dante.receivers`; IS-08 und
   Dante-Abfragen lassen sie aus. Mit keinem Controller und keiner echten Registry geprüft.
-- Noch nicht gebaut: Preamp
-  (`/IoControl/Boards/_0/InputChannels/_N/MicLine/…`: Gain, Pad, PhantomPower,
-  LowCutFrequency, LineMode), BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
-  (`channels/_N/input`, `outputs/line0/_N/input`).
+- Link-Offset: der `delay` des Rx-Streams zählt in Samples (48 kHz) und ist IS-05
+  `ext_link_offset_delay` (µs). Der Parameter selbst ist nur lesbar; `forceInputStream`
+  schreibt den Stream neu und behält Quelle und Ausgänge (am Gerät gesehen, auch bei
+  laufendem Empfang; ob es dabei knackt, ist nicht gehört). Neue Receiver: 144 Samples
+  = 3 ms (`lawo.DEFAULT_DELAY`).
+- Preamp (`LawoManager.preamp` / `set_preamp`, Dialog „Preamp…", Routen
+  `GET`/`POST /api/lawo/preamp`): `/IoControl/Boards/_0/InputChannels/_N/MicLine/…`.
+  Je Eingang LineMode, Mic-Gain (−4…55 dB) und Line-Gain (−24…35 dB), Pad (20 dB),
+  +48 V, Low Cut (aus/40/80/140 Hz). Werte und Grenzen kommen vom Gerät; es kappt einen
+  Gain an der Grenze. An der A__mic8 geprüft (Eingang 8), ausser +48 V einschalten.
+- Ember+-Schreiben ging bis 2027-01-02 an keinem Gerät: ParameterContents ist ein SET
+  (Tag 0x31, nicht 0x30) und der Wert Feld [2] (nicht [1]). REAL ist NICHT X.690:
+  Mantisse mit führender 1 (libember), `80 04 03` = 24.0 (`ember._dec_real`/`_enc_real`).
+- Noch nicht gebaut: BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
+  (`channels/_N/input`, `outputs/line0/_N/input`), Ausgangs-Gain (nur lesbar gemeldet).
 
 ## Steuer-Port (ARC)
 

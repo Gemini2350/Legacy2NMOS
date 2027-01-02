@@ -17,6 +17,7 @@ The Glow encoding follows the Ember+ / libember "GlowDTD": application tags on
 
 from __future__ import annotations
 
+import math
 import socket
 import struct
 
@@ -155,7 +156,7 @@ CONSTRUCTED = 0x20
 # Universal tags
 U_INT, U_OCTSTR, U_NULL, U_OID, U_REAL = 2, 4, 5, 6, 9
 U_BOOL, U_UTF8, U_RELOID = 1, 12, 13
-U_SEQ, U_SET = 16, 16  # both constructed containers here
+U_SEQ, U_SET = 16, 17
 
 
 def _enc_len(n: int) -> bytes:
@@ -240,19 +241,46 @@ def dec_value(number: int, value: bytes):
 
 
 def _dec_real(value: bytes) -> float:
+    """A REAL as Ember+ devices write it (libember): the exponent is the
+    IEEE one and the mantissa carries its leading 1 with the trailing zeros
+    dropped — 1.1b x 2^4 = 24.0 is `80 04 03`. That is not X.690, which would
+    read those bytes as 3 x 2^4 = 48. Checked against an A__mic8: its gain
+    offset reads 24, its analog system level."""
     if not value:
         return 0.0
     first = value[0]
+    if first == 0x40:
+        return float("inf")
+    if first == 0x41:
+        return float("-inf")
     if first & 0x80:  # binary encoding
         sign = -1 if first & 0x40 else 1
         exp_len = (first & 0x03) + 1
         exp = int.from_bytes(value[1:1 + exp_len], "big", signed=True)
         mant = int.from_bytes(value[1 + exp_len:], "big")
-        return sign * mant * (2.0 ** exp)
+        if not mant:
+            return 0.0
+        return sign * mant * (2.0 ** (exp - (mant.bit_length() - 1)))
     try:
         return float(value.decode("ascii"))
     except ValueError:
         return 0.0
+
+
+def _enc_real(value: float) -> bytes:
+    """The same encoding, for a value written to a device."""
+    value = float(value)
+    if value == 0.0:
+        return b""
+    mant, exp = math.frexp(abs(value))          # 0.5 <= mant < 1
+    whole = int(mant * (1 << 53))
+    while not whole & 1:
+        whole >>= 1
+    exp -= 1                                    # as 1.xxx x 2^exp
+    size = 1 if -128 <= exp <= 127 else 2
+    return (bytes([0x80 | (0x40 if value < 0 else 0) | (size - 1)])
+            + exp.to_bytes(size, "big", signed=True)
+            + whole.to_bytes((whole.bit_length() + 7) // 8, "big"))
 
 
 # --- Glow application tags (from GlowDTD) ---------------------------------
@@ -391,7 +419,8 @@ def parse_invocation_result(payload: bytes):
 
 def qualified_set_parameter(path: str, value, value_tag: int) -> bytes:
     """Set a QualifiedParameter's value at `path`."""
-    contents = enc_context(1, _enc_tlv(value_tag, _encode_scalar(value, value_tag)))
+    # ParameterContents: the value is field [2] ([1] is the description)
+    contents = enc_context(2, _enc_tlv(value_tag, _encode_scalar(value, value_tag)))
     qp_inner = bytearray()
     qp_inner += enc_context(0, _enc_tlv(U_RELOID, enc_reloid(path)))
     qp_inner += enc_context(1, _enc_tlv(U_SET | CONSTRUCTED, contents))  # contents [1] SET
@@ -409,6 +438,8 @@ def _encode_scalar(value, tag: int) -> bytes:
         return b"\xff" if value else b"\x00"
     if tag == U_OCTSTR:
         return bytes(value)
+    if tag == U_REAL:
+        return _enc_real(value)
     raise ValueError(f"unsupported value tag {tag}")
 
 
@@ -592,5 +623,9 @@ def _build_element(kind, number, path, contents):
                                    3: "readWrite"}.get(dec_int(tv), "read")
             elif n == 7:
                 extra["enumeration"] = dec_utf8(tv).split("\n")
+            elif n in (6, 10):
+                extra["format" if n == 6 else "formula"] = dec_utf8(tv)
+            elif n in (8, 11):
+                extra["factor" if n == 8 else "step"] = dec_value(tn, tv)
     return GlowElement(kind, number, path, identifier, description, value,
                        is_online, extra)

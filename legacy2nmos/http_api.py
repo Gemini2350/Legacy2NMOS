@@ -53,6 +53,8 @@ ROUTES = (
     ("POST", "/api/lawo/sender", "make a sender on a Lawo device and register it"),
     ("POST", "/api/lawo/receiver", "make a receiver on a Lawo device and register it"),
     ("POST", "/api/lawo/set", "set an Ember+ parameter"),
+    ("GET", "/api/lawo/preamp", "read the preamp settings of a Lawo device's inputs"),
+    ("POST", "/api/lawo/preamp", "set one preamp value of an input of a Lawo device"),
     ("DELETE", "/api/lawo/device/{host}/{port}", "remove a Lawo device"),
     ("GET", "/api/cymatic/snapshot", "read a Cymatic / Archwave device (?host=)"),
     ("POST", "/api/cymatic/device", "add a Cymatic / Archwave device"),
@@ -94,6 +96,13 @@ def get(h, engine, config, path):
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
         return h.send_json(engine.cymatic.snapshot(host))
+    if path == "/api/lawo/preamp":
+        qs = parse_qs(urlparse(h.path).query)
+        try:
+            return h.send_json(engine.lawo.preamp(qs.get("host", [""])[0],
+                                                  int(qs.get("port", ["9000"])[0])))
+        except Exception as e:  # noqa: BLE001 — the device does not answer
+            return h.send_json({"message": str(e)}, 502)
     if path == "/api/lawo/browse":
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
@@ -291,6 +300,16 @@ def post(h, engine, config, path):
                 body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
                 body.get("output") or "", body.get("first") or 1, body.get("channels") or 2)
             return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+        if path == "/api/lawo/preamp":
+            body = json.loads(h.read_body() or b"{}")
+            try:
+                return h.send_json(engine.lawo.set_preamp(
+                    body.get("host") or "", body.get("port") or 9000,
+                    body.get("channel"), body.get("what"), body.get("value")))
+            except ValueError as e:
+                return h.send_json({"message": str(e)}, 400)
+            except Exception as e:  # noqa: BLE001 — the device does not answer
+                return h.send_json({"message": str(e)}, 502)
         if path == "/api/lawo/set":
             body = json.loads(h.read_body() or b"{}")
             try:

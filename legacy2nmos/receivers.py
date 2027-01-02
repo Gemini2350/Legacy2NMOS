@@ -265,6 +265,10 @@ class ReceiverManager:
     def _link_offset_of(self, rx):
         """(latency, smallest, largest) in µs as the device last reported them,
         or None when it reports no latency (offline, no AES67)."""
+        if rx.lawo:                 # its delay, which the device counts in samples
+            from .lawo import delay_us
+            samples = rx.lawo.get("delay")
+            return (delay_us(samples), delay_us(1), 0) if samples else None
         dev = self._device_of(rx)
         if dev is None or not dev.reachable or not dev.aes67_latency_us:
             return None
@@ -637,11 +641,29 @@ class ReceiverManager:
         sdp = parse_aes67_sdp(sdp_text)
         self.log(f"IS-05 activate {rx.label}: {sdp.source_ip} -> "
                  f"{sdp.multicast_ip}:{sdp.port} ({sdp.channels}ch)")
+        steps = []
+        asked = leg.get(LINK_OFFSET)
+        if isinstance(asked, int) and not isinstance(asked, bool) and self.lawo is not None:
+            from .lawo import delay_samples, delay_us
+            samples, at = delay_samples(asked), rx.lawo
+            if samples != at.get("delay"):      # the device takes it on a running stream
+                done, why = self.lawo.set_delay(at["host"], at["port"], at["interface"],
+                                                at["stream"], samples,
+                                                at.get("syntonized", False))
+                if done:
+                    at["delay"] = samples
+                self.log(f"Lawo {at['host']}: {rx.label} link offset {delay_us(samples)} µs "
+                         f"({samples} samples)" + ("" if done else f" NOT taken — {why}"))
+                steps.append({"step": f"Lawo: link offset {samples} samples"
+                              if done else f"Lawo: link offset — {why}",
+                              "hex": "", "ack": done, "changed": done})
         ok, msg = self._lawo_subscribe(rx, sdp_text)
+        ok = ok and all(s["ack"] for s in steps)
         with self.lock:
             state = self.state[rx.nmos_id]
-            state["last_result"] = [{"step": "Lawo: subscribed" if ok else f"Lawo: {msg}",
-                                     "hex": "", "ack": ok}]
+            state["last_result"] = steps + [
+                {"step": "Lawo: subscribed" if msg == "ok" else f"Lawo: {msg}",
+                 "hex": "", "ack": msg == "ok"}]
             state["last_ack"] = ok
             state["last_activation"] = time.time()
             state["active"] = _snapshot(st, master_enable=True)
@@ -681,14 +703,17 @@ class ReceiverManager:
                         label=r["label"], dante_device_ip="", dante_base_channel=0,
                         channels=channels, nmos_id=rid,
                         lawo={"host": host, "port": port, "interface": r["interface"],
-                              "stream": r["stream"], "outputs": outputs})
+                              "stream": r["stream"], "outputs": outputs,
+                              "delay": r.get("delay") or 0,
+                              "syntonized": bool(r.get("syntonized"))})
                     self.receivers[rid] = rx
                     self.state[rid] = _fresh_state()
                     new.append(rid)
-                elif (rx.label, rx.channels, rx.lawo.get("outputs")) != (
-                        r["label"], channels, outputs):
+                elif (rx.label, rx.channels, rx.lawo.get("outputs"), rx.lawo.get("delay")) != (
+                        r["label"], channels, outputs, r.get("delay") or 0):
                     rx.label, rx.channels = r["label"], channels
-                    rx.lawo["outputs"] = outputs
+                    rx.lawo.update(outputs=outputs, delay=r.get("delay") or 0,
+                                   syntonized=bool(r.get("syntonized")))
                     changed.add(rid)
                 state = self.state[rid]
                 if time.time() - state["last_activation"] < 2:

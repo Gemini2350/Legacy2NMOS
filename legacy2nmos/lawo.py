@@ -55,6 +55,20 @@ def minimal_sdp(multicast, port, source, channels):
     return "\r\n".join(lines) + "\r\n"
 
 
+SAMPLE_RATE = 48000          # what an A__line device runs at
+DEFAULT_DELAY = 144          # link offset of a receiver made here: 3 ms
+
+
+def delay_us(samples):
+    """A receiver's delay (link offset), which the device counts in samples,
+    in microseconds as IS-05 has it."""
+    return round(int(samples) * 1_000_000 / SAMPLE_RATE)
+
+
+def delay_samples(us):
+    return max(1, round(int(us) * SAMPLE_RATE / 1_000_000))
+
+
 def receiver_health(status, error=""):
     """What an Rx stream's status says, in the gateway's words. Seen on an
     A__mic8: 6 while packets arrive, 4 with "No RTP Packets received!", 0
@@ -206,6 +220,8 @@ class LawoManager:
                                 "interface": dev.identifier, "stream": key,
                                 "label": st.get("label") or key,
                                 "channels": st.get("channelCount") or len(order),
+                                "delay": st.get("delay") or 0,
+                                "syntonized": bool(st.get("syntonized")),
                                 "sdp": st.get("sourceSDP") or "",
                                 "status": ((st.get("status") or {}).get("primary") or {})
                                 .get("status"),
@@ -239,9 +255,11 @@ class LawoManager:
         return [e.as_dict() for e in els]
 
     def set_value(self, host, port, path, value, value_type="int"):
-        tag = {"int": ember.U_INT, "string": ember.U_UTF8,
+        tag = {"int": ember.U_INT, "string": ember.U_UTF8, "real": ember.U_REAL,
                "bool": ember.U_BOOL}.get(value_type, ember.U_INT)
-        if tag == ember.U_INT:
+        if tag == ember.U_REAL:
+            value = float(value)
+        elif tag == ember.U_INT:
             value = int(value)
         elif tag == ember.U_BOOL:
             value = bool(value)
@@ -256,9 +274,9 @@ class LawoManager:
 
     _FUNC_BASE = ("ravenna", "routing", "functions")
 
-    def _resolve(self, client, names):
+    def _resolve(self, client, names, start=None):
         """Resolve a path of identifiers to a dotted numeric Ember+ path."""
-        path = None
+        path = start
         for name in names:
             children = client.get_directory(path)
             match = next((e for e in children if e.identifier == name), None)
@@ -416,7 +434,7 @@ class LawoManager:
         return (False, err) if err else (True, "ok")
 
     def create_receiver(self, host, port, interface, stream_id, output, first,
-                        channels, label="", delay=500):
+                        channels, label="", delay=DEFAULT_DELAY):
         """Make an Rx stream and connect its first `channels` channels to the
         outputs of `output`, from output `first` (1-based). -> (ok, msg)"""
         try:
@@ -436,6 +454,21 @@ class LawoManager:
             return False, str(e)
         return True, "ok"
 
+    def set_delay(self, host, port, interface, stream_id, samples, syntonized=False):
+        """Give an Rx stream another delay (link offset, in samples). The
+        delay itself is read-only; forceInputStream writes the stream anew and
+        keeps its source and its outputs (seen on an A__mic8). -> (ok, msg)"""
+        try:
+            err = self._failed(self._invoke_func(
+                host, port, "forceInputStream",
+                [(interface, self.S), (stream_id, self.S), (int(samples), self.I),
+                 (bool(syntonized), self.B)]))
+            if not err:
+                self._invoke_func(host, port, "saveRouting", [])
+        except (OSError, ember.EmberError) as e:
+            return False, str(e)
+        return (False, err) if err else (True, "ok")
+
     def rename_receiver(self, host, port, interface, stream_id, label):
         return self._invoke_func(host, port, "setInputStreamLabel",
                                  [(f"{interface}/{stream_id}", self.S), (label, self.S)])
@@ -450,6 +483,70 @@ class LawoManager:
         except (OSError, ember.EmberError) as e:
             return False, str(e)
         return (False, err) if err else (True, "ok")
+
+    # ------------------------------------------------------------- preamp
+    # The microphone / line inputs: /IoControl/Boards/_0/InputChannels/_N/MicLine.
+    # An input is in MIC or LINE mode (LineMode) and has a gain for each; pad
+    # (20 dB on an A__mic8), +48 V and low cut belong to MIC. The device gives
+    # the values and the limits, and cuts a gain off at them. Checked against
+    # an A__mic8 — all but switching +48 V on.
+
+    _PREAMP = ("IoControl", "Boards", "_0", "InputChannels")
+    PREAMP = {"mic_gain": (("Microphone", "Gain"), ember.U_REAL),
+              "line_gain": (("Line", "Gain"), ember.U_REAL),
+              "line": (("LineMode",), ember.U_BOOL),
+              "pad": (("Microphone", "Pad"), ember.U_BOOL),
+              "phantom": (("Microphone", "PhantomPower"), ember.U_BOOL),
+              "lowcut": (("Microphone", "LowCutFrequency"), ember.U_INT)}
+
+    def preamp(self, host, port):
+        """The inputs' preamp settings as the device has them now, with the
+        limits of the two gains and the names of the low cut steps."""
+        with ember.EmberClient(host, int(port), timeout=4.0) as c:
+            root = self._resolve(c, self._PREAMP)
+            chans = {k: v for k, v in tree(c, root).items()
+                     if isinstance(v, dict) and "MicLine" in v}
+            order = sorted(chans, key=lambda k: int(k.strip("_") or 0))
+            out = {"inputs": [], "mic_gain": [0, 0], "line_gain": [0, 0], "lowcut_options": []}
+            if order:
+                first = self._resolve(c, (order[0], "MicLine"), root)
+                for key, node in (("mic_gain", "Microphone"), ("line_gain", "Line")):
+                    for e in c.get_directory(self._resolve(c, (node,), first)):
+                        if e.identifier == "Gain":
+                            out[key] = [e.extra.get("minimum"), e.extra.get("maximum")]
+                        elif e.identifier == "LowCutFrequency":
+                            out["lowcut_options"] = e.extra.get("enumeration") or []
+        for n, key in enumerate(order):
+            ml = chans[key]["MicLine"]
+            mic, line = ml.get("Microphone") or {}, ml.get("Line") or {}
+            out["inputs"].append({
+                "channel": n + 1, "line": bool(ml.get("LineMode")),
+                "mic_gain": mic.get("Gain"), "line_gain": line.get("Gain"),
+                "pad": bool(mic.get("Pad")), "phantom": bool(mic.get("PhantomPower")),
+                "overload": bool(mic.get("PhantomPowerOverload")),
+                "lowcut": mic.get("LowCutFrequency") or 0,
+                "effective": ml.get("EffectiveGain")})
+        return out
+
+    def set_preamp(self, host, port, channel, what, value):
+        """Set one preamp value of input `channel` (1-based); returns the
+        settings as the device has them afterwards. Raises ValueError."""
+        if what not in self.PREAMP:
+            raise ValueError(f"unknown preamp setting '{what}'")
+        names, tag = self.PREAMP[what]
+        try:
+            channel = int(channel)
+            value = (float(value) if tag == ember.U_REAL
+                     else int(value) if tag == ember.U_INT else bool(value))
+        except (TypeError, ValueError):
+            raise ValueError("channel and value must be numbers") from None
+        if channel < 1 or (tag == ember.U_INT and value < 0):
+            raise ValueError("no such input or step")
+        with ember.EmberClient(host, int(port), timeout=4.0) as c:
+            path = self._resolve(c, self._PREAMP + (f"_{channel - 1}", "MicLine") + names)
+            c.set_parameter(path, value, tag)
+        self.log(f"Lawo {host}: input {channel} {what} = {value}")
+        return self.preamp(host, port)
 
     # ------------------------------------------------------------- UI data
 

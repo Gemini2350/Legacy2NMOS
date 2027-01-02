@@ -66,6 +66,8 @@ route added in one place and not the others fails there.
 | `POST /api/lawo/sender` | `{host, port, name, source, first, channels, multicast, rtp_port}`: make a sender on a Lawo device and register it as an NMOS sender |
 | `POST /api/lawo/receiver` | `{host, port, name, output, first, channels}`: make a receiver on a Lawo device that plays on `channels` physical outputs of `output` from output `first`, and register it as an NMOS receiver. `DELETE /api/receiver/{id}` removes it on the device |
 | `POST /api/lawo/set` | Set an Ember+ parameter |
+| `GET /api/lawo/preamp` | `?host=&port=`: the preamp settings of the device's inputs as it has them now: `{inputs: [{channel, line, mic_gain, line_gain, pad, phantom, overload, lowcut, effective}], mic_gain: [min, max], line_gain: [min, max], lowcut_options}` (gains in dB) |
+| `POST /api/lawo/preamp` | `{host, port, channel, what, value}` with `what` one of `mic_gain`, `line_gain`, `line`, `pad`, `phantom`, `lowcut`: set it, answer as the GET |
 | `DELETE /api/lawo/device/{host}/{port}` | Remove a Lawo device |
 | `GET /api/cymatic/snapshot` | Read a Cymatic / Archwave device (?host=) |
 | `POST /api/cymatic/device` | Add a Cymatic / Archwave device |

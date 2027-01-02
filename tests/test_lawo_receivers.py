@@ -229,3 +229,35 @@ def test_health_words():
     assert lawo_mod.receiver_health(6) == "connected"
     assert lawo_mod.receiver_health(4, "No RTP Packets received!") == "no_audio"
     assert lawo_mod.receiver_health(0) == "none"
+
+
+def test_the_delay_of_the_device_is_the_link_offset(engine):
+    engine.on_device = [dict(receiver(), delay=144)]
+    engine._scan_lawo()
+    rid = only(engine).nmos_id
+    assert engine.receivers.staged_view(rid)["transport_params"][0][
+        "ext_link_offset_delay"] == 3000                     # 144 samples at 48 kHz
+
+
+def test_a_staged_link_offset_is_written_to_the_device(engine, monkeypatch):
+    engine.on_device = [dict(receiver(), delay=144)]
+    engine._scan_lawo()
+    rid = only(engine).nmos_id
+    set_to = []
+    monkeypatch.setattr(engine.lawo, "set_delay", lambda *a: set_to.append(a) or (True, "ok"))
+    activate(engine, rid, transport_file={"data": SOURCE_SDP, "type": "application/sdp"},
+             transport_params=[{"ext_link_offset_delay": 5000}])
+    assert set_to == [("192.168.97.130", 9000, "strm0", "Receiver_01", 240, False)]
+    assert engine.calls[-1][4] == SOURCE_SDP                 # ... and then connected
+    activate(engine, rid, transport_file={"data": SOURCE_SDP, "type": "application/sdp"})
+    assert len(set_to) == 1                                  # unchanged: not written again
+
+
+def test_a_new_receiver_gets_three_milliseconds():
+    assert lawo_mod.DEFAULT_DELAY == 144 and lawo_mod.delay_us(144) == 3000
+    assert lawo_mod.delay_samples(3000) == 144
+
+
+def test_an_unknown_preamp_setting_is_refused(engine):
+    with pytest.raises(ValueError):
+        engine.lawo.set_preamp("192.168.97.130", 9000, 1, "volume", 3)

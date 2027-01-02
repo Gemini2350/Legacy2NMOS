@@ -273,6 +273,20 @@
 </div>
 
 <!-- Make a sender on a Lawo device -->
+<div class="modal-backdrop" id="modal-lawopreamp" hidden>
+  <div class="modal modal-wide">
+    <h2 id="lawopreamp-title">Preamp</h2>
+    <p class="hint">Gain, MIC/LINE, pad, low cut and +48 V of the inputs, read from the
+    device. An input has one gain for MIC and one for LINE; pad, low cut and +48 V
+    belong to MIC.</p>
+    <div id="lawopreamp-inputs"></div>
+    <div class="error" id="lawopreamp-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="modal-lawoRx" hidden>
   <div class="modal">
     <h2>Create receiver &middot; <span id="lawoRx-dev"></span></h2>
