@@ -56,9 +56,9 @@ ROUTES = (
     ("GET", "/api/lawo/preamp", "read the preamp settings of a Lawo device's inputs"),
     ("POST", "/api/lawo/preamp", "set one preamp value of an input of a Lawo device"),
     ("DELETE", "/api/lawo/device/{host}/{port}", "remove a Lawo device"),
-    ("GET", "/api/cymatic/snapshot", "read a Cymatic / Archwave device (?host=)"),
     ("POST", "/api/cymatic/device", "add a Cymatic / Archwave device"),
     ("POST", "/api/cymatic/ttl", "set the multicast TTL on a Cymatic device"),
+    ("POST", "/api/cymatic/group", "how many output channels make one receiver"),
     ("DELETE", "/api/cymatic/device/{host}", "remove a Cymatic / Archwave device"),
 )
 
@@ -92,10 +92,6 @@ def get(h, engine, config, path):
         except Exception as e:
             return h.send_json({"error": str(e)}, 502)
         return h.send_json({"domains": domains, "candidates": candidates})
-    if path == "/api/cymatic/snapshot":
-        qs = parse_qs(urlparse(h.path).query)
-        host = qs.get("host", [""])[0]
-        return h.send_json(engine.cymatic.snapshot(host))
     if path == "/api/lawo/preamp":
         qs = parse_qs(urlparse(h.path).query)
         try:
@@ -332,6 +328,10 @@ def post(h, engine, config, path):
             except Exception as e:
                 return h.send_json({"error": str(e)}, 502)
             return h.send_json({"ok": True, "changed": changed})
+        if path == "/api/cymatic/group":
+            body = json.loads(h.read_body() or b"{}")
+            engine.cymatic.set_group(body.get("host") or "", body.get("channels") or 0)
+            return h.send_json({"ok": True})
     except ValueError as e:
         return h.send_json({"error": str(e)}, 400)
     return h.send_json({"error": "not found"}, 404)

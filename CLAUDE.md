@@ -21,6 +21,8 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
   IS-13, Transportdateien)
 - `legacy2nmos/ui_state.py` — baut `/api/state` (liest nur aus der Engine; UI-Felder
   gehören hierher, nicht in die Engine)
+- `legacy2nmos/lawo.py` / `ember.py` (Lawo über Ember+), `legacy2nmos/cymatic.py`
+  (Cymatic / Archwave über HTTP) — Sender und Receiver dieser Geräte als NMOS-Ressourcen
 - `legacy2nmos/discovery.py` — Registry via Unicast-DNS-SD (Default an)
 - `legacy2nmos/dante_devices.py` — Geräte-Scan: mDNS (zeroconf) + eigene ARC-Abfragen
   (`dante.query_device`); netaudio wird NICHT mehr verwendet
@@ -229,6 +231,36 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Ein im GUI entferntes Gerät kommt bei seiner nächsten Verbindung wieder.
 - Noch nicht gebaut: BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
   (`channels/_N/input`, `outputs/line0/_N/input`), Ausgangs-Gain (nur lesbar gemeldet).
+
+## Cymatic / Archwave über HTTP (Stand 2027-01-02)
+
+- `legacy2nmos/cymatic.py` (`CymaticManager`), Protokoll nach Archwaves „AES67
+  Configuration Protocol" (HTTP + JSON, Port 80). Gegen einen Cymatic uT24 (Firmware
+  4078, 192.168.97.126) geprüft: lesen, Ausgänge schalten und lösen, Delay setzen,
+  Gerät danach wieder im Ausgangszustand.
+- Sender: jede eingeschaltete Source mit dem SDP, das das Gerät schreibt (`/status`).
+  Origin `cymatic`, eigenes NMOS-Device je Gerät (`_build_cymatic_device`, ID aus
+  Node-ID + Host), Name und Asset-Tags vom Gerät, MAC als Instance-ID.
+- Receiver: ein „output" des Geräts ist EIN Kanal, der einen Kanal eines Streams nimmt
+  (`manualSDP` + `manualSDPChannel`, ab 1). Mehrere Kanäle in Folge sind ein
+  NMOS-Receiver: Standard 2 (Stereo-Paar, `cymatic.RX_GROUP`), je Gerät einstellbar
+  (`rx_group` im Geräte-Eintrag, Route `POST /api/cymatic/group`, Auswahl im Tab).
+  ID = uuid5(Device-ID, `receiver/<erster Kanal>`). `ReceiverMap.cymatic` =
+  `{host, first, delay}`, nicht in der Config; `ReceiverMap.foreign` = Lawo oder Cymatic
+  (kein Dante). Der Name einer Gruppe liegt im Gateway (`rx_labels`), das Gerät kennt
+  keinen. Löschen geht nicht (Hardware-Kanäle).
+- IS-05: Aktivierung schreibt SDP und Kanal in jeden Ausgang der Gruppe (`connect`,
+  ganzes `/outputs`-Objekt zurückschreiben), Lösen leert sie. Eine am Gerät gemachte
+  Verbindung erscheint als aktiv (`ReceiverManager._device_state`, gemeinsam mit Lawo).
+  Status je Ausgang: 5 = empfängt, 4 = wartet (rot), 0 = nichts.
+- Link-Offset: `playoutDelay.delayInSamples` gilt fürs GANZE Gerät; IS-05
+  `ext_link_offset_delay` setzt ihn (ohne Neustart übernommen), Grenzen vom Gerät.
+- Lawo- und Cymatic-Geräte werden in einer eigenen Schleife gelesen
+  (`Engine._other_devices_loop`), unabhängig davon, ob Dante an ist.
+- OFFEN: Status 5 („Receiving") wurde am Testgerät nie gesehen — auch mit laufenden
+  Streams blieb es bei 4. Ob das Gerät so wirklich empfängt, ist nicht gehört. Mit
+  keinem Controller und keiner echten Registry geprüft (`tests/test_cymatic.py`).
+  Nicht gebaut: PTP-Status nach BCP-008, IS-08, Sender anlegen/ändern.
 
 ## Steuer-Port (ARC)
 

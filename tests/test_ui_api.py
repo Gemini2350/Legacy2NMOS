@@ -32,7 +32,7 @@ ANSWERS = {
     "restart": None, "start": None, "stop": None, "refresh_devices": None,
     "lawo.browse": [{"path": "1"}], "lawo.preamp": {"inputs": []},
     "lawo.set_preamp": {"inputs": []}, "lawo.set_value": None, "lawo.remove_device": True,
-    "cymatic.snapshot": {"host": "c1"}, "cymatic.set_ttl": True,
+    "cymatic.set_group": None, "cymatic.set_ttl": True,
     "cymatic.remove_device": True,
 }
 
@@ -173,12 +173,12 @@ CASES = [
      {"ok": True}, ("lawo.set_value", ("l1", 9000, "1.2", 3, "int"), {})),
     ("DELETE", "/api/lawo/device/{host}/{port}", "/api/lawo/device/l1/9001", None,
      {"ok": True}, ("lawo.remove_device", ("l1", "9001"), {})),
-    ("GET", "/api/cymatic/snapshot", "/api/cymatic/snapshot?host=c1", None,
-     {"host": "c1"}, ("cymatic.snapshot", ("c1",), {})),
     ("POST", "/api/cymatic/device", "/api/cymatic/device", {"host": "c1", "label": "Amp"},
      {"ok": True, "message": "ok"}, ("cymatic.add_device", ("c1", "Amp"), {})),
     ("POST", "/api/cymatic/ttl", "/api/cymatic/ttl", {"host": "c1"},
      {"ok": True, "changed": True}, ("cymatic.set_ttl", ("c1",), {})),
+    ("POST", "/api/cymatic/group", "/api/cymatic/group", {"host": "c1", "channels": 4},
+     {"ok": True}, ("cymatic.set_group", ("c1", 4), {})),
     ("DELETE", "/api/cymatic/device/{host}", "/api/cymatic/device/amp%201", None,
      {"ok": True}, ("cymatic.remove_device", ("amp 1",), {})),
 ]

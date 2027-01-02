@@ -65,6 +65,7 @@ class ReceiverManager:
         self.unanswered = {}  # ip -> "refused" | "silent": announced, not controllable
         self.sender_devices = lambda: ()    # addresses of devices with senders (engine)
         self.lawo = None                    # LawoManager (engine): receivers on Lawo devices
+        self.cymatic = None                 # CymaticManager (engine)
         self.sender_for = lambda mcast, port: None   # NMOS sender on this address (engine)
         self.gave_up = set()  # announced devices that stopped answering in the last
                               # scan: no longer asked (see refresh_devices)
@@ -164,8 +165,8 @@ class ReceiverManager:
             rx = self.receivers.get(nmos_id)
             if not rx:
                 return None
-            if rx.lawo:
-                raise ValueError("the channels of a Lawo receiver are set on the device")
+            if rx.foreign:
+                raise ValueError("the channels of this receiver are set on the device")
             if rx.members:
                 raise ValueError("a virtual device has no channels of its own — "
                                  "set them on its receivers")
@@ -265,6 +266,13 @@ class ReceiverManager:
     def _link_offset_of(self, rx):
         """(latency, smallest, largest) in µs as the device last reported them,
         or None when it reports no latency (offline, no AES67)."""
+        if rx.cymatic:              # the device's playout delay, with its limits
+            d = rx.cymatic.get("delay") or {}
+            per = d.get("us_per_sample") or 0
+            if not d.get("samples") or not per:
+                return None
+            return (round(d["samples"] * per), round((d.get("min") or 0) * per),
+                    round((d.get("max") or 0) * per))
         if rx.lawo:                 # its delay, which the device counts in samples
             from .lawo import delay_us
             samples = rx.lawo.get("delay")
@@ -442,11 +450,12 @@ class ReceiverManager:
         if rx.members:
             return self._fan_out(rx, {"master_enable": False,
                                       "activation": {"mode": "activate_immediate"}})
-        if rx.lawo:
-            ok, msg = self._lawo_subscribe(rx, "")
+        if rx.foreign:
+            ok, msg = (self._lawo_subscribe(rx, "") if rx.lawo
+                       else self._cymatic_connect(rx, ""))
             with self.lock:
                 self.state[rx.nmos_id]["last_result"] = [
-                    {"step": "Lawo: source cleared" if ok else f"Lawo: {msg}",
+                    {"step": "source cleared" if ok else f"not cleared: {msg}",
                      "hex": "", "ack": ok}]
                 self.state[rx.nmos_id]["last_ack"] = ok
                 self.state[rx.nmos_id]["last_activation"] = time.time()
@@ -560,6 +569,8 @@ class ReceiverManager:
             return self._activate_virtual(rx, st)
         if rx.lawo:
             return self._activate_lawo(rx, st)
+        if rx.cymatic:
+            return self._activate_cymatic(rx, st)
         # Media parameters (channels, sample rate, ptime, payload type) come
         # from the SDP; the address, source and port come from the staged
         # transport_params, which the merge keeps in step with the SDP.
@@ -679,6 +690,50 @@ class ReceiverManager:
         if self.lawo is not None:                 # read the status once it has settled
             threading.Timer(3.0, self.lawo.on_change).start()
 
+    def _device_state(self, rid, sdp_text, health):
+        """Take over what the device of a Lawo or Cymatic receiver says it is
+        connected to (its SDP, "" = nothing) and whether packets arrive. A
+        connection made on the device itself shows as active. Call with the
+        lock held. -> did anything change"""
+        state = self.state[rid]
+        if time.time() - state["last_activation"] < 2:
+            return False                        # read while it was being connected
+        summary, changed = state["summary"], False
+        sdp_text = sdp_text.strip()
+        if sdp_text:
+            sdp = parse_aes67_sdp(sdp_text)
+            if (not summary["active"] or (summary.get("mcast"), summary.get("port"))
+                    != (sdp.multicast_ip, sdp.port)):
+                # connected on the device itself, or before we started
+                sender_id = self.sender_for(sdp.multicast_ip, sdp.port)
+                resource = dict(
+                    empty_staged(), sender_id=sender_id, master_enable=True,
+                    transport_file={"data": sdp_text, "type": "application/sdp"},
+                    transport_params=[{
+                        "multicast_ip": sdp.multicast_ip,
+                        "source_ip": sdp.source_ip or None,
+                        "destination_port": sdp.port, "rtp_enabled": True}])
+                state["active"] = resource
+                state["staged"] = copy.deepcopy(resource)
+                state["last_ack"] = True
+                state["summary"] = {
+                    "active": True, "sender_id": sender_id,
+                    "mcast": sdp.multicast_ip, "port": sdp.port,
+                    "channels": sdp.channels,
+                    "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
+                              f"({sdp.channels}ch)"}
+                changed = True
+        else:
+            health = "none"
+            if summary["active"]:
+                state["summary"] = {"active": False, "source": "", "sender_id": None}
+                state["active"] = _snapshot(state["active"], master_enable=False)
+                changed = True
+        if health != state["stream_health"]:
+            state["stream_health"] = health
+            changed = True
+        return changed
+
     def sync_lawo(self, host, port, device_id, found):
         """Bring the receivers of one Lawo device in line with the Rx streams
         read from it (`found`, LawoManager.read). The device is where they
@@ -715,42 +770,8 @@ class ReceiverManager:
                     rx.lawo.update(outputs=outputs, delay=r.get("delay") or 0,
                                    syntonized=bool(r.get("syntonized")))
                     changed.add(rid)
-                state = self.state[rid]
-                if time.time() - state["last_activation"] < 2:
-                    continue                    # read while it was being connected
-                summary = state["summary"]
-                sdp_text = (r.get("sdp") or "").strip()
-                health = "none"
-                if sdp_text:
-                    sdp = parse_aes67_sdp(sdp_text)
-                    if (not summary["active"] or (summary.get("mcast"), summary.get("port"))
-                            != (sdp.multicast_ip, sdp.port)):
-                        # connected on the device itself, or before we started
-                        sender_id = self.sender_for(sdp.multicast_ip, sdp.port)
-                        resource = dict(
-                            empty_staged(), sender_id=sender_id, master_enable=True,
-                            transport_file={"data": sdp_text, "type": "application/sdp"},
-                            transport_params=[{
-                                "multicast_ip": sdp.multicast_ip,
-                                "source_ip": sdp.source_ip or None,
-                                "destination_port": sdp.port, "rtp_enabled": True}])
-                        state["active"] = resource
-                        state["staged"] = copy.deepcopy(resource)
-                        state["last_ack"] = True
-                        state["summary"] = {
-                            "active": True, "sender_id": sender_id,
-                            "mcast": sdp.multicast_ip, "port": sdp.port,
-                            "channels": sdp.channels,
-                            "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
-                                      f"({sdp.channels}ch)"}
-                        changed.add(rid)
-                    health = receiver_health(r.get("status"), r.get("error"))
-                elif summary["active"]:
-                    state["summary"] = {"active": False, "source": "", "sender_id": None}
-                    state["active"] = _snapshot(state["active"], master_enable=False)
-                    changed.add(rid)
-                if health != state["stream_health"]:
-                    state["stream_health"] = health
+                health = receiver_health(r.get("status"), r.get("error"))
+                if self._device_state(rid, r.get("sdp") or "", health):
                     changed.add(rid)
             gone = [rid for rid, rx in self.receivers.items()
                     if rx.lawo and (rx.lawo["host"], rx.lawo["port"]) == (host, port)
@@ -768,6 +789,128 @@ class ReceiverManager:
         with self.lock:
             gone = [rid for rid, rx in self.receivers.items()
                     if rx.lawo and (rx.lawo["host"], rx.lawo["port"]) not in known]
+        for rid in gone:
+            self.remove(rid)
+        return gone
+
+    # ---- receivers on Cymatic / Archwave devices (output channels, HTTP)
+
+    def _cymatic_connect(self, rx, sdp_text, stream_channels=None):
+        at = rx.cymatic
+        if self.cymatic is None:
+            return False, "no Cymatic connection"
+        ok, msg = self.cymatic.connect(at["host"], at["first"], rx.channels, sdp_text,
+                                       stream_channels)
+        self.log(f"Cymatic {at['host']}: {rx.label} "
+                 + ("-> no source" if not sdp_text else "-> new source")
+                 + ("" if ok else f" NOT taken — {msg}"))
+        return ok, msg
+
+    def _activate_cymatic(self, rx, st):
+        """Every output channel of the receiver takes the stream's SDP and
+        its own channel of it; the playout delay is the device's."""
+        from .lawo import minimal_sdp
+        sdp_text = (st.get("transport_file") or {}).get("data") or ""
+        leg = (st.get("transport_params") or [{}])[0] or {}
+        if not sdp_text:
+            if not leg.get("multicast_ip"):
+                raise ValueError("a Cymatic receiver needs a transport file (SDP) or a "
+                                 "multicast address to connect to")
+            sdp_text = minimal_sdp(leg["multicast_ip"], leg.get("destination_port") or 5004,
+                                   leg.get("source_ip") or "", rx.channels)
+        sdp = parse_aes67_sdp(sdp_text)
+        self.log(f"IS-05 activate {rx.label}: {sdp.source_ip} -> "
+                 f"{sdp.multicast_ip}:{sdp.port} ({sdp.channels}ch)")
+        steps, at = [], rx.cymatic
+        asked = leg.get(LINK_OFFSET)
+        per = (at.get("delay") or {}).get("us_per_sample") or 0
+        if isinstance(asked, int) and not isinstance(asked, bool) and per:
+            samples = max(1, round(asked / per))
+            if samples != at["delay"].get("samples"):
+                done, why = self.cymatic.set_delay(at["host"], samples)
+                if done:                        # it is the whole device's delay
+                    for other in self.receivers.values():
+                        if other.cymatic and other.cymatic["host"] == at["host"]:
+                            other.cymatic["delay"]["samples"] = samples
+                self.log(f"Cymatic {at['host']}: playout delay {samples} samples"
+                         + ("" if done else f" NOT taken — {why}"))
+                steps.append({"step": f"Cymatic: playout delay {samples} samples"
+                              if done else f"Cymatic: playout delay — {why}",
+                              "hex": "", "ack": done, "changed": done})
+        ok, msg = self._cymatic_connect(rx, sdp_text, sdp.channels)
+        with self.lock:
+            state = self.state[rx.nmos_id]
+            state["last_result"] = steps + [
+                {"step": "Cymatic: connected" if ok else f"Cymatic: {msg}",
+                 "hex": "", "ack": ok}]
+            state["last_ack"] = ok and all(s["ack"] for s in steps)
+            state["last_activation"] = time.time()
+            state["active"] = _snapshot(st, master_enable=True)
+            state["stream_health"] = "none"       # the next read of the device says
+            state["summary"] = {
+                "active": True, "sender_id": st.get("sender_id"),
+                "mcast": sdp.multicast_ip, "port": sdp.port, "channels": sdp.channels,
+                "source": f"{sdp.source_ip} -> {sdp.multicast_ip}:{sdp.port} "
+                          f"({sdp.channels}ch)"}
+            st["activation"] = {"mode": None, "requested_time": None,
+                                "activation_time": _now_ts()}
+        self._notify_status(rx.nmos_id)
+        if self.cymatic is not None:
+            threading.Timer(3.0, self.cymatic.on_change).start()
+
+    def sync_cymatic(self, host, device_id, found, labels=None, group=0):
+        """Bring the receivers of one Cymatic device in line with its output
+        channels (`found`, CymaticManager.read): `group` channels in a row
+        (RX_GROUP if not given) are one receiver, its id from the first of
+        them. Returns (ids that are new, gone, changed)."""
+        from .cymatic import RX_GROUP, CymaticManager
+        RX_GROUP = max(1, int(group or RX_GROUP))
+        outputs, labels = found["outputs"], labels or {}
+        new, changed, seen = [], set(), set()
+        with self.lock:
+            for first in range(0, len(outputs), RX_GROUP):
+                group = outputs[first:first + RX_GROUP]
+                rid = str(uuid.uuid5(uuid.UUID(device_id), f"receiver/{first}"))
+                seen.add(rid)
+                last = first + len(group)
+                label = labels.get(str(first)) or (
+                    f"{found.get('name') or host} RX {first + 1}"
+                    + (f"-{last}" if len(group) > 1 else ""))
+                rx = self.receivers.get(rid)
+                if rx is None:
+                    rx = ReceiverMap(label=label, dante_device_ip="", dante_base_channel=0,
+                                     channels=len(group), nmos_id=rid,
+                                     cymatic={"host": host, "first": first,
+                                              "delay": dict(found["delay"])})
+                    self.receivers[rid] = rx
+                    self.state[rid] = _fresh_state()
+                    new.append(rid)
+                elif (rx.label, rx.channels, rx.cymatic["delay"]) != (
+                        label, len(group), found["delay"]):
+                    rx.label, rx.channels = label, len(group)
+                    rx.cymatic["delay"] = dict(found["delay"])
+                    changed.add(rid)
+                fed = [o for o in group if o["sdp"]]
+                healths = {CymaticManager.health(o["status"]) for o in fed}
+                health = ("no_audio" if "no_audio" in healths
+                          else "connected" if "connected" in healths else "none")
+                if self._device_state(rid, fed[0]["sdp"] if fed else "", health):
+                    changed.add(rid)
+            gone = [rid for rid, rx in self.receivers.items()
+                    if rx.cymatic and rx.cymatic["host"] == host and rid not in seen]
+        for rid in gone:
+            self.remove(rid)
+        changed -= set(new)
+        for rid in changed:
+            self._notify_status(rid)
+        return new, gone, sorted(changed)
+
+    def drop_cymatic(self, known):
+        """Remove the receivers of Cymatic devices that are no longer
+        configured (`known`: the hosts that are). Returns their ids."""
+        with self.lock:
+            gone = [rid for rid, rx in self.receivers.items()
+                    if rx.cymatic and rx.cymatic["host"] not in known]
         for rid in gone:
             self.remove(rid)
         return gone
@@ -1054,8 +1197,8 @@ class ReceiverManager:
             changed = []
             for rid, rx in self.receivers.items():
                 state = self.state[rid]
-                if not state["summary"]["active"] or rx.members or rx.lawo:
-                    continue                    # a Lawo receiver: see sync_lawo
+                if not state["summary"]["active"] or rx.members or rx.foreign:
+                    continue                    # see sync_lawo / sync_cymatic
                 dev = by_ip.get(rx.dante_device_ip)
                 fed = self._fed_channels(rx, state)
                 if dev is None:
@@ -1171,6 +1314,7 @@ class ReceiverManager:
                     "stream_channels": [] if rx.members else rx.sources(),
                     "members": list(rx.members),
                     "lawo": dict(rx.lawo),
+                    "cymatic": dict(rx.cymatic),
                     "active": s["summary"]["active"],
                     "source": s["summary"]["source"],
                     "sender_id": s["summary"].get("sender_id"),

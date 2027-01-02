@@ -153,6 +153,9 @@ class Engine:
         self.receivers.sender_for = self._sender_at
         from .cymatic import CymaticManager
         self.cymatic = CymaticManager(config, self._log)
+        self.cymatic.on_change = lambda: threading.Thread(
+            target=self._scan_cymatic, daemon=True).start()
+        self.receivers.cymatic = self.cymatic
         self.receivers.add_status_listener(self._on_receiver_status)
         self._receivers_synced = False
         self.on_receivers_changed = None  # set by the IS-12 server
@@ -228,6 +231,8 @@ class Engine:
             self.status.start()
             # Cross-subnet discovery (devices announcing on UDP 8000) is always on.
             self._spawn(self._announce_listen_loop, "danteannounce")
+        if self.config["lawo_enabled"] or self.config["cymatic_enabled"]:
+            self._spawn(self._other_devices_loop, "otherscan")
         if self.config["lawo_enabled"] and self.lawo_home.port:
             self.lawo_home.start()      # Lawo devices whose HOME address is ours
         self._log("Engine started")
@@ -522,6 +527,99 @@ class Engine:
         self.lawo.add_device(ip, 9000)
         return True
 
+    # -- Cymatic / Archwave devices over HTTP --------------------------------
+    # Senders and output channels are read from the device (CymaticManager.read).
+
+    def _cymatic_device_id(self, entry):
+        """NMOS device id of a Cymatic device: from the node id and its host."""
+        return str(uuid.uuid5(uuid.UUID(self.config["node_id"]),
+                              f"cymatic:{entry['host']}"))
+
+    def _scan_cymatic(self):
+        """Read every Cymatic device and bring its NMOS senders and receivers
+        in line."""
+        import requests as rq
+        for entry in self.cymatic.devices():
+            host = entry["host"]
+            try:
+                found = self.cymatic.read(host)
+            except (rq.RequestException, ValueError, KeyError) as e:
+                was = self.cymatic.state.get(host) or {}
+                if was.get("online", True):
+                    self._log(f"Cymatic {host} does not answer: {e}")
+                self.cymatic.state[host] = dict(was, online=False, error=str(e))
+                continue
+            if not (self.cymatic.state.get(host) or {}).get("online"):
+                self._log(f"Cymatic {host}: {found['name']} ({found['model']}), "
+                          f"{len(found['senders'])} sender(s), "
+                          f"{len(found['outputs'])} output channel(s)")
+            self.cymatic.state[host] = dict(found, online=True, error="")
+            about = {k: found[k] for k in ("name", "ip", "mac", "manufacturer", "model",
+                                           "version")}
+            with self.lock:
+                if entry.get("about") != about or entry.get("ip") != found["ip"]:
+                    entry["about"], entry["ip"] = about, found["ip"]
+                    self.config.save()
+            seen = set()
+            for snd in found["senders"]:
+                if not snd["enabled"] or not snd["sdp"]:
+                    continue
+                h = self._ingest(snd["sdp"], origin="cymatic")
+                with self.lock:
+                    stream = self.streams.get(h)
+                    if stream is not None:
+                        stream["cymatic"] = {"host": host, "index": snd["index"]}
+                        seen.add(h)
+            with self.lock:
+                gone = [h for h, x in self.streams.items() if x["origin"] == "cymatic"
+                        and h not in seen and (x.get("cymatic") or {}).get("host") == host]
+            for h in gone:
+                self.remove_stream(h)          # switched off or renamed on the device
+            self._lawo_receivers_changed(*self.receivers.sync_cymatic(
+                host, self._cymatic_device_id(entry), found, entry.get("rx_labels"),
+                entry.get("rx_group") or 0))
+        known = {d["host"] for d in self.cymatic.devices()}
+        with self.lock:
+            gone = [h for h, x in self.streams.items() if x["origin"] == "cymatic"
+                    and (x.get("cymatic") or {}).get("host") not in known]
+        for h in gone:
+            self.remove_stream(h)              # its device was removed
+        self._lawo_receivers_changed((), self.receivers.drop_cymatic(known), ())
+        self._sync_devices()
+
+    def _build_cymatic_device(self, did, entry, senders=(), receivers=()):
+        """The NMOS device of a Cymatic device, named as the device names
+        itself, with what it says about itself as asset tags."""
+        about = entry.get("about") or {}
+        kind = " ".join(x for x in (about.get("manufacturer"), about.get("model")) if x)
+        resource = {
+            "id": did,
+            "version": now_ts(),
+            "label": (entry.get("label") if entry.get("label") != entry["host"] else "")
+                     or about.get("name") or entry["host"],
+            "description": f"Cymatic / Archwave device {entry['host']}"
+                           + (f" — {kind}" if kind else ""),
+            "tags": self._asset_tags(about.get("manufacturer") or "Archwave",
+                                     about.get("model") or "AES67 device",
+                                     about.get("mac") or entry["host"], "AES67 device"),
+            "type": "urn:x-nmos:device:generic",
+            "node_id": self.config["node_id"],
+            "senders": sorted(senders),
+            "receivers": sorted(receivers),
+            "controls": [{
+                "href": f"http://{self._ip()}:{self.config['http_port']}/x-nmos/connection/v1.1/",
+                "type": "urn:x-nmos:control:sr-ctrl/v1.1",
+            }, {
+                "href": f"ws://{self._ip()}:{self.config['ncp_port']}/x-nmos/ncp/v1.0/{did}",
+                "type": "urn:x-nmos:control:ncp/v1.0",
+            }],
+        }
+        return self._annotate("device:" + did, resource)
+
+    def _cymatic_entry(self, rx):
+        return next((d for d in self.cymatic.devices()
+                     if d["host"] == rx.cymatic.get("host")), None)
+
     def _sender_at(self, mcast, port):
         """The NMOS sender that sends to this address, or None."""
         with self.lock:
@@ -555,6 +653,9 @@ class Engine:
         if rx.lawo:
             entry = self._lawo_entry(rx) or {}
             return entry.get("ip") or rx.lawo["host"]
+        if rx.cymatic:
+            entry = self._cymatic_entry(rx) or {}
+            return entry.get("ip") or rx.cymatic["host"].split(":")[0]
         return rx.dante_device_ip
 
     def create_lawo_receiver(self, host, port, name, output, first, channels, interface=""):
@@ -863,7 +964,8 @@ class Engine:
         """Take in a stream. Origins: "sap" (announcement), "manual" (pasted
         SDP), "dante" (flow read from the Dante device itself — authoritative)
         and "dante-tx" (flow the gateway just created, until the device or SAP
-        confirms it), "lawo" (sender read from a Lawo device over Ember+)."""
+        confirms it), "lawo" (sender read from a Lawo device over Ember+),
+        "cymatic" (sender read from a Cymatic / Archwave device)."""
         if "c=IN IP4 0.0.0.0" in sdp:
             from .lawo import primary_sdp
             sdp = primary_sdp(sdp)      # a second leg that is not in use
@@ -873,10 +975,10 @@ class Engine:
             if existing:
                 existing["last_seen"] = time.time()
                 existing["stale"] = False
-                moved = origin in ("dante", "lawo") and existing["origin"] != origin
+                moved = origin in ("dante", "lawo", "cymatic") and existing["origin"] != origin
                 if moved:
                     existing["origin"] = origin
-                    existing.pop("device_id", None) if origin == "lawo" else None
+                    existing.pop("device_id", None) if origin in ("lawo", "cymatic") else None
         if existing:
             if moved and existing.get("external"):
                 self._take_over(existing)             # no longer SAP-only knowledge
@@ -886,7 +988,7 @@ class Engine:
 
         parsed = parse_sdp(sdp)
         flow_key = (parsed.get("ip"), parsed.get("port"))
-        if origin in ("dante", "lawo"):
+        if origin in ("dante", "lawo", "cymatic"):
             # The device says the flow exists — that outranks an earlier delete.
             self.suppressed.discard(flow_key)
         elif flow_key in self.suppressed:
@@ -899,13 +1001,13 @@ class Engine:
         # origin. Update the existing stream in place so the NMOS sender keeps
         # its id (and its connections).
         old = None
-        if origin in ("sap", "dante", "lawo") and flow_key[0]:
+        if origin in ("sap", "dante", "lawo", "cymatic") and flow_key[0]:
             with self.lock:
                 old = next((s for s in self.streams.values()
-                            if s["origin"] in ("sap", "dante-tx", "dante", "lawo")
+                            if s["origin"] in ("sap", "dante-tx", "dante", "lawo", "cymatic")
                             and (s["mcast"], s["port"]) == flow_key
                             and s["src_ip"] == parsed.get("src_ip", "")), None)
-                if old and origin == "sap" and old["origin"] in ("dante", "lawo"):
+                if old and origin == "sap" and old["origin"] in ("dante", "lawo", "cymatic"):
                     # Read from the device already; SAP only confirms it is alive.
                     old["last_seen"] = time.time()
                     old["stale"] = False
@@ -1179,6 +1281,8 @@ class Engine:
                                   "virtual-device/" + rx.nmos_id))
         if rx.lawo:
             return self._lawo_device_id(rx.lawo)
+        if rx.cymatic:
+            return self._cymatic_device_id(rx.cymatic)
         return self._dante_device_id(rx.dante_device_ip)
 
     def _virtual_device(self, did):
@@ -1272,6 +1376,8 @@ class Engine:
         elif stream.get("origin") == "lawo" and self.lawo.device_for_ip(ip):
             # only what the gateway made over Ember+; SAP plays no part for Lawo
             stream["device_id"] = self._lawo_device_id(self.lawo.device_for_ip(ip))
+        elif stream.get("origin") == "cymatic" and self.cymatic.device_for_ip(ip):
+            stream["device_id"] = self._cymatic_device_id(self.cymatic.device_for_ip(ip))
         else:
             stream["device_id"] = own
         return stream["device_id"]
@@ -1310,7 +1416,7 @@ class Engine:
         with self.lock:
             present = {d.ip for d in self.receivers.devices if d.reachable}
             wanted = {rx.dante_device_ip for rx in self.receivers.receivers.values()
-                      if not rx.members and not rx.lawo}   # only Dante devices
+                      if not rx.members and not rx.foreign}   # only Dante devices
             wanted |= {s["src_ip"] for s in self.streams.values()
                        if s["origin"] in ("dante", "dante-tx") and s.get("src_ip")}
             # A device that went offline stays known under the name it had,
@@ -1602,6 +1708,9 @@ class Engine:
         lawo = self.lawo.device_for_ip(ip)
         if lawo and did == self._lawo_device_id(lawo):
             return self._build_lawo_device(did, lawo, senders, receivers)
+        cymatic = self.cymatic.device_for_ip(ip)
+        if cymatic and did == self._cymatic_device_id(cymatic):
+            return self._build_cymatic_device(did, cymatic, senders, receivers)
         host = self._ip()
         dev = next((d for d in self.receivers.devices if d.ip == ip), None)
         known = self._devices.get(did)
@@ -2350,6 +2459,20 @@ class Engine:
             except (OSError, ember.EmberError) as e:
                 self._log(f"Lawo {at['host']}: receiver not renamed on the device — {e}")
                 return False
+        if was is not None and was.cymatic:
+            # the device has no name for a group of channels: kept here
+            entry = self._cymatic_entry(was)
+            if entry is None:
+                return False
+            with self.lock:
+                names = entry.setdefault("rx_labels", {})
+                if (label or "").strip():
+                    names[str(was.cymatic["first"])] = label.strip()
+                else:
+                    names.pop(str(was.cymatic["first"]), None)
+                self.config.save()
+            self._scan_cymatic()
+            return True
         rx = self.receivers.rename(nmos_id, label)
         if not rx:
             return False
@@ -2384,6 +2507,8 @@ class Engine:
 
     def remove_receiver(self, nmos_id):
         was = self.receivers.get(nmos_id)
+        if was is not None and was.cymatic:
+            return False                        # the device's channels: nothing to remove
         if was is not None and was.lawo:        # it lives on the device: remove it there
             at = was.lawo
             ok, msg = self.lawo.delete_receiver(at["host"], at["port"], at["interface"],
@@ -2862,7 +2987,7 @@ class Engine:
 
         A virtual device needs what all its members need. The packet time is
         left out: which ones a device takes is not verified."""
-        if rx.lawo:
+        if rx.foreign:
             # an Rx stream takes what its SDP says (an 8-channel stream was
             # taken on two outputs); the device runs at 48 kHz
             return {"media_types": ["audio/L24", "audio/L16"],
@@ -2928,6 +3053,9 @@ class Engine:
                             + (" -> " + ", ".join(rx.lawo["outputs"])
                                if rx.lawo.get("outputs") else "")
                             if rx.lawo else
+                            f"{rx.cymatic['host']} output channels "
+                            f"{rx.cymatic['first'] + 1}-{rx.cymatic['first'] + rx.channels}"
+                            if rx.cymatic else
                             f"{rx.channels}ch -> {rx.dante_device_ip} "
                             f"ch{rx.dante_base_channel}"),
             "tags": self._group_hint(rx),
@@ -2947,8 +3075,6 @@ class Engine:
         while self.running:
             self.receivers.refresh_devices()
             try:
-                if self.config["lawo_enabled"]:
-                    self._scan_lawo()
                 self._update_presence()
                 self._sync_dante_flows()
                 self._sync_devices()        # device names may have changed
@@ -2985,6 +3111,25 @@ class Engine:
                     break
                 else:
                     time.sleep(0.25)       # asked for, not due yet
+
+    def _other_devices_loop(self):
+        """Read the Lawo and the Cymatic devices again and again — on their
+        own, whether or not Dante is on."""
+        idle = max(10, int(self.config["device_scan_interval"]))
+        while self.running:
+            try:
+                if self.config["lawo_enabled"]:
+                    self._scan_lawo()
+                if self.config["cymatic_enabled"]:
+                    self._scan_cymatic()
+            except Exception as e:  # noqa: BLE001 - never kill the scan loop
+                self._log(f"Reading the Lawo / Cymatic devices failed: {e}")
+            with self.receivers.lock:
+                busy = any(self.receivers.state[rid]["summary"]["active"]
+                           for rid, rx in self.receivers.receivers.items() if rx.foreign)
+            deadline = time.time() + (min(idle, 10) if busy else idle)
+            while self.running and time.time() < deadline:
+                time.sleep(0.5)
 
     def _announce_listen_loop(self):
         """Cross-subnet discovery: listen where Dante devices expect a Domain

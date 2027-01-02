@@ -32,6 +32,15 @@ class ReceiverMap:
     # interface, stream, outputs}. It has no Dante device (dante_device_ip is
     # "") and is not kept in the config — the device is where it lives.
     lawo: dict = field(default_factory=dict)
+    # A receiver on a Cymatic / Archwave device: {host, first, delay}. `first`
+    # is the index of its first output channel, `channels` how many it has.
+    # Fixed by the hardware, not kept in the config either.
+    cymatic: dict = field(default_factory=dict)
+
+    @property
+    def foreign(self):
+        """Not on a Dante device: nothing Dante is asked of it or sent to it."""
+        return bool(self.lawo or self.cymatic)
 
     def sources(self):
         """Stream channel per Dante channel, one entry for each of them."""

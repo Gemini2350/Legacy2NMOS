@@ -899,3 +899,10 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 }
 .lawo-row .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lawo-row .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Cymatic tab: how many output channels make one receiver */
+.lawo-lane .lane-title label.note {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
+  font-weight: normal; text-transform: none; letter-spacing: 0;
+}
+.lawo-lane .lane-title label.note select { width: auto; padding: 1px 4px; font-size: 0.82rem; }
