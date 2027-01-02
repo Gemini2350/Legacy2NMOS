@@ -41,6 +41,8 @@ DEFAULTS = {
                                  # (cross-subnet discovery on UDP 8000 is always on
                                  # with it — devices that look for a Domain Manager)
     "lawo_enabled": True,        # show the Lawo (Ember+) tab
+    "lawo_home_port": 4222,      # where Lawo devices report themselves (their HOME
+                                 # address set to the gateway); 0 = do not listen
     "cymatic_enabled": True,     # show the Cymatic / Archwave tab
     "auto_rx": True,             # default 2-ch receiver per AES67 Dante device
     "auto_tx": True,             # default 2-ch TX flow per AES67 Dante device

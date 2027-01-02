@@ -63,11 +63,15 @@ route added in one place and not the others fails there.
 | `POST /api/devices/tx` | Create an AES67 TX flow on a device |
 | `GET /api/lawo/browse` | Browse a Lawo device's Ember+ tree |
 | `POST /api/lawo/device` | Add a Lawo device |
+| `POST /api/lawo/sender` | `{host, port, name, source, first, channels, multicast, rtp_port}`: make a sender on a Lawo device and register it as an NMOS sender |
+| `POST /api/lawo/receiver` | `{host, port, name, output, first, channels}`: make a receiver on a Lawo device that plays on `channels` physical outputs of `output` from output `first`, and register it as an NMOS receiver. `DELETE /api/receiver/{id}` removes it on the device |
 | `POST /api/lawo/set` | Set an Ember+ parameter |
+| `GET /api/lawo/preamp` | `?host=&port=`: the preamp settings of the device's inputs as it has them now: `{inputs: [{channel, line, mic_gain, line_gain, pad, phantom, overload, lowcut, effective}], mic_gain: [min, max], line_gain: [min, max], lowcut_options}` (gains in dB) |
+| `POST /api/lawo/preamp` | `{host, port, channel, what, value}` with `what` one of `mic_gain`, `line_gain`, `line`, `pad`, `phantom`, `lowcut`: set it, answer as the GET |
 | `DELETE /api/lawo/device/{host}/{port}` | Remove a Lawo device |
-| `GET /api/cymatic/snapshot` | Read a Cymatic / Archwave device (?host=) |
 | `POST /api/cymatic/device` | Add a Cymatic / Archwave device |
 | `POST /api/cymatic/ttl` | Set the multicast TTL on a Cymatic device |
+| `POST /api/cymatic/group` | How many output channels make one receiver |
 | `DELETE /api/cymatic/device/{host}` | Remove a Cymatic / Archwave device |
 
 ### Settings (`POST /api/config`)
@@ -96,7 +100,7 @@ Top level:
 | `sap_packets` | SAP packets received |
 | `streams` | The streams (NMOS senders); each without its SDP, with `signal` and `tx_channels` (the TX channels of its Dante device it carries, `null` when they cannot be chosen) |
 | `dante` | The Dante tab, see below |
-| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs |
+| `lawo`, `cymatic` | `{"devices": [...]}` of the Lawo and Cymatic tabs. A Lawo device carries `online`, `error`, `identity`, `interfaces`, `sources` and `outputs` (name, channels), `senders` and `receivers` as read from the device. Its senders are also in `streams`, with `origin` `lawo` and `lawo` = `{host, port, interface, stream, sender}`. A receiver carries `interface`, `stream`, `label`, `channels`, `status` and `error` (the device's), `outputs` (the physical outputs it plays on, e.g. `line0/1`), and as an NMOS receiver `nmos_id`, `active`, `source`, `sender_name`, `sender_device`, `stream_health`, `last_ack`, `description`, `tags`, `device_tags`. Lawo receivers are not in `dante.receivers`. A Cymatic device carries `online`, `error`, `name`, `manufacturer`, `model`, `version`, `ptp`, `delay` (`samples`, `us_per_sample`, `min`, `max`), `rx_group` (output channels per receiver), `senders` (index, name, multicast, enabled, ttl, status), `outputs` (its output channels) and `receivers` (`nmos_id`, `label`, `first`, `channels`, `active`, `source`, `sender_name`, `sender_device`, `stream_health`, `last_ack`, `description`, `tags`, `device_tags`); its senders are also in `streams` with `origin` `cymatic` |
 | `log` | The log lines |
 
 `dante`:

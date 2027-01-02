@@ -16,6 +16,7 @@ def build(engine):
     """The whole state as /api/state hands it out."""
     with engine.lock:
         streams = sorted(engine.streams.values(), key=lambda s: (s["name"] or "").lower())
+        receivers_api = engine.receivers.as_api()
         return {
             "version": __version__,
             "sap_enabled": bool(engine.config["sap_enabled"]),
@@ -42,9 +43,14 @@ def build(engine):
                              s.get("device_id") or engine.config["device_id"]),
                      tx_channels=engine.sender_channels(s)) for s in streams
             ],
-            "dante": dante_view(engine, engine.receivers.as_api()),
-            "lawo": engine.lawo.as_api(),
-            "cymatic": engine.cymatic.as_api(),
+            "dante": dante_view(engine, dict(
+                receivers_api, receivers=[{k: v for k, v in r.items()
+                                           if k not in ("lawo", "cymatic")}
+                                          for r in receivers_api["receivers"]
+                                          if not r["lawo"] and not r["cymatic"]])),
+            "lawo": lawo_view(engine, [r for r in receivers_api["receivers"] if r["lawo"]]),
+            "cymatic": cymatic_view(engine, [r for r in receivers_api["receivers"]
+                                             if r["cymatic"]]),
             "log": list(engine.log),
         }
 
@@ -59,6 +65,51 @@ def notes(engine, key, device_id=None):
                  in short_tags(engine.device_tags(device_id)).items() if name not in tags}
     return {"description": own.get("description", ""), "tags": tags,
             "device_tags": inherited}
+
+
+def lawo_view(engine, receivers):
+    """The Lawo tab: the devices as read, each receiver with what the gateway
+    knows of it as an NMOS receiver (id, connection, status, notes)."""
+    view = engine.lawo.as_api()
+    for d in view["devices"]:
+        for r in d["receivers"]:
+            known = next((x for x in receivers
+                          if (x["lawo"]["host"], x["lawo"]["port"], x["lawo"]["interface"],
+                              x["lawo"]["stream"]) == (d["host"], int(d["port"]),
+                                                       r["interface"], r["stream"])), None)
+            if known is None:
+                continue
+            info = engine._sender_info(known.get("sender_id")) or {}
+            rx = engine.receivers.get(known["nmos_id"])
+            r.update(nmos_id=known["nmos_id"], active=known["active"],
+                     source=known["source"], sender_name=info.get("label", ""),
+                     sender_device=info.get("device", ""),
+                     stream_health=known["stream_health"], last_ack=known["last_ack"],
+                     **notes(engine, "receiver:" + known["nmos_id"],
+                             engine._receiver_device_id(rx) if rx else None))
+    return view
+
+
+def cymatic_view(engine, receivers):
+    """The Cymatic tab: the devices as read, and for each its NMOS receivers
+    (groups of output channels) with connection, status and notes."""
+    view = engine.cymatic.as_api()
+    for d in view["devices"]:
+        d["receivers"] = []
+        for known in receivers:
+            if known["cymatic"]["host"] != d["host"]:
+                continue
+            info = engine._sender_info(known.get("sender_id")) or {}
+            rx = engine.receivers.get(known["nmos_id"])
+            d["receivers"].append(dict(
+                nmos_id=known["nmos_id"], label=known["label"],
+                first=known["cymatic"]["first"] + 1, channels=known["channels"],
+                active=known["active"], source=known["source"],
+                sender_name=info.get("label", ""), sender_device=info.get("device", ""),
+                stream_health=known["stream_health"], last_ack=known["last_ack"],
+                **notes(engine, "receiver:" + known["nmos_id"],
+                        engine._receiver_device_id(rx) if rx else None)))
+    return view
 
 
 def dante_view(engine, dante_state):

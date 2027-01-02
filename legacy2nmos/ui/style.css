@@ -829,6 +829,8 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .preamp-address { display: flex; gap: 8px; }
 #preamp-inputs, #preamp-outputs { max-height: 36vh; overflow-y: auto; }
 #preamp-outputs:not(:empty) { border-top: 1px solid #e3dfd5; margin-top: 6px; }
+#lawopreamp-inputs { max-height: 60vh; overflow-y: auto; }
+.preamp-row.lawo { grid-template-columns: 62px minmax(0, 1fr) 64px auto auto auto auto; }
 .preamp-row.out { grid-template-columns: 62px minmax(0, 1fr) 58px auto; }
 .preamp-address input { flex: 1; min-width: 0; }
 .preamp-row { display: grid; grid-template-columns: 62px minmax(0, 1fr) 58px auto auto auto auto;
@@ -883,3 +885,24 @@ td.name .tags { display: flex; margin: 2px 0 0; }
 .dev-line.no-aes67 .dev-name, .dev-line.no-aes67 .c1, .dev-line.no-aes67 .c2,
 .dev-line.no-aes67 .c5.num, .dev-line.no-aes67 .c6.num { color: var(--text-dim); font-weight: 400; }
 .dev-line .c3 > span[title] { display: inline-flex; align-items: center; }
+
+/* Lawo tab: senders and receivers of a device, one line each */
+.lawo-lane { padding: 6px 14px 8px; border-top: 1px solid var(--line, #e3dfd5); }
+.lawo-lane .lane-title { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px; }
+.lawo-row {
+  display: grid;
+  grid-template-columns: 12px minmax(140px, 1.4fr) 170px 150px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 0.88rem;
+}
+.lawo-row .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lawo-row .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Cymatic tab: how many output channels make one receiver */
+.lawo-lane .lane-title label.note {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
+  font-weight: normal; text-transform: none; letter-spacing: 0;
+}
+.lawo-lane .lane-title label.note select { width: auto; padding: 1px 4px; font-size: 0.82rem; }

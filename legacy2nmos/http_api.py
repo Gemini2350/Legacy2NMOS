@@ -50,11 +50,15 @@ ROUTES = (
     ("POST", "/api/devices/tx", "create an AES67 TX flow on a device"),
     ("GET", "/api/lawo/browse", "browse a Lawo device's Ember+ tree"),
     ("POST", "/api/lawo/device", "add a Lawo device"),
+    ("POST", "/api/lawo/sender", "make a sender on a Lawo device and register it"),
+    ("POST", "/api/lawo/receiver", "make a receiver on a Lawo device and register it"),
     ("POST", "/api/lawo/set", "set an Ember+ parameter"),
+    ("GET", "/api/lawo/preamp", "read the preamp settings of a Lawo device's inputs"),
+    ("POST", "/api/lawo/preamp", "set one preamp value of an input of a Lawo device"),
     ("DELETE", "/api/lawo/device/{host}/{port}", "remove a Lawo device"),
-    ("GET", "/api/cymatic/snapshot", "read a Cymatic / Archwave device (?host=)"),
     ("POST", "/api/cymatic/device", "add a Cymatic / Archwave device"),
     ("POST", "/api/cymatic/ttl", "set the multicast TTL on a Cymatic device"),
+    ("POST", "/api/cymatic/group", "how many output channels make one receiver"),
     ("DELETE", "/api/cymatic/device/{host}", "remove a Cymatic / Archwave device"),
 )
 
@@ -88,10 +92,13 @@ def get(h, engine, config, path):
         except Exception as e:
             return h.send_json({"error": str(e)}, 502)
         return h.send_json({"domains": domains, "candidates": candidates})
-    if path == "/api/cymatic/snapshot":
+    if path == "/api/lawo/preamp":
         qs = parse_qs(urlparse(h.path).query)
-        host = qs.get("host", [""])[0]
-        return h.send_json(engine.cymatic.snapshot(host))
+        try:
+            return h.send_json(engine.lawo.preamp(qs.get("host", [""])[0],
+                                                  int(qs.get("port", ["9000"])[0])))
+        except Exception as e:  # noqa: BLE001 — the device does not answer
+            return h.send_json({"message": str(e)}, 502)
     if path == "/api/lawo/browse":
         qs = parse_qs(urlparse(h.path).query)
         host = qs.get("host", [""])[0]
@@ -276,6 +283,29 @@ def post(h, engine, config, path):
                 body.get("label") or "")
             return h.send_json({"ok": ok, "message": msg},
                                200 if ok else 400)
+        if path == "/api/lawo/sender":
+            body = json.loads(h.read_body() or b"{}")
+            ok, msg = engine.create_lawo_sender(
+                body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
+                body.get("source") or "", body.get("first") or 1, body.get("channels") or 2,
+                body.get("multicast") or "", body.get("rtp_port") or 5004)
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+        if path == "/api/lawo/receiver":
+            body = json.loads(h.read_body() or b"{}")
+            ok, msg = engine.create_lawo_receiver(
+                body.get("host") or "", body.get("port") or 9000, body.get("name") or "",
+                body.get("output") or "", body.get("first") or 1, body.get("channels") or 2)
+            return h.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+        if path == "/api/lawo/preamp":
+            body = json.loads(h.read_body() or b"{}")
+            try:
+                return h.send_json(engine.lawo.set_preamp(
+                    body.get("host") or "", body.get("port") or 9000,
+                    body.get("channel"), body.get("what"), body.get("value")))
+            except ValueError as e:
+                return h.send_json({"message": str(e)}, 400)
+            except Exception as e:  # noqa: BLE001 — the device does not answer
+                return h.send_json({"message": str(e)}, 502)
         if path == "/api/lawo/set":
             body = json.loads(h.read_body() or b"{}")
             try:
@@ -298,6 +328,10 @@ def post(h, engine, config, path):
             except Exception as e:
                 return h.send_json({"error": str(e)}, 502)
             return h.send_json({"ok": True, "changed": changed})
+        if path == "/api/cymatic/group":
+            body = json.loads(h.read_body() or b"{}")
+            engine.cymatic.set_group(body.get("host") or "", body.get("channels") or 0)
+            return h.send_json({"ok": True})
     except ValueError as e:
         return h.send_json({"error": str(e)}, 400)
     return h.send_json({"error": "not found"}, 404)

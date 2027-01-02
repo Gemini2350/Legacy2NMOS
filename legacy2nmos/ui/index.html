@@ -96,15 +96,15 @@
   <!-- Lawo (Ember+) -->
   <section id="pane-lawo" class="pane" hidden>
     <div class="pane-toolbar">
-      <span class="note">Lawo devices controlled over Ember+ (S101, TCP 9000)</span>
+      <span class="note">Lawo devices over Ember+ (TCP 9000). A device whose HOME address is set to this gateway is found by itself</span>
       <button id="btn-add-lawo">+ Add Lawo device</button>
     </div>
     <div id="lawo-list"></div>
     <div id="empty-lawo" class="empty" hidden>
       No Lawo devices yet.<br>
       <small>Add one with <b>+ Add Lawo device</b> (host and Ember+ port, default
-      9000). You can then browse its Ember+ tree to locate stream/routing
-      parameters.</small>
+      9000). Its senders then appear here and in NMOS; the Ember+ tree can be
+      browsed.</small>
     </div>
   </section>
 
@@ -117,8 +117,9 @@
     <div id="cymatic-list"></div>
     <div id="empty-cymatic" class="empty" hidden>
       No Cymatic/Archwave devices yet.<br>
-      <small>Add one with its address (host or host:port). Sources = its TX
-      streams (NMOS senders), Outputs = its RX channels (NMOS receivers).</small>
+      <small>Add one with its address (host or host:port). Its streams become
+      NMOS senders, its output channels NMOS receivers (stereo pairs, adjustable),
+      connected over NMOS.</small>
     </div>
   </section>
 </main>
@@ -272,12 +273,89 @@
   </div>
 </div>
 
+<!-- Make a sender on a Lawo device -->
+<div class="modal-backdrop" id="modal-lawopreamp" hidden>
+  <div class="modal modal-wide">
+    <h2 id="lawopreamp-title">Preamp</h2>
+    <p class="hint">Gain, MIC/LINE, pad, low cut and +48 V of the inputs, read from the
+    device. An input has one gain for MIC and one for LINE; pad, low cut and +48 V
+    belong to MIC.</p>
+    <div id="lawopreamp-inputs"></div>
+    <div class="error" id="lawopreamp-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-lawoRx" hidden>
+  <div class="modal">
+    <h2>Create receiver &middot; <span id="lawoRx-dev"></span></h2>
+    <p class="hint">Makes a receiver on the device and plays it on its physical outputs.
+    It is registered as an NMOS receiver; a controller connects it to a sender. Outputs
+    another receiver plays on are taken over.</p>
+    <label>Name
+      <input type="text" id="lawoRx-name" placeholder="e.g. Monitor 3-4">
+    </label>
+    <div class="grid2">
+      <label>Output
+        <select id="lawoRx-output"></select>
+      </label>
+      <label>First output
+        <input type="number" id="lawoRx-first" min="1" value="1">
+      </label>
+      <label>Channels
+        <input type="number" id="lawoRx-channels" min="1" max="64" value="2">
+      </label>
+    </div>
+    <div class="error" id="lawoRx-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-lawoRx-confirm">Create receiver</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-lawosender" hidden>
+  <div class="modal">
+    <h2>Create sender &middot; <span id="lawosender-dev"></span></h2>
+    <p class="hint">Makes a multicast sender on the device from its physical inputs. The
+    device writes the SDP; it is read back and registered as an NMOS sender.</p>
+    <label>Name
+      <input type="text" id="lawosender-name" placeholder="e.g. Stage Mics 1-2">
+    </label>
+    <div class="grid2">
+      <label>Source
+        <select id="lawosender-source"></select>
+      </label>
+      <label>First channel
+        <input type="number" id="lawosender-first" min="1" value="1">
+      </label>
+      <label>Channels
+        <input type="number" id="lawosender-channels" min="1" max="64" value="2">
+      </label>
+      <label>Multicast address
+        <input type="text" id="lawosender-mcast" placeholder="239.99.12.2">
+      </label>
+      <label>RTP port
+        <input type="number" id="lawosender-port" value="5004">
+      </label>
+    </div>
+    <div class="error" id="lawosender-error"></div>
+    <div class="modal-actions">
+      <button class="secondary" data-close>Cancel</button>
+      <button class="primary" id="btn-lawosender-confirm">Create sender</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Lawo device modal -->
 <div class="modal-backdrop" id="modal-lawo" hidden>
   <div class="modal">
     <h2>Add Lawo device (Ember+)</h2>
-    <p class="hint">Connects over Ember+ (S101 framing, TCP). Default port is 9000.
-    After adding, browse the device's tree to find the stream/routing parameters.</p>
+    <p class="hint">Connects over Ember+ (TCP, default port 9000). The senders of the
+    device are read from it, SDP included, and registered as NMOS senders. A device
+    is also found by itself when its HOME address is set to this gateway's address.</p>
     <label>Label <small>(optional)</small>
       <input type="text" id="lawo-label" placeholder="Power Core">
     </label>
@@ -409,7 +487,7 @@
     <label class="checkline">
       <input type="checkbox" id="cfg-lawo-enabled">
       <span class="opt">Lawo</span>
-      <span class="help" tabindex="0" title="Control Lawo devices over Ember+ (S101, TCP 9000); shows the Lawo tab.">?</span>
+      <span class="help" tabindex="0" title="Control Lawo devices over Ember+ (S101, TCP 9000); shows the Lawo tab. A Lawo device whose HOME address is this gateway reports itself here (TCP 4222) and is added.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-cymatic-enabled">

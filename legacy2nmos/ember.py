@@ -17,6 +17,7 @@ The Glow encoding follows the Ember+ / libember "GlowDTD": application tags on
 
 from __future__ import annotations
 
+import math
 import socket
 import struct
 
@@ -36,14 +37,17 @@ CMD_KEEPALIVE_RSP = 0x02
 DTD_GLOW = 0x01
 
 
-def _crc16_ccitt(data: bytes) -> int:
-    """CRC-16/CCITT-FALSE as used by S101 (poly 0x1021, init 0xFFFF)."""
+def _crc16(data: bytes) -> int:
+    """The S101 checksum: CRC-16 with the reflected CCITT polynomial (0x8408),
+    start 0xFFFF, inverted at the end (CRC-16/X-25). A device drops a frame
+    whose checksum is wrong without a word — checked against a Lawo device,
+    which answers the keepalive `fe 00 0e 01 01 94 e4 ff`."""
     crc = 0xFFFF
     for b in data:
-        crc ^= b << 8
+        crc ^= b
         for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
+            crc = (crc >> 1) ^ 0x8408 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFF
 
 
 def _escape(data: bytes) -> bytes:
@@ -58,7 +62,7 @@ def _escape(data: bytes) -> bytes:
 
 
 def s101_encode(payload: bytes, command: int = CMD_PAYLOAD,
-                glow_ver=(0x02, 0x1F)) -> bytes:
+                glow_ver=(0x1F, 0x02)) -> bytes:   # minor, major
     """Wrap a BER payload in a single S101/EmBER frame."""
     body = bytearray()
     body.append(S101_SLOT)
@@ -73,7 +77,7 @@ def s101_encode(payload: bytes, command: int = CMD_PAYLOAD,
         body.append(glow_ver[1])
         body += payload
     # CRC over the (unescaped) body
-    crc = _crc16_ccitt(body) ^ 0xFFFF
+    crc = _crc16(body)
     framed = _escape(bytes(body)) + _escape(struct.pack("<H", crc))
     return bytes([_BOF]) + framed + bytes([_EOF])
 
@@ -89,6 +93,7 @@ class S101Decoder:
         self._buf = bytearray()
         self._in_frame = False
         self._escape = False
+        self._parts = bytearray()      # a payload that comes in several packets
 
     def feed(self, data: bytes):
         frames = []
@@ -104,7 +109,17 @@ class S101Decoder:
                 frame = bytes(self._buf)
                 self._in_frame = False
                 out = self._parse_frame(frame)
-                if out is not None:
+                if out is not None and out[0] == CMD_PAYLOAD and len(frame) > 6:
+                    # flags: 0x80 first packet, 0x40 last; a long answer is
+                    # split over several packets and is one payload
+                    flags = frame[4]
+                    if flags & 0x80:
+                        self._parts.clear()
+                    self._parts += out[1]
+                    if flags & 0x40:
+                        frames.append((CMD_PAYLOAD, bytes(self._parts)))
+                        self._parts.clear()
+                elif out is not None:
                     frames.append(out)
                 continue
             if b == _CE:
@@ -121,7 +136,7 @@ class S101Decoder:
             return None
         body, crc_bytes = frame[:-2], frame[-2:]
         got = struct.unpack("<H", crc_bytes)[0]
-        if (_crc16_ccitt(body) ^ 0xFFFF) != got:
+        if _crc16(body) != got:
             return None
         # body: slot, msg, command, version, [flags, dtd, appbytes.., payload]
         command = body[2]
@@ -141,7 +156,7 @@ CONSTRUCTED = 0x20
 # Universal tags
 U_INT, U_OCTSTR, U_NULL, U_OID, U_REAL = 2, 4, 5, 6, 9
 U_BOOL, U_UTF8, U_RELOID = 1, 12, 13
-U_SEQ, U_SET = 16, 16  # both constructed containers here
+U_SEQ, U_SET = 16, 17
 
 
 def _enc_len(n: int) -> bytes:
@@ -226,19 +241,46 @@ def dec_value(number: int, value: bytes):
 
 
 def _dec_real(value: bytes) -> float:
+    """A REAL as Ember+ devices write it (libember): the exponent is the
+    IEEE one and the mantissa carries its leading 1 with the trailing zeros
+    dropped — 1.1b x 2^4 = 24.0 is `80 04 03`. That is not X.690, which would
+    read those bytes as 3 x 2^4 = 48. Checked against an A__mic8: its gain
+    offset reads 24, its analog system level."""
     if not value:
         return 0.0
     first = value[0]
+    if first == 0x40:
+        return float("inf")
+    if first == 0x41:
+        return float("-inf")
     if first & 0x80:  # binary encoding
         sign = -1 if first & 0x40 else 1
         exp_len = (first & 0x03) + 1
         exp = int.from_bytes(value[1:1 + exp_len], "big", signed=True)
         mant = int.from_bytes(value[1 + exp_len:], "big")
-        return sign * mant * (2.0 ** exp)
+        if not mant:
+            return 0.0
+        return sign * mant * (2.0 ** (exp - (mant.bit_length() - 1)))
     try:
         return float(value.decode("ascii"))
     except ValueError:
         return 0.0
+
+
+def _enc_real(value: float) -> bytes:
+    """The same encoding, for a value written to a device."""
+    value = float(value)
+    if value == 0.0:
+        return b""
+    mant, exp = math.frexp(abs(value))          # 0.5 <= mant < 1
+    whole = int(mant * (1 << 53))
+    while not whole & 1:
+        whole >>= 1
+    exp -= 1                                    # as 1.xxx x 2^exp
+    size = 1 if -128 <= exp <= 127 else 2
+    return (bytes([0x80 | (0x40 if value < 0 else 0) | (size - 1)])
+            + exp.to_bytes(size, "big", signed=True)
+            + whole.to_bytes((whole.bit_length() + 7) // 8, "big"))
 
 
 # --- Glow application tags (from GlowDTD) ---------------------------------
@@ -286,10 +328,17 @@ def cmd_getdirectory() -> bytes:
     return _enc_tlv(APPLICATION | CONSTRUCTED | G_COMMAND, inner)
 
 
+G_ROOT = 0      # [APPLICATION 0]: every Glow message is wrapped in it
+
+
+def _root(collection: bytes) -> bytes:
+    return _enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT, collection)
+
+
 def root_getdirectory() -> bytes:
     """Root collection carrying a single GetDirectory command."""
     element = _enc_tlv(CONTEXT | CONSTRUCTED | 0, cmd_getdirectory())
-    return _enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element)
+    return _root(_enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element))
 
 
 def qualified_getdirectory(path: str) -> bytes:
@@ -301,7 +350,7 @@ def qualified_getdirectory(path: str) -> bytes:
     qn_inner += enc_context(2, children)  # children [2]
     qn = _enc_tlv(APPLICATION | CONSTRUCTED | G_QUALIFIED_NODE, bytes(qn_inner))
     element = _enc_tlv(CONTEXT | CONSTRUCTED | 0, qn)
-    return _enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element)
+    return _root(_enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element))
 
 
 G_INVOCATION = 22
@@ -334,13 +383,13 @@ def qualified_invoke(path: str, args) -> bytes:
         + enc_context(2, children)
     qf = _enc_tlv(APPLICATION | CONSTRUCTED | G_QUALIFIED_FUNCTION, bytes(qf_inner))
     element = _enc_tlv(CONTEXT | CONSTRUCTED | 0, qf)
-    return _enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element)
+    return _root(_enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element))
 
 
 def parse_invocation_result(payload: bytes):
     """Return (success: bool, values: list) from an InvocationResult, or None."""
     for cls, cons, num, val in ber_parse(payload):
-        if cls == APPLICATION and num == G_ROOT_ELEMENT_COLLECTION:
+        if cls == APPLICATION and num in (G_ROOT, G_ROOT_ELEMENT_COLLECTION):
             r = parse_invocation_result(val)
             if r is not None:
                 return r
@@ -349,7 +398,8 @@ def parse_invocation_result(payload: bytes):
             if r is not None:
                 return r
         elif cls == APPLICATION and num == G_INVOCATION_RESULT:
-            success, values = False, []
+            # `success` is left out when it is true (an A__mic8 does so)
+            success, values = True, []
             for c2, cc2, n2, v2 in ber_parse(val):
                 if c2 == CONTEXT and n2 == 1:
                     inner = ber_parse(v2)
@@ -369,13 +419,14 @@ def parse_invocation_result(payload: bytes):
 
 def qualified_set_parameter(path: str, value, value_tag: int) -> bytes:
     """Set a QualifiedParameter's value at `path`."""
-    contents = enc_context(1, _enc_tlv(value_tag, _encode_scalar(value, value_tag)))
+    # ParameterContents: the value is field [2] ([1] is the description)
+    contents = enc_context(2, _enc_tlv(value_tag, _encode_scalar(value, value_tag)))
     qp_inner = bytearray()
     qp_inner += enc_context(0, _enc_tlv(U_RELOID, enc_reloid(path)))
     qp_inner += enc_context(1, _enc_tlv(U_SET | CONSTRUCTED, contents))  # contents [1] SET
     qp = _enc_tlv(APPLICATION | CONSTRUCTED | G_QUALIFIED_PARAMETER, bytes(qp_inner))
     element = _enc_tlv(CONTEXT | CONSTRUCTED | 0, qp)
-    return _enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element)
+    return _root(_enc_tlv(APPLICATION | CONSTRUCTED | G_ROOT_ELEMENT_COLLECTION, element))
 
 
 def _encode_scalar(value, tag: int) -> bytes:
@@ -387,6 +438,8 @@ def _encode_scalar(value, tag: int) -> bytes:
         return b"\xff" if value else b"\x00"
     if tag == U_OCTSTR:
         return bytes(value)
+    if tag == U_REAL:
+        return _enc_real(value)
     raise ValueError(f"unsupported value tag {tag}")
 
 
@@ -451,7 +504,9 @@ class EmberClient:
         elements = []
         for payload in self._recv_payloads():
             elements += parse_glow_elements(payload, base_path=path)
-        return elements
+        # only the children of what was asked for (a device may send more)
+        parent = path or ""
+        return [e for e in elements if e.path.rpartition(".")[0] == parent]
 
     def set_parameter(self, path: str, value, value_tag: int = U_INT):
         self._send(qualified_set_parameter(path, value, value_tag))
@@ -472,7 +527,7 @@ class EmberClient:
 
 class GlowElement:
     def __init__(self, kind, number, path, identifier=None, description=None,
-                 value=None, is_online=None):
+                 value=None, is_online=None, extra=None):
         self.kind = kind              # 'node' | 'parameter' | 'function'
         self.number = number
         self.path = path              # dotted absolute path
@@ -480,94 +535,97 @@ class GlowElement:
         self.description = description
         self.value = value
         self.is_online = is_online
+        self.extra = extra or {}      # parameter: minimum, maximum, access, enumeration
 
     def as_dict(self):
-        return {"kind": self.kind, "number": self.number, "path": self.path,
-                "identifier": self.identifier, "description": self.description,
-                "value": self.value if not isinstance(self.value, bytes)
-                else self.value.hex()}
+        return dict({"kind": self.kind, "number": self.number, "path": self.path,
+                     "identifier": self.identifier, "description": self.description,
+                     "value": self.value if not isinstance(self.value, bytes)
+                     else self.value.hex()}, **self.extra)
 
 
 def _join(base, number):
     return str(number) if not base else f"{base}.{number}"
 
 
+_KINDS = {G_NODE: "node", G_PARAMETER: "parameter", G_FUNCTION: "function",
+          G_QUALIFIED_NODE: "node", G_QUALIFIED_PARAMETER: "parameter",
+          G_QUALIFIED_FUNCTION: "function"}
+_QUALIFIED = (G_QUALIFIED_NODE, G_QUALIFIED_PARAMETER, G_QUALIFIED_FUNCTION)
+
+
 def parse_glow_elements(payload: bytes, base_path=None):
-    """Parse a RootElementCollection payload into a flat list of GlowElements."""
+    """The elements of a Glow message as a flat list of GlowElements. An
+    element that only carries children (the answer to a GetDirectory names the
+    node asked for and hangs its children below it) is not listed itself."""
     out = []
-    for cls, cons, num, val in ber_parse(payload):
-        if cls == APPLICATION and num in (G_ROOT_ELEMENT_COLLECTION,
-                                          G_ELEMENT_COLLECTION):
-            for c2, cc2, n2, v2 in ber_parse(val):
-                # each is a [context 0] wrapping the actual element
-                if c2 == CONTEXT and cons:
-                    for c3, cc3, n3, v3 in ber_parse(v2):
-                        _parse_element(c3, n3, v3, base_path, out)
-        else:
-            _parse_element(cls, num, val, base_path, out)
+    _walk(ber_parse(payload), base_path, out)
     return out
 
 
-def _parse_element(cls, num, val, base_path, out):
-    if cls != APPLICATION:
-        return
-    if num in (G_NODE, G_PARAMETER, G_FUNCTION):
-        _parse_numbered(num, val, base_path, out)
-    elif num in (G_QUALIFIED_NODE, G_QUALIFIED_PARAMETER, G_QUALIFIED_FUNCTION):
-        _parse_qualified(num, val, out)
+def _walk(items, base_path, out):
+    for cls, cons, num, val in items:
+        if cls == CONTEXT and cons:                       # [0] around an element
+            _walk(ber_parse(val), base_path, out)
+        elif cls == APPLICATION and num in (G_ROOT, G_ROOT_ELEMENT_COLLECTION,
+                                            G_ELEMENT_COLLECTION):
+            _walk(ber_parse(val), base_path, out)
+        elif cls == APPLICATION and num in _KINDS:
+            _parse_element(num, val, base_path, out)
 
 
-def _parse_numbered(num, val, base_path, out):
-    number = None
-    contents = None
+def _parse_element(num, val, base_path, out):
+    path = contents = children = None
     for cls, cons, n, v in ber_parse(val):
-        if cls == CONTEXT and n == 0:
-            for _, _, tn, tv in ber_parse(v):
-                number = dec_int(tv)
-        elif cls == CONTEXT and n == 1:
+        if cls != CONTEXT:
+            continue
+        if n == 0:
+            for _, _, _, tv in ber_parse(v):
+                path = _oid_to_str(tv) if num in _QUALIFIED else _join(base_path, dec_int(tv))
+        elif n == 1:
             contents = v
-    if number is None:
-        return
-    path = _join(base_path, number)
-    out.append(_build_element(num, number, path, contents))
-
-
-def _parse_qualified(num, val, out):
-    path = None
-    contents = None
-    for cls, cons, n, v in ber_parse(val):
-        if cls == CONTEXT and n == 0:
-            for _, _, tn, tv in ber_parse(v):
-                path = _oid_to_str(tv)
-        elif cls == CONTEXT and n == 1:
-            contents = v
+        elif n == 2:
+            children = v
     if path is None:
         return
-    number = int(path.split(".")[-1])
-    kind = {G_QUALIFIED_NODE: G_NODE, G_QUALIFIED_PARAMETER: G_PARAMETER,
-            G_QUALIFIED_FUNCTION: G_FUNCTION}[num]
-    out.append(_build_element(kind, number, path, contents))
+    if contents is not None or children is None:
+        out.append(_build_element(_KINDS[num], int(path.split(".")[-1]), path, contents))
+    if children is not None:
+        _walk(ber_parse(children), path, out)
 
 
-def _build_element(kind_tag, number, path, contents):
+def _build_element(kind, number, path, contents):
     identifier = description = value = is_online = None
-    if contents:
-        for cls, cons, n, v in ber_parse(contents):
-            if cls != CONTEXT:
-                continue
-            inner = ber_parse(v)
-            if not inner:
-                continue
-            _, _, tn, tv = inner[0]
-            if n == 0:
-                identifier = dec_utf8(tv)
-            elif n == 1:
-                description = dec_utf8(tv)
-            elif n == 2 and kind_tag == G_PARAMETER:
-                value = dec_value(tn, tv)      # parameter value
-            elif n == 5 and kind_tag == G_NODE:
-                is_online = bool(tv and tv[0])
-    kind = {G_NODE: "node", G_PARAMETER: "parameter",
-            G_FUNCTION: "function"}[kind_tag]
+    extra = {}
+    fields = ber_parse(contents) if contents else []
+    if len(fields) == 1 and fields[0][0] == UNIVERSAL and fields[0][2] == 17:
+        fields = ber_parse(fields[0][3])                  # the contents are a SET
+    for cls, cons, n, v in fields:
+        if cls != CONTEXT:
+            continue
+        inner = ber_parse(v)
+        if not inner:
+            continue
+        _, _, tn, tv = inner[0]
+        if n == 0:
+            identifier = dec_utf8(tv)
+        elif n == 1:
+            description = dec_utf8(tv)
+        elif kind == "node" and n == 3:
+            is_online = bool(tv and tv[0])
+        elif kind == "parameter":
+            if n == 2:
+                value = dec_value(tn, tv)
+            elif n in (3, 4):
+                extra["minimum" if n == 3 else "maximum"] = dec_value(tn, tv)
+            elif n == 5:
+                extra["access"] = {0: "none", 1: "read", 2: "write",
+                                   3: "readWrite"}.get(dec_int(tv), "read")
+            elif n == 7:
+                extra["enumeration"] = dec_utf8(tv).split("\n")
+            elif n in (6, 10):
+                extra["format" if n == 6 else "formula"] = dec_utf8(tv)
+            elif n in (8, 11):
+                extra["factor" if n == 8 else "step"] = dec_value(tn, tv)
     return GlowElement(kind, number, path, identifier, description, value,
-                       is_online)
+                       is_online, extra)

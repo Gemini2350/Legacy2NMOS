@@ -94,7 +94,7 @@ async function refresh() {
   window._lastStreams = state.streams;
   renderSap(state.streams);
   renderDante(dante);
-  renderLawo(state.lawo || { devices: [] });
+  renderLawo(state.lawo || { devices: [] }, state.streams || []);
   renderCymatic(state.cymatic || { devices: [] });
   $("log").textContent = state.log.slice().reverse().join("\n");
 }
@@ -775,32 +775,97 @@ function receiverInline(r) {
 
 let lastLawoSig = "";
 
-function renderLawo(lawo) {
+function renderLawo(lawo, streams) {
   const devices = lawo.devices || [];
   $("empty-lawo").hidden = devices.length > 0;
-  const sig = JSON.stringify(devices);
+  const mine = (d) => streams.filter((s) => s.lawo && s.lawo.host === d.host
+    && s.lawo.port === d.port);
+  const sig = JSON.stringify([devices, devices.map((d) => mine(d).map((s) =>
+    [s.hash, s.name, s.mcast, s.port, s.format, s.registered]))]);
   if (sig === lastLawoSig) return;
   lastLawoSig = sig;
+  window._lawoDevices = devices;
   const list = $("lawo-list");
+  // a tree that is open stays open over a redraw
+  const open = {};
+  list.querySelectorAll(".lawo-tree").forEach((t) => { if (t.childNodes.length) open[t.id] = t; });
   list.innerHTML = "";
   for (const d of devices) {
+    const ident = d.identity || {};
+    const name = d.label && d.label !== d.host ? d.label : (ident.role || d.host);
+    const senders = mine(d);
+    const senderRows = senders.map((s) => {
+      const at = (d.senders || []).find((x) => x.sender === s.lawo.sender
+        && x.stream === s.lawo.stream) || {};
+      return `<div class="lawo-row">
+        <span class="dot ${s.registered ? "ok" : "warn"}"
+          title="${s.registered ? "Registered as an NMOS sender" : "Not registered yet"}"></span>
+        <span class="name-text">${esc(s.name)}</span>
+        <span class="mono">${esc(s.mcast)}:${s.port}</span>
+        <span>${esc(s.format || "")}</span>
+        <span class="mono note">${esc((at.inputs || []).join(", "))}</span>
+        <button class="icon" data-lawosdp="${s.hash}" title="Show the SDP read from the device">SDP</button>
+        <button class="icon" data-lawosenderdel="${s.hash}" data-lawoname="${esc(s.name)}"
+          title="Delete this sender on the device">&#10005;</button>
+      </div>`;
+    }).join("");
+    const receiverRows = (d.receivers || []).map((r) => {
+      const health = { connected: ["ok", "Receiving"], no_audio: ["err", r.error || "No packets"] }[
+        r.stream_health] || (r.active ? ["warn", "Connected, no status from the device yet"]
+        : ["off", "Not connected"]);
+      const from = r.active ? (r.sender_name
+        ? `${r.sender_name}${r.sender_device ? " · " + r.sender_device : ""}` : r.source) : "";
+      return `<div class="lawo-row">
+        <span class="dot ${health[0]}" title="${esc(health[1])}"></span>
+        <span class="name-text">${esc(r.label)}</span>
+        <span class="note" title="${esc(r.source || "")}">${esc(from || "not connected")}</span>
+        <span>${r.active ? r.channels + " ch" : ""}</span>
+        <span class="mono note">${esc((r.outputs || []).join(", "))}</span>
+        <span class="note" title="Link offset (delay): ${r.delay} samples">${r.delay
+          ? (r.delay / 48).toFixed(r.delay % 48 ? 1 : 0) + " ms" : ""}</span>
+        ${r.nmos_id ? `<button class="icon" data-lawo-rxdel="${r.nmos_id}"
+          data-lawoname="${esc(r.label)}" title="Delete this receiver on the device">&#10005;</button>`
+          : "<span></span>"}
+      </div>`;
+    }).join("");
     const card = document.createElement("div");
     card.className = "device-card";
     card.innerHTML = `
       <div class="device-head">
         <div class="device-title">
-          <span class="device-name">${esc(d.label || d.host)}</span>
+          <span class="device-name">${esc(name)}</span>
           <span class="mono device-ip">${esc(d.host)}:${d.port}</span>
+          <span class="note">${esc([ident.company, ident.product, ident.version]
+            .filter(Boolean).join(" · "))}</span>
+          <span class="badge ${d.online ? "reg" : "stale"}"
+            title="${esc(d.error || "")}">${d.online ? "online" : "no answer"}</span>
         </div>
         <div class="device-actions">
+          ${d.online && (d.sources || []).length ? `<button class="icon"
+            data-lawopreamp="${esc(d.host)}" data-lawoport="${d.port}"
+            title="Gain, MIC/LINE, pad, low cut and +48 V of the inputs">Preamp…</button>` : ""}
           <button class="icon" data-lawobrowse="${esc(d.host)}" data-lawoport="${d.port}"
             title="Browse the Ember+ tree">Browse</button>
           <button class="icon" data-lawodel="${esc(d.host)}" data-lawoport="${d.port}"
             title="Remove device">&#10005;</button>
         </div>
       </div>
+      <div class="lawo-lane">
+        <div class="lane-title tx">Senders <span class="count">${senders.length}</span>
+          ${d.online ? `<button class="icon" data-lawoaddsender="${esc(d.host)}"
+            data-lawoport="${d.port}" title="Make a sender on this device">+</button>` : ""}</div>
+        ${senderRows}
+      </div>
+      <div class="lawo-lane">
+        <div class="lane-title rx">Receivers <span class="count">${(d.receivers || []).length}</span>
+          ${d.online ? `<button class="icon" data-lawoaddreceiver="${esc(d.host)}"
+            data-lawoport="${d.port}" title="Make a receiver on this device">+</button>` : ""}</div>
+        ${receiverRows}
+      </div>
       <div class="lawo-tree" id="tree-${esc(d.host)}-${d.port}"></div>`;
     list.appendChild(card);
+    const kept = open[`tree-${d.host}-${d.port}`];
+    if (kept) card.querySelector(".lawo-tree").replaceWith(kept);
   }
 }
 
@@ -859,68 +924,77 @@ function renderCymatic(cymatic) {
   lastCymaticSig = sig;
   const list = $("cymatic-list");
   list.innerHTML = "";
+  const SENDING = { 2: ["ok", "Sending"], 3: ["err", "Address collision"], 6: ["err", "Error"] };
   for (const d of devices) {
+    const name = d.label && d.label !== d.host ? d.label : (d.name || d.host);
+    const senders = d.senders || [], receivers = d.receivers || [];
+    const delay = d.delay || {};
+    const ms = delay.samples ? delay.samples * delay.us_per_sample / 1000 : 0;
+    const ptp = d.ptp || {};
+    const senderRows = senders.map((x) => {
+      const st = !x.enabled ? ["off", "Switched off on the device"]
+        : (SENDING[x.status] || ["warn", "Not sending yet"]);
+      return `<div class="lawo-row">
+        <span class="dot ${st[0]}" title="${esc(st[1])}"></span>
+        <span class="name-text">${esc(x.name)}</span>
+        <span class="mono">${esc(x.multicast)}</span>
+        <span class="note">${x.ttl === 64 ? "" : "TTL " + esc(String(x.ttl))}</span>
+        <span></span><span></span><span></span>
+      </div>`;
+    }).join("");
+    const receiverRows = receivers.map((r) => {
+      const health = { connected: ["ok", "Receiving"], no_audio: ["err", "No packets"] }[
+        r.stream_health] || (r.active ? ["warn", "Connected, no status from the device yet"]
+        : ["off", "Not connected"]);
+      const from = r.active ? (r.sender_name
+        ? `${r.sender_name}${r.sender_device ? " · " + r.sender_device : ""}` : r.source) : "";
+      return `<div class="lawo-row">
+        <span class="dot ${health[0]}" title="${esc(health[1])}"></span>
+        <span class="name-text">${esc(r.label)}</span>
+        <span class="note" title="${esc(r.source || "")}">${esc(from || "not connected")}</span>
+        <span class="mono note">ch ${r.first}–${r.first + r.channels - 1}</span>
+        <span></span><span></span><span></span>
+      </div>`;
+    }).join("");
     const card = document.createElement("div");
     card.className = "device-card";
     card.innerHTML = `
       <div class="device-head">
         <div class="device-title">
-          <span class="device-name">${esc(d.label || d.host)}</span>
+          <span class="device-name">${esc(name)}</span>
           <span class="mono device-ip">${esc(d.host)}</span>
+          <span class="note">${esc([d.manufacturer, d.model, d.version]
+            .filter(Boolean).join(" · "))}</span>
+          <span class="badge ${d.online ? "reg" : "stale"}"
+            title="${esc(d.error || "")}">${d.online ? "online" : "no answer"}</span>
+          ${ptp.state ? `<span class="note" title="Grandmaster ${esc(ptp.grandMasterID || "")}">PTP ${
+            esc(String(ptp.state).toLowerCase())}</span>` : ""}
+          ${ms ? `<span class="note" title="Playout delay of all outputs: ${delay.samples
+            } samples. Set over NMOS (link offset).">${ms.toFixed(ms % 1 ? 1 : 0)} ms</span>` : ""}
         </div>
         <div class="device-actions">
-          <button class="icon" data-cymload="${esc(d.host)}"
-            title="Read sources/outputs">Refresh</button>
-          <button class="icon" data-cymttl="${esc(d.host)}"
-            title="Force multicast TTL to 64">TTL→64</button>
+          ${senders.some((x) => x.ttl !== 64) ? `<button class="icon" data-cymttl="${esc(d.host)}"
+            title="Set the multicast TTL of the senders and of PTP to 64">TTL→64</button>` : ""}
           <button class="icon" data-cymdel="${esc(d.host)}"
             title="Remove device">&#10005;</button>
         </div>
       </div>
-      <div class="device-body" id="cym-${cssId(d.host)}">
-        <div class="lane-empty">click Refresh to read streams</div>
+      <div class="lawo-lane">
+        <div class="lane-title tx">Senders <span class="count">${senders.length}</span></div>
+        ${senderRows}
+      </div>
+      <div class="lawo-lane">
+        <div class="lane-title rx">Receivers <span class="count">${receivers.length}</span>
+          <label class="note" title="How many output channels of the device make one NMOS receiver. Changing it makes new receivers; their connections are taken over from the device.">
+            channels per receiver
+            <select data-cymgroup="${esc(d.host)}">${[1, 2, 4, 8, 16, 24].concat(
+              [1, 2, 4, 8, 16, 24].includes(d.rx_group) ? [] : [d.rx_group]).map((n) =>
+              `<option value="${n}"${n === d.rx_group ? " selected" : ""}>${n}</option>`).join("")}
+            </select></label></div>
+        ${receiverRows}
       </div>`;
     list.appendChild(card);
   }
-}
-
-function cssId(s) { return s.replace(/[^a-zA-Z0-9]/g, "_"); }
-
-async function cymaticLoad(host) {
-  const box = document.getElementById("cym-" + cssId(host));
-  box.innerHTML = '<div class="lane-empty">loading…</div>';
-  let s;
-  try {
-    s = await (await fetch("/api/cymatic/snapshot?host=" + encodeURIComponent(host))).json();
-  } catch { box.innerHTML = '<div class="lane-empty">connection failed</div>'; return; }
-  if (!s.reachable) {
-    box.innerHTML = `<div class="lane-empty">unreachable: ${esc(s.error || "no response")}</div>`;
-    return;
-  }
-  const ttlWarn = s.ttl_ok === false
-    ? ` ${badge("stale", "TTL≠64")}` : (s.ttl_ok ? ` ${badge("reg", "TTL 64")}` : "");
-  const srcRows = s.sources.length ? s.sources.map((x) =>
-    `<tr><td class="name">${esc(x.name)}</td><td class="mono">${esc(x.multicast)}</td>
-      <td>${x.enabled ? badge("reg", "on") : badge("pending", "off")}</td>
-      <td>${badge(statusCls(x.status), esc(String(x.status)))}</td>
-      <td class="mono">ttl ${x.ttl}</td></tr>`).join("")
-    : `<tr><td class="lane-empty">none</td></tr>`;
-  const outRows = s.outputs.length ? s.outputs.map((x) =>
-    `<tr><td class="name">${esc(x.name)}</td>
-      <td class="mono">${esc(x.stream_path || x.manual_sdp ? "SDP set" : "—")}</td>
-      <td>${badge(statusCls(x.status), esc(String(x.status)))}</td></tr>`).join("")
-    : `<tr><td class="lane-empty">none</td></tr>`;
-  box.innerHTML = `
-    <div class="lane"><div class="lane-title tx">Sources${ttlWarn}</div>
-      <table><tbody>${srcRows}</tbody></table></div>
-    <div class="lane"><div class="lane-title rx">Outputs</div>
-      <table><tbody>${outRows}</tbody></table></div>`;
-}
-
-function statusCls(s) {
-  if (s === "transmitting" || s === "receiving") return "reg";
-  if (s === "error" || s === "collision" || s === "no decoders") return "stale";
-  return "pending";
 }
 
 // ---------------------------------------------------------------- helpers
@@ -1831,6 +1905,153 @@ $("btn-lawo-confirm").onclick = async () => {
   refresh();
 };
 
+function openLawoSender(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port);
+  if (!dev) return;
+  $("lawosender-dev").textContent = (dev.identity || {}).role || dev.label || host;
+  $("lawosender-source").innerHTML = (dev.sources || []).map((src) =>
+    `<option value="${esc(src.name)}" data-ch="${src.channels}">${esc(src.name)} (${src.channels} ch)</option>`).join("");
+  $("lawosender-name").value = "";
+  $("lawosender-first").value = 1;
+  $("lawosender-channels").value = 2;
+  $("lawosender-mcast").value = "";
+  $("lawosender-port").value = 5004;
+  $("lawosender-error").textContent = "";
+  $("btn-lawosender-confirm").dataset.host = host;
+  $("btn-lawosender-confirm").dataset.port = port;
+  openModal("modal-lawosender");
+}
+
+$("btn-lawosender-confirm").onclick = async (e) => {
+  const body = {
+    host: e.target.dataset.host, port: parseInt(e.target.dataset.port, 10),
+    name: $("lawosender-name").value.trim(),
+    source: $("lawosender-source").value,
+    first: parseInt($("lawosender-first").value, 10) || 1,
+    channels: parseInt($("lawosender-channels").value, 10) || 2,
+    multicast: $("lawosender-mcast").value.trim(),
+    rtp_port: parseInt($("lawosender-port").value, 10) || 5004,
+  };
+  const r = await fetch("/api/lawo/sender", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await r.json();
+  if (!r.ok) { $("lawosender-error").textContent = res.message || "Failed."; return; }
+  closeModals();
+  lastLawoSig = "";
+  refresh();
+};
+
+// The preamp of a Lawo device: the values are read from the device when the
+// dialog opens and after every change.
+let lawoPreampAt = null;
+
+function drawLawoPreamp(p) {
+  const lowcut = p.lowcut_options || [];
+  $("lawopreamp-inputs").innerHTML = (p.inputs || []).map((c) => {
+    const what = c.line ? "line_gain" : "mic_gain";
+    const [min, max] = p[what] || [0, 0];
+    const mic = c.line ? "disabled" : "";
+    return `<div class="preamp-row lawo" data-ch="${c.channel}">
+      <span class="preamp-name">Input ${c.channel}</span>
+      <input type="range" data-what="${what}" min="${min}" max="${max}" step="0.5"
+        value="${c[what]}" aria-label="Gain of input ${c.channel} in dB">
+      <span class="preamp-db">${c[what]} dB</span>
+      <select data-what="line" aria-label="MIC or LINE on input ${c.channel}">
+        <option value="0" ${c.line ? "" : "selected"}>MIC</option>
+        <option value="1" ${c.line ? "selected" : ""}>LINE</option></select>
+      <label class="preamp-hp"><input type="checkbox" data-what="pad" ${c.pad ? "checked" : ""} ${mic}> Pad</label>
+      <select data-what="lowcut" ${mic} aria-label="Low cut of input ${c.channel}">
+        ${lowcut.map((name, i) => `<option value="${i}" ${i === c.lowcut ? "selected" : ""}>${
+          esc(name === "disabled" ? "no low cut" : name)}</option>`).join("")}</select>
+      <label class="preamp-hp" title="${c.overload ? "The device reports a phantom power overload" : ""}">
+        <input type="checkbox" data-what="phantom" ${c.phantom ? "checked" : ""} ${mic}> +48 V${
+          c.overload ? " ⚠" : ""}</label>
+    </div>`;
+  }).join("");
+}
+
+async function openLawoPreamp(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port) || {};
+  lawoPreampAt = { host, port };
+  $("lawopreamp-title").textContent = `Preamp — ${(dev.identity || {}).role || dev.label || host}`;
+  $("lawopreamp-inputs").innerHTML = '<div class="note">reading the device…</div>';
+  $("lawopreamp-error").textContent = "";
+  openModal("modal-lawopreamp");
+  const r = await fetch(`/api/lawo/preamp?host=${encodeURIComponent(host)}&port=${port}`);
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    $("lawopreamp-inputs").innerHTML = "";
+    $("lawopreamp-error").textContent = res.message || "The device does not answer.";
+    return;
+  }
+  drawLawoPreamp(res);
+}
+
+$("lawopreamp-inputs").addEventListener("input", (e) => {
+  if (e.target.type === "range") {
+    e.target.closest(".preamp-row").querySelector(".preamp-db").textContent = e.target.value + " dB";
+  }
+});
+$("lawopreamp-inputs").addEventListener("change", async (e) => {
+  const row = e.target.closest(".preamp-row");
+  const what = e.target.dataset.what;
+  if (!row || !what || !lawoPreampAt) return;
+  let value = e.target.type === "checkbox" ? e.target.checked
+    : e.target.type === "range" ? parseFloat(e.target.value)
+      : what === "line" ? e.target.value === "1" : parseInt(e.target.value, 10);
+  if (what === "phantom" && value
+      && !confirm(`Switch +48 V phantom power ON for input ${row.dataset.ch}?`)) {
+    e.target.checked = false;
+    return;
+  }
+  const r = await fetch("/api/lawo/preamp", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...lawoPreampAt, channel: parseInt(row.dataset.ch, 10), what, value }),
+  });
+  const res = await r.json().catch(() => ({}));
+  $("lawopreamp-error").textContent = r.ok ? "" : (res.message || "Request failed.");
+  if (r.ok) drawLawoPreamp(res);             // what the device has now
+});
+
+function openLawoReceiver(host, port) {
+  const dev = (window._lawoDevices || []).find((x) => x.host === host && x.port === port);
+  if (!dev) return;
+  $("lawoRx-dev").textContent = (dev.identity || {}).role || dev.label || host;
+  $("lawoRx-output").innerHTML = (dev.outputs || []).map((o) =>
+    `<option value="${esc(o.name)}">${esc(o.name)} (${o.channels} outputs)</option>`).join("");
+  // the first output no receiver plays on yet
+  const out = (dev.outputs || [])[0];
+  const free = out ? (out.inputs || []).findIndex((src) => !src) : -1;
+  $("lawoRx-name").value = "";
+  $("lawoRx-first").value = free < 0 ? 1 : free + 1;
+  $("lawoRx-channels").value = 2;
+  $("lawoRx-error").textContent = "";
+  $("btn-lawoRx-confirm").dataset.host = host;
+  $("btn-lawoRx-confirm").dataset.port = port;
+  openModal("modal-lawoRx");
+}
+
+$("btn-lawoRx-confirm").onclick = async (e) => {
+  const body = {
+    host: e.target.dataset.host, port: parseInt(e.target.dataset.port, 10),
+    name: $("lawoRx-name").value.trim(),
+    output: $("lawoRx-output").value,
+    first: parseInt($("lawoRx-first").value, 10) || 1,
+    channels: parseInt($("lawoRx-channels").value, 10) || 2,
+  };
+  const r = await fetch("/api/lawo/receiver", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await r.json();
+  if (!r.ok) { $("lawoRx-error").textContent = res.message || "Failed."; return; }
+  closeModals();
+  lastLawoSig = "";
+  refresh();
+};
+
 // ---------------------------------------------------------------- Cymatic actions
 
 $("btn-add-cymatic").onclick = () => {
@@ -1854,13 +2075,23 @@ $("btn-cym-confirm").onclick = async () => {
   refresh();
 };
 
+$("cymatic-list").addEventListener("change", async (e) => {
+  const sel = e.target.closest("[data-cymgroup]");
+  if (!sel) return;
+  const r = await fetch("/api/cymatic/group", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ host: sel.dataset.cymgroup, channels: Number(sel.value) }),
+  });
+  if (!r.ok) alert("Not changed: " + ((await r.json()).error || r.statusText));
+  lastCymaticSig = "";
+  setTimeout(refresh, 1500);
+});
+
 $("cymatic-list").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-cymload],[data-cymttl],[data-cymdel]");
+  const btn = e.target.closest("[data-cymttl],[data-cymdel]");
   if (!btn) return;
   const d = btn.dataset;
-  if (d.cymload) {
-    cymaticLoad(d.cymload);
-  } else if (d.cymttl) {
+  if (d.cymttl) {
     const r = await fetch("/api/cymatic/ttl", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ host: d.cymttl }),
@@ -1869,7 +2100,7 @@ $("cymatic-list").addEventListener("click", async (e) => {
     if (!r.ok) alert("TTL set failed: " + (res.error || r.statusText));
     else alert("TTL set to 64" + (res.changed && res.changed.length
       ? " (" + res.changed.join(", ") + ")" : " (already 64)"));
-    cymaticLoad(d.cymttl);
+    refresh();
   } else if (d.cymdel) {
     if (!confirm(`Remove Cymatic device ${d.cymdel}?`)) return;
     await fetch("/api/cymatic/device/" + encodeURIComponent(d.cymdel), { method: "DELETE" });
@@ -1879,9 +2110,33 @@ $("cymatic-list").addEventListener("click", async (e) => {
 });
 
 $("lawo-list").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel]");
+  const btn = e.target.closest("[data-lawobrowse],[data-lawoexpand],[data-lawoset],[data-lawodel],"
+    + "[data-lawoaddsender],[data-lawosenderdel],[data-lawosdp],"
+    + "[data-lawoaddreceiver],[data-lawo-rxdel],[data-lawopreamp]");
   if (!btn) return;
   const d = btn.dataset;
+
+  if (d.lawopreamp) return openLawoPreamp(d.lawopreamp, parseInt(d.lawoport, 10));
+
+  if (d.lawoaddreceiver) return openLawoReceiver(d.lawoaddreceiver, parseInt(d.lawoport, 10));
+  if (d.lawoRxdel) {
+    if (!confirm(`Delete receiver ${d.lawoname} on the Lawo device? Its outputs go silent.`)) return;
+    await fetch("/api/receiver/" + d.lawoRxdel, { method: "DELETE" });
+    lastLawoSig = "";
+    return refresh();
+  }
+
+  if (d.lawoaddsender) return openLawoSender(d.lawoaddsender, parseInt(d.lawoport, 10));
+  if (d.lawosdp) {
+    const r = await fetch("/api/sdp/" + d.lawosdp);
+    return alert(r.ok ? (await r.json()).sdp : "SDP not available.");
+  }
+  if (d.lawosenderdel) {
+    if (!confirm(`Delete sender ${d.lawoname} on the Lawo device? Its stream stops.`)) return;
+    await fetch("/api/stream/" + d.lawosenderdel, { method: "DELETE" });
+    lastLawoSig = "";
+    return refresh();
+  }
 
   if (d.lawobrowse) {
     lawoBrowse(d.lawobrowse, d.lawoport,

@@ -21,6 +21,8 @@ Ein Prozess, ein NMOS-Node, zwei Devices ("SAP Senders" + "Dante RX"):
   IS-13, Transportdateien)
 - `legacy2nmos/ui_state.py` — baut `/api/state` (liest nur aus der Engine; UI-Felder
   gehören hierher, nicht in die Engine)
+- `legacy2nmos/lawo.py` / `ember.py` (Lawo über Ember+), `legacy2nmos/cymatic.py`
+  (Cymatic / Archwave über HTTP) — Sender und Receiver dieser Geräte als NMOS-Ressourcen
 - `legacy2nmos/discovery.py` — Registry via Unicast-DNS-SD (Default an)
 - `legacy2nmos/dante_devices.py` — Geräte-Scan: mDNS (zeroconf) + eigene ARC-Abfragen
   (`dante.query_device`); netaudio wird NICHT mehr verwendet
@@ -167,6 +169,98 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   diesen Befehl sind um ein Byte verschoben und wurden vom Gerät ignoriert.
   Dialog „Analog level…", Route `POST /api/devices/level`.
 - LIVE UNVERIFIZIERT.
+
+## Lawo über Ember+ (Stand 2027-01-02)
+
+- `legacy2nmos/ember.py` (S101/Glow-Client), `legacy2nmos/lawo.py` (`LawoManager`).
+  Gegen eine A__mic8 (Firmware 4.3.1.2, 192.168.97.130:9000) nur LESEND geprüft.
+  Der Client hatte bis dahin zwei Fehler, mit denen kein Gerät antwortet: die
+  S101-Prüfsumme ist CRC-16 reflektiert (0x8408, invertiert), und jede Glow-Nachricht
+  braucht den Wurzel-Rahmen `[APPLICATION 0]`.
+- Sender: `/ravenna/routing/outputs/<if>/streams/<stream>/senders/<sender>/sdp` — das
+  SDP schreibt das Gerät, das Gateway liest es (`LawoManager.read`, bei jedem
+  Geräte-Scan: `Engine._scan_lawo`). Das Gerät schreibt immer zwei Beine; ein
+  ungenutztes (0.0.0.0) fällt weg (`lawo.primary_sdp`). Origin `lawo`; SAP spielt für
+  Lawo keine Rolle (eine SAP-Ankündigung desselben Streams legt nichts an).
+- Je Lawo-Gerät ein eigenes NMOS-Device (`_build_lawo_device`, ID aus Node-ID + Host +
+  Port), Name = `/identity/role`, Asset-Tags aus `/identity`.
+- Sender anlegen/löschen (`create_lawo_sender`, `lawo.delete_sender`): an der A__mic8
+  geprüft (anlegen, zurücklesen, löschen; Gerät danach wieder im Ausgangszustand).
+  `createOutputStream` → `createOutputStreamSender` → `connectChannel` je Kanal →
+  `setOutputStreamLabel` → `saveRouting`. Das Gerät lässt `success` in der Antwort weg,
+  wenn es geklappt hat; Fehler kommen als JSON im Ergebnis-String. Es nimmt einen
+  Eingang, den es nicht hat, ohne Fehler an — der Bereich wird deshalb im Gateway
+  geprüft. Das SDP trägt als `s=` nur den Stream-Schlüssel; der Name ist das Label.
+  Die Firmware hat mehr Funktionen als das Handbuch (`createOutputStreamSenderEx`,
+  `subscribeSDP`, `connectChannels`, …).
+- Receiver (`tests/test_lawo_receivers.py`; an der A__mic8 geprüft: anlegen, schalten,
+  lösen, umbenennen, löschen; Gerät danach wieder im Ausgangszustand): jeder Rx-Stream
+  (`/ravenna/routing/inputs/<if>/streams/<stream>`) ist ein NMOS-Receiver des Lawo-Devices.
+  `ReceiverMap.lawo` = `{host, port, interface, stream, outputs}`, `dante_device_ip == ""`,
+  NICHT in der Config — das Gerät ist die Wahrheit (`ReceiverManager.sync_lawo`, ID =
+  uuid5(Device-ID, `receiver/<if>/<stream>`)). IS-05-Aktivierung → `subscribeSDP` mit dem
+  SDP (ohne Transport-File wird eines aus den Transport-Parametern geschrieben), Lösen →
+  `subscribeSDP` mit leerem SDP. Eine am Gerät gemachte Verbindung erscheint als aktiv.
+  Status `status/primary/status`: 6 = empfängt, 4 = „No RTP Packets received!", 0 = nichts
+  (auch beim eigenen Sender des Geräts). Kanäle spielen dort, wo sie per `connectChannel`
+  auf einen physischen Ausgang geschaltet sind (`outputs/line0/_N/input`); das geht schon
+  vor der ersten Quelle. Anlegen: `createInputStream` (delay 500 wie der vorhandene
+  Receiver, Einheit nicht geklärt) → `connectChannel` → `setInputStreamLabel` →
+  `saveRouting`. Lawo-Receiver stehen im Lawo-Tab, nicht in `dante.receivers`; IS-08 und
+  Dante-Abfragen lassen sie aus. Mit keinem Controller und keiner echten Registry geprüft.
+- Link-Offset: der `delay` des Rx-Streams zählt in Samples (48 kHz) und ist IS-05
+  `ext_link_offset_delay` (µs). Der Parameter selbst ist nur lesbar; `forceInputStream`
+  schreibt den Stream neu und behält Quelle und Ausgänge (am Gerät gesehen, auch bei
+  laufendem Empfang; ob es dabei knackt, ist nicht gehört). Neue Receiver: 144 Samples
+  = 3 ms (`lawo.DEFAULT_DELAY`).
+- Preamp (`LawoManager.preamp` / `set_preamp`, Dialog „Preamp…", Routen
+  `GET`/`POST /api/lawo/preamp`): `/IoControl/Boards/_0/InputChannels/_N/MicLine/…`.
+  Je Eingang LineMode, Mic-Gain (−4…55 dB) und Line-Gain (−24…35 dB), Pad (20 dB),
+  +48 V, Low Cut (aus/40/80/140 Hz). Werte und Grenzen kommen vom Gerät; es kappt einen
+  Gain an der Grenze. An der A__mic8 geprüft (Eingang 8), ausser +48 V einschalten.
+- Ember+-Schreiben ging bis 2027-01-02 an keinem Gerät: ParameterContents ist ein SET
+  (Tag 0x31, nicht 0x30) und der Wert Feld [2] (nicht [1]). REAL ist NICHT X.690:
+  Mantisse mit führender 1 (libember), `80 04 03` = 24.0 (`ember._dec_real`/`_enc_real`).
+- Gerät meldet sich selbst (`legacy2nmos/lawo_home.py`, `Engine._lawo_reported`): Steht im
+  Lawo-GUI als HOME-Adresse die des Gateways, verbindet sich das Gerät auf TCP 4222
+  (NATS, unverschlüsselt, ohne Login) und schickt `allocate.devices` mit Hostname
+  (`TicketID: #ember-client@<host>`) und Geräte-UUID. Das Gateway antwortet nur INFO und
+  PONG, beantwortet die Zuteilung NIE (kein HOME-Server) und nimmt die Absender-Adresse
+  als Lawo-Gerät auf, wenn dort Ember+ (9000) antwortet. Port: `config["lawo_home_port"]`
+  (0 = aus), nur wenn `lawo_enabled`. An der A__mic8 geprüft (nach 14 s aufgenommen).
+  Ein im GUI entferntes Gerät kommt bei seiner nächsten Verbindung wieder.
+- Noch nicht gebaut: BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
+  (`channels/_N/input`, `outputs/line0/_N/input`), Ausgangs-Gain (nur lesbar gemeldet).
+
+## Cymatic / Archwave über HTTP (Stand 2027-01-02)
+
+- `legacy2nmos/cymatic.py` (`CymaticManager`), Protokoll nach Archwaves „AES67
+  Configuration Protocol" (HTTP + JSON, Port 80). Gegen einen Cymatic uT24 (Firmware
+  4078, 192.168.97.126) geprüft: lesen, Ausgänge schalten und lösen, Delay setzen,
+  Gerät danach wieder im Ausgangszustand.
+- Sender: jede eingeschaltete Source mit dem SDP, das das Gerät schreibt (`/status`).
+  Origin `cymatic`, eigenes NMOS-Device je Gerät (`_build_cymatic_device`, ID aus
+  Node-ID + Host), Name und Asset-Tags vom Gerät, MAC als Instance-ID.
+- Receiver: ein „output" des Geräts ist EIN Kanal, der einen Kanal eines Streams nimmt
+  (`manualSDP` + `manualSDPChannel`, ab 1). Mehrere Kanäle in Folge sind ein
+  NMOS-Receiver: Standard 2 (Stereo-Paar, `cymatic.RX_GROUP`), je Gerät einstellbar
+  (`rx_group` im Geräte-Eintrag, Route `POST /api/cymatic/group`, Auswahl im Tab).
+  ID = uuid5(Device-ID, `receiver/<erster Kanal>`). `ReceiverMap.cymatic` =
+  `{host, first, delay}`, nicht in der Config; `ReceiverMap.foreign` = Lawo oder Cymatic
+  (kein Dante). Der Name einer Gruppe liegt im Gateway (`rx_labels`), das Gerät kennt
+  keinen. Löschen geht nicht (Hardware-Kanäle).
+- IS-05: Aktivierung schreibt SDP und Kanal in jeden Ausgang der Gruppe (`connect`,
+  ganzes `/outputs`-Objekt zurückschreiben), Lösen leert sie. Eine am Gerät gemachte
+  Verbindung erscheint als aktiv (`ReceiverManager._device_state`, gemeinsam mit Lawo).
+  Status je Ausgang: 5 = empfängt, 4 = wartet (rot), 0 = nichts.
+- Link-Offset: `playoutDelay.delayInSamples` gilt fürs GANZE Gerät; IS-05
+  `ext_link_offset_delay` setzt ihn (ohne Neustart übernommen), Grenzen vom Gerät.
+- Lawo- und Cymatic-Geräte werden in einer eigenen Schleife gelesen
+  (`Engine._other_devices_loop`), unabhängig davon, ob Dante an ist.
+- OFFEN: Status 5 („Receiving") wurde am Testgerät nie gesehen — auch mit laufenden
+  Streams blieb es bei 4. Ob das Gerät so wirklich empfängt, ist nicht gehört. Mit
+  keinem Controller und keiner echten Registry geprüft (`tests/test_cymatic.py`).
+  Nicht gebaut: PTP-Status nach BCP-008, IS-08, Sender anlegen/ändern.
 
 ## Steuer-Port (ARC)
 
