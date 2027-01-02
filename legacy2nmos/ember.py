@@ -370,7 +370,8 @@ def parse_invocation_result(payload: bytes):
             if r is not None:
                 return r
         elif cls == APPLICATION and num == G_INVOCATION_RESULT:
-            success, values = False, []
+            # `success` is left out when it is true (an A__mic8 does so)
+            success, values = True, []
             for c2, cc2, n2, v2 in ber_parse(val):
                 if c2 == CONTEXT and n2 == 1:
                     inner = ber_parse(v2)

@@ -6,6 +6,7 @@ so the Lawo tab ships a tree browser to locate the stream/routing parameters on
 a real device before we map them to NMOS.
 """
 
+import json
 import re
 import socket
 import threading
@@ -44,7 +45,7 @@ def tree(client, path, depth=8):
 
 def stream_key(name):
     """The device's internal key of a stream the gateway makes for `name`."""
-    return "nmos_" + (re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "sender")
+    return re.sub(r"[^A-Za-z0-9.-]+", "_", name).strip("_") or "sender"
 
 
 class LawoManager:
@@ -309,17 +310,23 @@ class LawoManager:
         """The error of a function call, "" when it went through."""
         success, values = result
         text = next((v for v in values if isinstance(v, str) and v.strip()), "")
+        try:            # {"code":17,"error":{"message":"Stream already exists …"},…}
+            answer = json.loads(text)
+            text = (answer.get("error") or {}).get("message") or answer.get("message") or text
+        except (ValueError, AttributeError):
+            pass
         return text or ("" if success else "the device refused the call")
 
     def create_sender(self, host, port, interface, stream_id, source, first,
-                      channels, multicast, rtp_port=5004):
+                      channels, multicast, rtp_port=5004, label=""):
         """Make a Tx stream with one multicast sender and connect `channels`
         inputs of `source`, from channel `first` (1-based), to it. -> (ok, msg)"""
         err = self._failed(self.create_output_stream(host, port, interface, stream_id, channels))
         if err:
             return False, f"createOutputStream: {err}"
+        sender_id = "s_" + stream_id                 # as the device names its own
         err = self._failed(self.create_output_sender(host, port, interface, stream_id,
-                                                     "nmos", multicast, rtp_port))
+                                                     sender_id, multicast, rtp_port))
         if not err:
             for n in range(int(channels)):
                 err = self._failed(self.connect_channel(
@@ -330,21 +337,25 @@ class LawoManager:
         else:
             err = f"createOutputStreamSender: {err}"
         if err:
-            self.delete_sender(host, port, interface, stream_id)    # leave nothing half-made
+            self.delete_sender(host, port, interface, stream_id, sender_id)   # nothing half-made
             return False, err
+        if label and label != stream_id:
+            self._invoke_func(host, port, "setOutputStreamLabel",
+                              [(f"{interface}/{stream_id}", self.S), (label, self.S)])
         try:
             self._invoke_func(host, port, "saveRouting", [])        # keep it over a restart
         except (OSError, ember.EmberError):
             pass
         return True, "ok"
 
-    def delete_sender(self, host, port, interface, stream_id, sender_id="nmos"):
+    def delete_sender(self, host, port, interface, stream_id, sender_id):
         """Remove a sender the gateway made, and its stream. -> (ok, msg)"""
         try:
             self._invoke_func(host, port, "deleteOutputStreamSender",
                               [(interface, self.S), (stream_id, self.S), (sender_id, self.S)])
             err = self._failed(self._invoke_func(
                 host, port, "deleteOutputStream", [(interface, self.S), (stream_id, self.S)]))
+            self._invoke_func(host, port, "saveRouting", [])        # gone after a restart too
         except (OSError, ember.EmberError) as e:
             return False, str(e)
         return (False, err) if err else (True, "ok")

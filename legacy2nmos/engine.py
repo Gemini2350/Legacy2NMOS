@@ -464,6 +464,13 @@ class Engine:
                                           "interface": snd["interface"],
                                           "stream": snd["stream"], "sender": snd["sender"]}
                         seen.add(h)
+                        # the label on the device is the name (the SDP only
+                        # carries the stream's key); a name set here wins
+                        name = self._flow_name(stream["mcast"], stream["port"]) or snd["label"]
+                        renamed = name != stream["name"]
+                        stream["name"] = name
+                if stream is not None and renamed:
+                    self._reregister_labels(stream)
             with self.lock:
                 gone = [h for h, x in self.streams.items() if x["origin"] == "lawo"
                         and h not in seen and (x.get("lawo") or {}).get("host") == entry["host"]
@@ -516,13 +523,19 @@ class Engine:
         if not 1024 <= rtp_port <= 65535:
             return False, "the port must be 1024..65535"
         try:
+            io = self.lawo.io(host, entry["port"])
+            # the device takes a channel it does not have without a word
+            have = next((x["channels"] for x in io["sources"] if x["name"] == source), 0)
+            if not have:
+                return False, f"the device has no input {source}"
+            if first + channels - 1 > have:
+                return False, f"{source} has {have} channels"
             if not interface:
-                interfaces = self.lawo.io(host, entry["port"])["interfaces"]
-                if not interfaces:
+                if not io["interfaces"]:
                     return False, "the device has no streaming interface"
-                interface = interfaces[0]
+                interface = io["interfaces"][0]
             ok, msg = self.lawo.create_sender(host, entry["port"], interface, stream_key(name),
-                                              source, first, channels, multicast, rtp_port)
+                                              source, first, channels, multicast, rtp_port, name)
         except (OSError, ember.EmberError) as e:
             ok, msg = False, str(e)
         if not ok:

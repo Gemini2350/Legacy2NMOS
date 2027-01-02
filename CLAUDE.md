@@ -182,9 +182,15 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
   Lawo keine Rolle (eine SAP-Ankündigung desselben Streams legt nichts an).
 - Je Lawo-Gerät ein eigenes NMOS-Device (`_build_lawo_device`, ID aus Node-ID + Host +
   Port), Name = `/identity/role`, Asset-Tags aus `/identity`.
-- Sender anlegen/löschen (`create_lawo_sender`, `lawo.delete_sender`) ist nach dem
-  A__line-Handbuch gebaut und an KEINEM Gerät gelaufen; die Firmware hat mehr
-  Funktionen als das Handbuch (`createOutputStreamSenderEx`, `subscribeSDP`, …).
+- Sender anlegen/löschen (`create_lawo_sender`, `lawo.delete_sender`): an der A__mic8
+  geprüft (anlegen, zurücklesen, löschen; Gerät danach wieder im Ausgangszustand).
+  `createOutputStream` → `createOutputStreamSender` → `connectChannel` je Kanal →
+  `setOutputStreamLabel` → `saveRouting`. Das Gerät lässt `success` in der Antwort weg,
+  wenn es geklappt hat; Fehler kommen als JSON im Ergebnis-String. Es nimmt einen
+  Eingang, den es nicht hat, ohne Fehler an — der Bereich wird deshalb im Gateway
+  geprüft. Das SDP trägt als `s=` nur den Stream-Schlüssel; der Name ist das Label.
+  Die Firmware hat mehr Funktionen als das Handbuch (`createOutputStreamSenderEx`,
+  `subscribeSDP`, `connectChannels`, …).
 - Noch nicht gebaut: Receiver (IS-05 → `sourceSDP`/`subscribeSDP`), Preamp
   (`/IoControl/Boards/_0/InputChannels/_N/MicLine/…`: Gain, Pad, PhantomPower,
   LowCutFrequency, LineMode), BCP-008 (Receiver-`status`, `/ptp/status`), IS-08

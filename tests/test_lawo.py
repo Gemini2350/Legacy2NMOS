@@ -140,3 +140,33 @@ def test_deleting_the_sender_in_the_gui_deletes_it_on_the_device(engine, monkeyp
                         lambda *a: calls.append(a) or (True, "ok"))
     engine.remove_stream(lawo_streams(engine)[0]["hash"], suppress=True)
     assert calls == [("192.168.97.130", 9000, "strm0", "Lawo-a-Mic2-TX1", "s_Lawo-a-Mic2-TX1")]
+
+
+def test_the_label_on_the_device_is_the_name(engine):
+    engine.on_device = [dict(sender(), label="Stage Mics 1/2")]
+    engine._scan_lawo()
+    assert lawo_streams(engine)[0]["name"] == "Stage Mics 1/2"
+
+
+def test_error_of_the_device_is_read_out_of_its_answer():
+    answer = ('{"code":17,"error":{"device":"strm0","message":"Stream already exists on '
+              'output audio interface.","stream":"x"},"message":"File exists","version":1}')
+    failed = lawo_mod.LawoManager._failed
+    assert failed((False, [answer])) == "Stream already exists on output audio interface."
+    assert failed((True, [""])) == ""            # what an A__mic8 answers when it worked
+
+
+def test_a_channel_the_device_does_not_have_is_refused_here(engine, monkeypatch):
+    # the device itself takes micline0/8 of 8 inputs without an error
+    monkeypatch.setattr(engine.lawo, "io", lambda host, port: {
+        "interfaces": ["strm0"], "sources": [{"name": "micline0", "channels": 8}]})
+    made = []
+    monkeypatch.setattr(engine.lawo, "create_sender", lambda *a: made.append(a) or (True, "ok"))
+    ok, msg = engine.create_lawo_sender("192.168.97.130", 9000, "Mics", "micline0", 8, 2,
+                                        "239.99.12.250")
+    assert not ok and "8 channels" in msg and not made
+    ok, _ = engine.create_lawo_sender("192.168.97.130", 9000, "Stage Mics 7/8", "micline0", 7, 2,
+                                      "239.99.12.250")
+    assert ok
+    assert made == [("192.168.97.130", 9000, "strm0", "Stage_Mics_7_8", "micline0", 7, 2,
+                     "239.99.12.250", 5004, "Stage Mics 7/8")]
