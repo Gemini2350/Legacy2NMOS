@@ -219,6 +219,14 @@ vollständige Analyse in `docs/dante-protocol-reverse-engineering.md`.
 - Ember+-Schreiben ging bis 2027-01-02 an keinem Gerät: ParameterContents ist ein SET
   (Tag 0x31, nicht 0x30) und der Wert Feld [2] (nicht [1]). REAL ist NICHT X.690:
   Mantisse mit führender 1 (libember), `80 04 03` = 24.0 (`ember._dec_real`/`_enc_real`).
+- Gerät meldet sich selbst (`legacy2nmos/lawo_home.py`, `Engine._lawo_reported`): Steht im
+  Lawo-GUI als HOME-Adresse die des Gateways, verbindet sich das Gerät auf TCP 4222
+  (NATS, unverschlüsselt, ohne Login) und schickt `allocate.devices` mit Hostname
+  (`TicketID: #ember-client@<host>`) und Geräte-UUID. Das Gateway antwortet nur INFO und
+  PONG, beantwortet die Zuteilung NIE (kein HOME-Server) und nimmt die Absender-Adresse
+  als Lawo-Gerät auf, wenn dort Ember+ (9000) antwortet. Port: `config["lawo_home_port"]`
+  (0 = aus), nur wenn `lawo_enabled`. An der A__mic8 geprüft (nach 14 s aufgenommen).
+  Ein im GUI entferntes Gerät kommt bei seiner nächsten Verbindung wieder.
 - Noch nicht gebaut: BCP-008 aus `/ptp/status` und Sync-Lock, IS-08
   (`channels/_N/input`, `outputs/line0/_N/input`), Ausgangs-Gain (nur lesbar gemeldet).
 

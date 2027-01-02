@@ -108,6 +108,7 @@ class Engine:
         self._flow_lock = threading.RLock()  # create / move / delete of TX flows, one at a time
         self._changed = set()           # device ips that reported a change: refresh just those
         self._offline = set()           # Dante device ips that do not answer: not in the registry
+        self._lawo_unanswered = set()   # reported themselves, no Ember+ answer (said once)
         self._caps_sent = {}            # receiver id -> caps last built for the registry
         self._dids = {}                 # device ip -> NMOS device id handed out in this run
         self._first_seen = {}           # device ip -> when it was first held back for its MAC
@@ -146,6 +147,9 @@ class Engine:
         self.lawo.on_change = lambda: threading.Thread(
             target=self._scan_lawo, daemon=True).start()
         self.receivers.lawo = self.lawo
+        from .lawo_home import HomeListener
+        self.lawo_home = HomeListener(self._lawo_reported, self._log,
+                                      int(config["lawo_home_port"] or 0))
         self.receivers.sender_for = self._sender_at
         from .cymatic import CymaticManager
         self.cymatic = CymaticManager(config, self._log)
@@ -224,6 +228,8 @@ class Engine:
             self.status.start()
             # Cross-subnet discovery (devices announcing on UDP 8000) is always on.
             self._spawn(self._announce_listen_loop, "danteannounce")
+        if self.config["lawo_enabled"] and self.lawo_home.port:
+            self.lawo_home.start()      # Lawo devices whose HOME address is ours
         self._log("Engine started")
 
     def stop(self):
@@ -236,6 +242,7 @@ class Engine:
             self._threads = []
             self.metering.stop()
             self.status.stop()
+            self.lawo_home.stop()
             self._log("Engine stopped")
 
     def restart(self):
@@ -494,6 +501,26 @@ class Engine:
             for h in gone:
                 self.remove_stream(h)          # its device was removed
         self._sync_devices()
+
+    def _lawo_reported(self, ip, hostname, device_id=""):
+        """A Lawo device connected to us as its HOME server (lawo_home): it is
+        added as a Lawo device when it is not one yet and answers on Ember+."""
+        with self.lock:
+            known = any(ip in (d.get("ip"), d["host"]) or d["host"] == hostname
+                        for d in self.config["lawo_devices"])
+        if known:
+            return False
+        ok, _ = self.lawo._probe({"host": ip, "port": 9000})
+        if not ok:
+            if ip not in self._lawo_unanswered:
+                self._lawo_unanswered.add(ip)
+                self._log(f"Lawo device {hostname} ({ip}) reported itself, but does not "
+                          f"answer on Ember+ (TCP 9000) — not added")
+            return False
+        self._lawo_unanswered.discard(ip)
+        self._log(f"Lawo device {hostname} ({ip}) reported itself — added")
+        self.lawo.add_device(ip, 9000)
+        return True
 
     def _sender_at(self, mcast, port):
         """The NMOS sender that sends to this address, or None."""

@@ -96,7 +96,7 @@
   <!-- Lawo (Ember+) -->
   <section id="pane-lawo" class="pane" hidden>
     <div class="pane-toolbar">
-      <span class="note">Lawo devices over Ember+ (TCP 9000): their senders are read from the device and registered in NMOS</span>
+      <span class="note">Lawo devices over Ember+ (TCP 9000). A device whose HOME address is set to this gateway is found by itself</span>
       <button id="btn-add-lawo">+ Add Lawo device</button>
     </div>
     <div id="lawo-list"></div>
@@ -353,7 +353,8 @@
   <div class="modal">
     <h2>Add Lawo device (Ember+)</h2>
     <p class="hint">Connects over Ember+ (TCP, default port 9000). The senders of the
-    device are read from it, SDP included, and registered as NMOS senders.</p>
+    device are read from it, SDP included, and registered as NMOS senders. A device
+    is also found by itself when its HOME address is set to this gateway's address.</p>
     <label>Label <small>(optional)</small>
       <input type="text" id="lawo-label" placeholder="Power Core">
     </label>
@@ -485,7 +486,7 @@
     <label class="checkline">
       <input type="checkbox" id="cfg-lawo-enabled">
       <span class="opt">Lawo</span>
-      <span class="help" tabindex="0" title="Control Lawo devices over Ember+ (S101, TCP 9000); shows the Lawo tab.">?</span>
+      <span class="help" tabindex="0" title="Control Lawo devices over Ember+ (S101, TCP 9000); shows the Lawo tab. A Lawo device whose HOME address is this gateway reports itself here (TCP 4222) and is added.">?</span>
     </label>
     <label class="checkline">
       <input type="checkbox" id="cfg-cymatic-enabled">
